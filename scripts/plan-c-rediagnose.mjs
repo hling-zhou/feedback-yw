@@ -14,9 +14,12 @@
  * - 新链路产物（root_cause_source='llm'/'rule'）不重跑（已是目标形态）
  * - root_cause_confirmed/measure_feedback 非空的组不重置（人工痕迹保护）
  *
- * 用法: node scripts/plan-c-rediagnose.mjs [--dry-run] [--dates 2026-11-09,2026-11-10]
- *   --dry-run: 只列出将重跑的组（不重置不诊断不推送）
- *   --dates:   逗号分隔日期列表（默认 2026-11-09 ~ 2026-11-16 全量）
+ * 用法: node scripts/plan-c-rediagnose.mjs [--dry-run] [--dates 2026-11-09,2026-11-10] [--pending-only] [--l1 <类目名>]
+ *   --dry-run:      只列出将重跑的组（不重置不诊断不推送）
+ *   --dates:        逗号分隔日期列表（默认 2026-11-09 ~ 2026-11-16 全量）
+ *   --pending-only: 只捞 pending_diagnosis 组（补刷模式）
+ *   --l1:           只重跑当前 root_cause_l1 等于该类目的组（定向类目重诊——避免
+ *                   全日期重刷制造 L1 边界抖动；11-30 先例：近 7 日「产品可观测性不足」16 组）
  */
 
 import fs from 'node:fs'
@@ -29,6 +32,9 @@ const DRY_RUN = process.argv.includes('--dry-run')
 // 11-19 补刷模式：只捞 pending_diagnosis 组（上轮 LLM 5 连败/中断遗留——
 // 诊断逻辑没变时不该全量重刷制造边界类抖动，只补刷没刷上的组）
 const PENDING_ONLY = process.argv.includes('--pending-only')
+// 11-30 定向类目模式：只重跑当前 root_cause_l1 = 指定类目的组（不碰其他类目防 L1 抖动）
+const l1Idx = process.argv.indexOf('--l1')
+const L1_FILTER = l1Idx > -1 ? String(process.argv[l1Idx + 1] || '') : ''
 const datesIdx = process.argv.indexOf('--dates')
 const DATES_ARG = datesIdx > -1 ? String(process.argv[datesIdx + 1] || '') : ''
 
@@ -145,7 +151,8 @@ async function buildPackageFor(db, dataDate) {
     }) })
   }
   const groups = db.prepare(`
-    SELECT g.*, d.final_conclusion, d.suggestion, d.direct_cause, d.evidence, d.root_cause_source, d.status AS diag_status
+    SELECT g.*, d.final_conclusion, d.suggestion, d.direct_cause, d.evidence, d.root_cause_source, d.status AS diag_status,
+           d.mcp_raw_response
     FROM api_patrol_failure_groups g
     LEFT JOIN api_patrol_diagnoses d ON d.failure_group_id = g.id
     WHERE g.group_date = ? OR (g.group_date >= ? AND g.updated_at >= datetime('now', '-2 days'))
@@ -157,10 +164,17 @@ async function buildPackageFor(db, dataDate) {
     preCompressCount: r.pre_compress_count, suppressedRequestIds: r.suppressed_request_ids,
     customerType: r.customer_type,
     rootCauseL1: r.root_cause_l1, rootCauseL2: r.root_cause_l2,
+    // 11-30 修复：组状态随包透传（与 plan-c-daily/historical-push 同款）——本脚本此前缺该字段，
+    // 部署端按 L1 重映射把「—」（豁免/无需处理产物）丢成「待处理」（11-23 cmic_sim 先例同型）。
+    productAction: r.product_action_status == null ? null : String(r.product_action_status),
     finalConclusion: r.final_conclusion, suggestion: r.suggestion,
     directCause: r.direct_cause == null ? null : String(r.direct_cause),
     evidence: r.evidence == null ? null : String(r.evidence),
     rootCauseSource: r.root_cause_source == null ? null : String(r.root_cause_source),
+    // 11-30 修复：MCP 原文随包推（11-20 19:23 拍板字段，本脚本此前漏带）——部署端 upsertDiagnoses
+    // 是 DELETE 后按包字段重插，缺该字段=把部署端原文抹 null → 需求池 classifyGapKind 走
+    // 「raw 空 + 池枚举降级 → 保守归池未接入」→ 分区一误报广州3/北京3（11-30 事故实证）。
+    mcpRawResponse: r.mcp_raw_response == null ? null : String(r.mcp_raw_response),
     diagnosisStatus: r.product_action_status === '—' && r.root_cause_l1 === '诊断能力缺口'
       ? 'converged'
       : (r.diag_status === 'success' ? 'success' : 'failed'),
@@ -216,6 +230,7 @@ async function main() {
   // --pending-only（11-19）：补刷模式——只捞 pending_diagnosis（上轮 LLM 5 连败/中断遗留组）。
   const rerun = targets.filter((g) =>
     (!PENDING_ONLY || g.product_action_status === 'pending_diagnosis')
+    && (!L1_FILTER || g.root_cause_l1 === L1_FILTER)
     && !MANUAL_FLOW_STATUSES.has(g.product_action_status)
     && !(g.root_cause_confirmed_check)               // 防御位（下方 SQL 已过滤主条件）
   )
@@ -227,7 +242,8 @@ async function main() {
   `)
   const safe = rerun.filter((g) => Number(manualGuard.get(g.id).n) === 0)
 
-  log('scan', `日期 ${allDates.join(', ')}：组 ${targets.length}，符合重跑条件（旧链路+无人工痕迹+非人工流程态）${safe.length} 组`)
+  const modeTag = PENDING_ONLY ? '补刷（pending-only）' : L1_FILTER ? `定向类目「${L1_FILTER}」` : '全量'
+  log('scan', `日期 ${allDates.join(', ')}（${modeTag}）：组 ${targets.length}，符合重跑条件（旧链路+无人工痕迹+非人工流程态）${safe.length} 组`)
   if (safe.length === 0) { log('scan', '无重跑目标——退出'); closeDb(); return }
   if (DRY_RUN) {
     for (const g of safe) log('dry', `#${g.id} ${g.group_date} ${g.pool_name} ${g.product_key} 当前「${g.root_cause_l1 || '未诊断'}」→ 重跑`)
