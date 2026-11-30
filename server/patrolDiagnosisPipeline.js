@@ -84,10 +84,14 @@ async function runPatrolDiagnosisPipelineInner(mcpText, groupCtx = {}, deps = {}
   const isElb = Boolean(groupCtx.isElb)
   const text = extractDiagnosticText(mcpText, '', isElb)
 
-  // ---------- ① 快速路径：无失败语义（不烧 LLM）——11-26 拍板按「日志在不在」分流：
-  //   records 空（MCP 查无数据）→「诊断能力缺口」（诊断链路的锅，'—'）；
-  //   records 在但读不出失败语义 →「产品可观测性不足」（产品的锅——失败未落错误码/提示，
-  //   待处理诉求 = 补可诊断日志与错误码，先例 #379/387/392/393/380 形态实证）。
+  // ---------- ① 快速路径初审 + ② LLM 复核（11-30 19:48 用户拍板：快速路径降为初审）。
+  // 旧设计「判空即终审不烧 LLM」的动机（正常日志喂 LLM 只会编造）被实测推翻：
+  // #379 实证——快速路径视野判空的组，LLM 选行器（extractLogLinesForLlm 的语义行层：
+  // 含「失败/异常/告警/ErrorCode」等词的无级别行）能读到真实业务拒绝语义
+  // （errorMessage=按量或一次性订单不支持续订）——快速路径盲区是真实误判源（#424 型）。
+  // 复核语义：L1 归 LLM 复核产物（LLM 读出业务根因=翻案，读不出=确认缺口）；
+  // 维持缺口时「可观测性不足 vs 诊断能力缺口」的分支仍按 hasRecords 确定性判据
+  // （日志在不在是检索事实，不归 LLM 管）。复核全败 → 初审形态判定兜底（明日可重试语义保留）。
   if (!text.trim()) {
     let hasRecords = false
     try {
@@ -95,14 +99,20 @@ async function runPatrolDiagnosisPipelineInner(mcpText, groupCtx = {}, deps = {}
       const recs = parsed?.data?.records
       hasRecords = Array.isArray(recs) && recs.length > 0
     } catch { /* 非 JSON 原文形态——保守按缺口（无法证明日志在） */ }
-    if (hasRecords) {
-      onStage?.('diagnose', '日志在但无失败语义（快速路径）→「产品可观测性不足」')
+    // 初审类目（复核失败/未配置 LLM 时的兜底，也是复核确认时的语义分支判据）
+    const initialL1 = hasRecords ? '产品可观测性不足' : '诊断能力缺口'
+    const initialL2 = hasRecords ? '失败原因未落日志' : ''
+    const initialAction = hasRecords ? '待处理' : '—'
+
+    // records 空无可复核（LLM 无输入，不烧调用）——直接终审诊断能力缺口
+    if (!hasRecords) {
+      onStage?.('diagnose', '无失败语义·日志缺数据（快速路径）→「诊断能力缺口」')
       return {
         status: 'success',
-        l1: '产品可观测性不足',
-        l2: '失败原因未落日志',
-        productAction: '待处理',
-        rootCauseSource: null, // 无 LLM 产物（不烧 LLM），形态判定是确定性的
+        l1: initialL1,
+        l2: initialL2,
+        productAction: initialAction,
+        rootCauseSource: null, // 无 LLM 产物、无规则对语义的匹配——旧形态数据该列为 null（11-17 前）
         conclusion: null,
         directCause: [],
         evidence: [],
@@ -111,19 +121,72 @@ async function runPatrolDiagnosisPipelineInner(mcpText, groupCtx = {}, deps = {}
         llmFailed: false,
       }
     }
-    const classified = classifyPatrolRootCause('', rules) // → { l1: 诊断能力缺口, l2: 无诊断结论, productAction: '—' }
-    onStage?.('diagnose', '无失败语义·日志缺数据（快速路径）→「诊断能力缺口」')
+    // 日志在 → LLM 复核（语义行视野是复核的价值所在——快速路径读不出的它可能读得出）
+    onStage?.('diagnose', '无失败语义（快速路径初审）→ LLM 复核')
+    const review = await analyzeFailureByLlm(mcpText, {
+      apiPath: groupCtx.apiPath, poolName: groupCtx.poolName, userName: groupCtx.userName, productKey: groupCtx.productKey,
+    }, {
+      onRetry: (attempt, reason) => onStage?.('diagnose', `复核 LLM 第 ${attempt} 次失败（${reason}）——重试`),
+      llm: deps.llm,
+    })
+    // 复核全败（或未配置 LLM）→ 初审形态判定兜底：归缺口候选、五段空、源=null
+    // （失败不落库调用方保持 pending；未配置=合法降级，缺口判定本就基于检索事实）
+    if (review.llmFailed || !review.byLlm) {
+      onStage?.('diagnose', review.llmFailed
+        ? `复核 LLM ${review.attempts} 次全败——初审兜底「${initialL1}」`
+        : '复核 LLM 未配置/未产出——初审兜底')
+      return {
+        status: 'success',
+        l1: initialL1,
+        l2: initialL2,
+        productAction: initialAction,
+        rootCauseSource: null,
+        conclusion: null, directCause: [], evidence: [], suggestion: null,
+        actionReason: null,
+        llmAttempts: review.llmFailed ? review.attempts : 0,
+        llmFailed: false,
+      }
+    }
+    // 复核产出 → 按复核产物归类（与主路径同构：规则对复核结论文本定类 → 未命中枚举兜底）
+    const classificationText = buildClassificationText(review)
+    const classified = classifyPatrolRootCause(classificationText, rules)
+    if (classified.l1 !== '其他&未归类' && classified.l1 !== '诊断能力缺口') {
+      onStage?.('diagnose', `复核规则命中 →「${classified.l1}」`)
+      return {
+        status: 'success',
+        l1: classified.l1,
+        l2: classified.l2,
+        productAction: review.needsProductAction === false ? '—' : '待处理',
+        rootCauseSource: 'llm',
+        conclusion: review.conclusion,
+        directCause: review.directCause,
+        evidence: review.evidence,
+        suggestion: review.suggestion,
+        actionReason: review.actionReason ?? null,
+        llmAttempts: review.attempts,
+        llmFailed: false,
+      }
+    }
+    // 复核未命中规则 → 枚举兜底；LLM 若判缺口类则回落初审分支（日志在=可观测性不足语义锁定）
+    const reviewL1 = review.rootCauseL1 && review.rootCauseL1 !== '诊断能力缺口' && review.rootCauseL1 !== '其他&未归类'
+      ? review.rootCauseL1
+      : initialL1
+    const isConfirmGap = reviewL1 === initialL1
+    onStage?.('diagnose', isConfirmGap
+      ? `复核确认读不出失败语义 → 维持「${initialL1}」`
+      : `复核枚举兜底 →「${reviewL1}」`)
     return {
       status: 'success',
-      l1: classified.l1,
-      l2: '', // 11-18 拍板：诊断能力缺口不显示细分场景（l2 置空，前端只显 L1）
-      productAction: classified.productAction,
-      rootCauseSource: null, // 无 LLM 产物、无规则对语义的匹配——旧形态数据该列为 null（11-17 前）
-      conclusion: null,
-      directCause: [],
-      evidence: [],
-      suggestion: null,
-      llmAttempts: 0,
+      l1: reviewL1,
+      l2: isConfirmGap ? initialL2 : (review.rootCauseL2 || extractL2FromConclusion(review.conclusion)),
+      productAction: isConfirmGap ? initialAction : (review.needsProductAction === false ? '—' : '待处理'),
+      rootCauseSource: 'llm',
+      conclusion: review.conclusion,
+      directCause: review.directCause,
+      evidence: review.evidence,
+      suggestion: review.suggestion,
+      actionReason: review.actionReason ?? null,
+      llmAttempts: review.attempts,
       llmFailed: false,
     }
   }

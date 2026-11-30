@@ -126,7 +126,10 @@ export const API_PATROL_ROOT_CAUSE_RULES_SEED = [
   { order: 16, l1: '资源状态异常', l2: '后端服务器组', productAction: '待处理',
     requiresAll: [['pool', '后端组', '负载均衡池'], ['不存在', '无效', '状态']] },
   { order: 17, l1: '业务冲突', l2: '绑定关系未解除', productAction: '待处理',
-    anyOf: ['存在绑定关系', 'UNBIND_THEN_DELETE', '已绑定其他', 'NO_BOUND_EXCEPT_BANDWIDTH', '重复绑定'] },
+    // 11-30 补强（翻案组 #465/466 真实 LLM 措辞）：preDelete 场景"网络仍被对等连接/子网/路由表
+    // 绑定"的绑定关系类业务拒绝——「仍被…绑定/引用」句式原关键词未覆盖，曾漏到缺口类。
+    anyOf: ['存在绑定关系', 'UNBIND_THEN_DELETE', '已绑定其他', 'NO_BOUND_EXCEPT_BANDWIDTH', '重复绑定',
+            '仍被对等连接', '仍绑定', '仍被.*绑定', '绑定关系未解除'] },
   // ---- 11-17 补强（真实 MCP 日志 64 兜底组语义分析产物；类目边界见 docs/DESIGN-API巡检.md §6.2）----
   // A桶 19 组：资源忙/操作进行中（无「锁定」字样的并发拒绝——时间维度：稍后重试可成功）
   { order: 18, l1: '资源锁定&并发冲突', l2: '资源忙/稍后重试', productAction: '—',

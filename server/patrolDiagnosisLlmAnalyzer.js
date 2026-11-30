@@ -130,8 +130,12 @@ export async function analyzeFailureByLlm(mcpText, groupCtx = {}, deps = {}) {
   if (!ok || rawCount === 0 || lines.length === 0) {
     return { ok: false, byLlm: false, llmFailed: false, attempts: 0, ...EMPTY }
   }
-  // 行级清洗 + 预算裁剪（超长行截 600 字；总预算内从尾部优先保留——证据密度尾部高）
-  const cleaned = lines.map((l) => (l.length > 600 ? l.slice(0, 600) + '…' : l))
+  // 行级清洗 + 预算裁剪（11-30 20:02 用户拍板：超长行「头 300 + 尾 300」——旧 600 全留头部
+  // 会截掉行尾的 errorCode=/errorMessage= 键值对（ReturnMessage 闭括号形态真实数据里
+  // 语义键值对常在行尾）。头=入口语义（时间戳/级别/调用方法），尾=返回值语义（错误码/
+  // 报文），中段是资源池枚举/堆栈噪声。真实数据当前 0 丢失，此改扩大未来形态的语义面。
+  // 总预算内从尾部优先保留——证据密度尾部高）
+  const cleaned = lines.map((l) => (l.length > 600 ? l.slice(0, 300) + ' …[截断]… ' + l.slice(-300) : l))
   /** @type {string[]} */
   let budgeted = []
   let used = 0

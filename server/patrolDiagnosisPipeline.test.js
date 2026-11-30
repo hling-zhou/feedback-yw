@@ -82,17 +82,68 @@ describe('patrolDiagnosisPipeline（归类流程倒转——11-18 拍板）', ()
   // 最小真链路 7ms 证明管线本身健康）。非首用例不受影响。
   it('① 快速路径·分界线（11-26 拆类拍板）：records 在但无失败语义 → 产品可观测性不足（产品的锅）', async () => {
     const { runPatrolDiagnosisPipeline } = await import('./patrolDiagnosisPipeline.js')
-    const forward = vi.fn(makeForward(JSON.stringify(LLM_REPORT_LOCK)))
+    // 11-30 19:48 用户拍板：快速路径降为初审——判「可观测性不足/缺口」候选后必须 LLM 复核。
+    // 本用例 = LLM 复核确认读不出（返回可观测性不足）→ 维持原判但五段带复核产物、源=llm。
+    const reviewReport = {
+      conclusion: '复核了全部日志：所有调用均正常返回 state=OK，无失败语义可提取，失败原因未落日志',
+      directCause: [], evidence: ['全部 records 为 INFO 正常链路'],
+      suggestion: '产品侧补失败错误码与提示', rootCauseL1: '产品可观测性不足',
+      rootCauseL2: '失败原因未落日志', needsProductAction: true,
+    }
+    const forward = vi.fn(makeForward(JSON.stringify(reviewReport)))
     const r = await runPatrolDiagnosisPipeline(MCP_TEXT_NORMAL_ONLY, {}, {
       rules: RULES,
       llm: { apiKey: 'k', baseUrl: 'http://t/v1', model: 'm', forward },
     })
     expect(r.status).toBe('success')
-    expect(r.l1).toBe('产品可观测性不足')   // 日志在但读不出失败原因——责任在产品（补错误码/提示）
+    expect(r.l1).toBe('产品可观测性不足')   // LLM 复核确认——维持初审类目
     expect(r.l2).toBe('失败原因未落日志')
     expect(r.productAction).toBe('待处理')
-    expect(forward).not.toHaveBeenCalled() // 不烧 LLM 调用
-    expect(r.rootCauseSource).toBeNull()
+    expect(forward).toHaveBeenCalledTimes(1) // 11-30 拍板反转：快速路径判空后必须调 LLM 复核
+    expect(r.rootCauseSource).toBe('llm')    // 复核产物（五段带复核结论）
+    expect(r.conclusion).toContain('失败原因未落日志')
+  }, 20000)
+
+  it('①a 快速路径初审→LLM 复核翻案（11-30 19:48 拍板）：LLM 从语义行读出真实业务根因 → 按复核产物归类', async () => {
+    const { runPatrolDiagnosisPipeline } = await import('./patrolDiagnosisPipeline.js')
+    // #379 真实形态：无 WARN 级行（快速路径视野判空），但 ReturnMessage 里写着
+    // errorMessage=按量或一次性订单不支持续订——LLM 选行器的语义行视野能读到。
+    const raw = JSON.stringify({
+      code: '0000',
+      data: { records: [
+        { content: '[2026-11-23 19:55:26] [ INFO] [7] 调用方法: execution(ReturnMessage x)' },
+        { content: '[2026-11-23 19:55:26] [ INFO] [7] ReturnMessage(requestId=reqId-x, state=OK, body=FOREVER_DENY, errorMessage=按量或一次性订单不支持续订)' },
+      ] },
+    })
+    const reviewReport = {
+      conclusion: '续订请求被业务策略拒绝：按量或一次性订单不支持续订，属业务规则限制非平台故障',
+      directCause: ['ReturnMessage(... errorMessage=按量或一次性订单不支持续订)'],
+      evidence: ['订单类型为按量/一次性，业务规则禁止续订'],
+      suggestion: '引导客户改用支持续订的订单类型', rootCauseL1: '业务冲突',
+      rootCauseL2: '计费/订单策略限制', needsProductAction: true,
+    }
+    const forward = vi.fn(makeForward(JSON.stringify(reviewReport)))
+    const r = await runPatrolDiagnosisPipeline(raw, {}, {
+      rules: RULES,
+      llm: { apiKey: 'k', baseUrl: 'http://t/v1', model: 'm', forward },
+    })
+    expect(r.status).toBe('success')
+    expect(r.l1).toBe('业务冲突')             // 复核翻案——不再误归可观测性不足
+    expect(r.l2).toBe('计费/订单策略限制')
+    expect(r.rootCauseSource).toBe('llm')
+    expect(forward).toHaveBeenCalledTimes(1)
+  })
+
+  it('①c LLM 复核全败 → 快速路径兜底维持原判（源=null，明日可重试语义保留）', async () => {
+    const { runPatrolDiagnosisPipeline } = await import('./patrolDiagnosisPipeline.js')
+    const forward = vi.fn(makeForward(['散文', '还是不行', '垃圾', '再败', '彻底败']))
+    const r = await runPatrolDiagnosisPipeline(MCP_TEXT_NORMAL_ONLY, {}, {
+      rules: RULES,
+      llm: { apiKey: 'k', baseUrl: 'http://t/v1', model: 'm', forward },
+    }, { timeout: 20000 })
+    expect(r.status).toBe('success')
+    expect(r.l1).toBe('产品可观测性不足')   // 复核失败——初审形态判定兜底
+    expect(r.rootCauseSource).toBeNull()     // 无 LLM 产物（五段空）
     expect(r.conclusion).toBeNull()
   }, 20000)
 
@@ -109,7 +160,7 @@ describe('patrolDiagnosisPipeline（归类流程倒转——11-18 拍板）', ()
     expect(r.status).toBe('success')
     expect(r.l1).toBe('诊断能力缺口')        // 检索层面无数据——诊断提供方的锅
     expect(r.productAction).toBe('—')
-    expect(forward).not.toHaveBeenCalled()
+    expect(forward).not.toHaveBeenCalled()   // records 空无可复核——LLM 无输入不烧调用
     expect(r.rootCauseSource).toBeNull()
   })
 

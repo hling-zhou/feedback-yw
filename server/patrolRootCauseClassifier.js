@@ -51,22 +51,35 @@ export function extractDiagnosticText(diagnoseRaw, errorMessage, isElb) {
           .map((r) => String(r?.content || '').trim())
           .filter(Boolean)
         const errLines = lines.filter((l) => /\[\s*(ERROR|WARN|FATAL)\s*\]/.test(l))
-        const picked = (errLines.length > 0 ? errLines : lines).slice(0, 10)
-        // 行内提取 errorMessage=/errorCode= 片段优先（根因关键词常在此）
+        // 11-30 修复 B（千行日志挤占——#408/425/443 形态实证）+ 19:30 用户拍板（N=40、去字符上限）：
+        // 失败行按条数定界 N=40，不再 slice(0,10)、不设字符上限。三依据：
+        // ① 本地库 219 组真实分布 p50=5、p90=12、max=40——N=40 即当前全部组零丢失；
+        // ② 条数截断比字符截断语义准确：不丢「第 11 条才出现的第二个错误码」（#424 多网络批量
+        //   校验形态：15 条 WARN 含多个 networkId，25 网络批量的第 21 条就是真语义）；
+        // ③ 单行噪声已由 cleanLogLine 层治（11-17 #25 事故：98k 堆栈行占满 800 字拼接窗口把
+        //   第 2 行真根因挤出——那次修的是"单行清洗"，本次修的是"选行条数"，两层正交）。
+        // 字符上限不设：实测最坏 40×3483≈139k 字，规则 includes 匹配毫秒级、结论落库/日报
+        // 均可容纳；cleanLogLine 剥不掉的报文体长行（ReturnMessage body）是正常语义不是噪声。
+        const picked = errLines.length > 0 ? errLines.slice(0, 40) : lines
+        // 行内提取 errorMessage=/errorCode= 片段优先（根因关键词常在此）。
+        // 11-30 伪片段守卫（#380 实锤）：ReturnMessage(...) 闭括号形态下旧正则 [^,\]]*
+        // 捕获 "null) --- [c.c.b...:98"——!=='null' 守卫被尾缀绕过，垃圾串成伪语义。
+        // 修复：捕获值先剥闭合语境（右括号后内容），再判 null 字面量（大小写不敏感）。
+        const isNullish = (v) => { const s = String(v).replace(/\)\s*---.*$/, '').replace(/\)\s*$/, '').trim(); return s === '' || /^null$/i.test(s) }
         const frag = []
         for (const l of picked) {
           const m = /errorMessage=([^,\]]*)/.exec(l)
-          if (m && m[1] && m[1] !== 'null') frag.push(m[1])
+          if (m && !isNullish(m[1])) frag.push(m[1])
           const e = /errorCode=([^,\]]*)/.exec(l)
-          if (e && e[1] && e[1] !== 'null') frag.push(`code=${e[1]}`)
+          if (e && !isNullish(e[1])) frag.push(`code=${e[1]}`)
         }
         // 无失败语义守卫：无 ERROR/WARN 行 且 无 errorMessage/errorCode 片段 → 空文本
         const hasErrorLevel = errLines.length > 0
         const hasErrorFrag = frag.length > 0
         if (!hasErrorLevel && !hasErrorFrag) return ''
-        // 行级清洗（cleanLogLine 共享单源——详情端点五段同源复用）
+        // 行级清洗（cleanLogLine 共享单源——详情端点五段同源复用），全量拼接无字符截断
         const cleaned = (frag.length > 0 ? frag : picked).map(cleanLogLine).filter(Boolean)
-        text = cleaned.join('；').slice(0, 800)
+        text = cleaned.join('；')
       }
     } catch {
       text = raw.slice(0, 800) // 底稿：解析失败截取原文前 800 字
@@ -102,8 +115,15 @@ export function classifyPatrolRootCause(text, rules) {
   const enabled = rules.filter((r) => r.enabled !== false)
   // 兜底规则恒在末位（防御：即使运营误删也能归兜底）
   const fallback = enabled.find((r) => r.isFallback)
+  // 11-30 翻案组复盘（附录六）：缺口类规则（诊断能力缺口/产品可观测性不足）的 anyOf 是
+  // 否定性描述词（"未提取到平台错误码"/"无法定位失败原因"）——LLM 如实描述"没找到错误码"
+  // 时会先命中它，把本该归业务类目的组误吞（#424 形态实证：绑定业务语义与缺口描述并存，
+  // 规则 3/3.5 order 靠前先到先得，业务规则永远轮不到）。根治：缺口类规则垫底——
+  // 业务规则全部不命中时才允许归入。业务语义优先是判定方向：先说"是什么"，再谈"缺什么"。
+  const GAP_L1S = new Set(['诊断能力缺口', '产品可观测性不足'])
   const ordered = [
-    ...enabled.filter((r) => !r.isFallback),
+    ...enabled.filter((r) => !r.isFallback && !GAP_L1S.has(String(r.l1))),
+    ...enabled.filter((r) => !r.isFallback && GAP_L1S.has(String(r.l1))),
     ...(fallback ? [fallback] : []),
   ]
 

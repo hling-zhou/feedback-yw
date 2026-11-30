@@ -63,26 +63,34 @@ describe('rootCauseClassifier 黄金对拍（设计 §6.3 ±0）', () => {
     // 黄金表（设计 §6.3，2026-11-07 回放定稿；2026-11-18 修订：+order 0 权限/授权类——
     // 2 条双因样本（Unauthorized+配额，鉴权为直接触发因）从「配额不足/通用配额」转入权限类，配额 16→14、待处理 204→206；
     // 2026-11-26 修订：L1 拆类——规则 3/13 挪「产品可观测性不足」（日志在但读不出=产品的锅，缺省待处理），
-    // 缺口两类 11+5 迁出、待处理 206→222）
-    expect(counts['诊断能力缺口/日志缺失/无数据']).toBe(1968)
-    expect(counts['参数无效&校验失败/域名与比较类型成对']).toBe(1786)
-    expect(counts['资源锁定&并发冲突/锁定机制待查']).toBe(113)
+    // 缺口两类 11+5 迁出、待处理 206→222；
+    // 2026-11-30 修订：缺口类规则垫底（#424 翻案组复盘——业务语义与"未提取到错误码"描述并存时
+    // 曾被规则 3/3.5 先吞误归缺口，业务规则永远轮不到；根治=缺口类（诊断能力缺口/产品可观测性不足）
+    // 全部业务规则之后才评估）。旧「日志缺失/无数据」1968 条中 1826 条文本含真实业务根因描述，
+    // 属旧顺序掩盖的误分类，垫底后正确改道：域名成对 +1835、锁定机制待查 +7、绑定关系 +1、
+    // 缺口真语义仅剩 128；「日志无ERROR/WARN」11→9、「仅WARN结论不明」5→4（2+1 条业务文本解截胡）；
+    // 待处理 222→227（+5：域名成对类本就待处理，改道只改归属不改动作）。规则 17 补 preDelete
+    // 真实措辞（仍被对等连接/仍绑定——#465/466 翻案组 LLM 措辞）。
+    expect(counts['参数无效&校验失败/域名与比较类型成对']).toBe(3621)
+    expect(counts['诊断能力缺口/日志缺失/无数据']).toBe(128)
+    expect(counts['资源锁定&并发冲突/锁定机制待查']).toBe(120)
     expect(counts['资源锁定&并发冲突/并发进行中']).toBe(96)
-    expect(counts['业务冲突/绑定关系未解除']).toBe(38)
+    expect(counts['业务冲突/绑定关系未解除']).toBe(39)
     expect(counts['资源状态异常/负载均衡器本体']).toBe(18)
-    expect(counts['其他&未归类/兜底']).toBe(16)
+    expect(counts['其他&未归类/兜底']).toBe(15)
     expect(counts['配额不足/通用配额']).toBe(14)
     expect(counts['业务冲突/HAVIP绑定业务校验']).toBe(12)
-    expect(counts['产品可观测性不足/日志无ERROR/WARN']).toBe(11)   // 11-26 从缺口迁入
+    expect(counts['产品可观测性不足/日志无ERROR/WARN']).toBe(9)    // 11-30：2 条业务语义文本垫底后改道
     expect(counts['参数无效&校验失败/IP/资源ID/地址类']).toBe(6)
     expect(counts['配额不足/HAVIP数量上限']).toBe(5)
-    expect(counts['产品可观测性不足/仅WARN结论不明']).toBe(5)     // 11-26 从缺口迁入
-    expect(counts['资源状态异常/后端服务器组']).toBe(2)
+    expect(counts['产品可观测性不足/仅WARN结论不明']).toBe(4)     // 11-30：1 条"一IP一端口"业务文本解截胡
     expect(counts['业务冲突/资源被他人占用']).toBe(4)
-    expect(counts['业务冲突/DNAT规则冲突']).toBe(1)
+    expect(counts['资源状态异常/后端服务器组']).toBe(2)
     expect(counts['权限&授权不足/RAM/子账号鉴权拒绝']).toBe(2)
+    expect(counts['业务冲突/DNAT规则冲突']).toBe(1)
+    expect(counts['资源状态异常/监听器']).toBe(1)
     expect(Object.values(counts).reduce((a, b) => a + b, 0)).toBe(4097)
-    expect(pending).toBe(222)
+    expect(pending).toBe(227)
   })
 
   it('9.2a 输入构造：ELB "null" 字符串 + errorMessage 域名成对 → 命中规则10', () => {
@@ -178,6 +186,92 @@ describe('rootCauseClassifier 黄金对拍（设计 §6.3 ±0）', () => {
     const text = extractDiagnosticText(raw, '', false)
     expect(text).toBe('')   // 无失败语义 → 空文本
     const r = classifyPatrolRootCause(text, rules)
+    expect(r.l1).toBe('诊断能力缺口')
+  })
+
+  // ================== 11-30 修复 B：失败语义提取窗口守卫（千行日志挤占——#408/425/443 形态）
+
+  it('11-30 失败行条数定界 N=40：千行 INFO + 15 条 WARN 全保留（#425 形态），不再 slice(0,10)', () => {
+    // 真实形态（#425）：1000 条 records 里 985 条 INFO 正常链路 + 15 条 WARN（含失败语义）。
+    // 旧行为：picked = slice(0,10) 只看前 10 行（INFO 淹没）→ 片段/语义丢失。
+    // 新行为：失败行全量保留进分类文本（条数定界 N=40——本地库真实 max=40，当前全部组零丢失）。
+    const records = []
+    for (let i = 0; i < 985; i++) records.push({ content: `[2026-11-25 00:${String(i%60).padStart(2,'0')}:00] [ INFO] [7] 正常链路 filter${i}` })
+    for (let i = 0; i < 15; i++) records.push({ content: `[2026-11-25 00:55:2${i}] [ WARN] [7] ReturnMessage(requestId=reqId-x${i}, state=FAILED, body=NetworkDeleteValidation` })
+    const raw = JSON.stringify({ code: '0000', data: { records } })
+    const text = extractDiagnosticText(raw, '', false)
+    expect(text).toContain('state=FAILED')          // 失败语义可见
+    expect(text).toContain('reqId-x14')              // 第 15 条 WARN 也不丢（旧行为 slice(0,10) 会丢）
+  })
+
+  it('11-30 条数定界 N=40 且无字符上限：40 条风暴全保留 + 第 41 条截 + 长报文行不因 2000 字符截断丢失语义', () => {
+    // 19:30 用户拍板：N=40（真实分布 max=40 全覆盖）、去掉字符上限（实测最坏 40×3483≈139k 字，
+    // 规则 includes 匹配毫秒级、落库/日报可容纳；单行长报文体是正常语义不是堆栈噪声）。
+    const records = []
+    for (let i = 0; i < 45; i++) records.push({ content: `[2026-11-25 00:58:${String(i).padStart(2,'0')}] [ WARN] [7] ReturnMessage(requestId=reqId-storm, attempt=${i}, state=FAILED` })
+    const raw = JSON.stringify({ code: '0000', data: { records } })
+    const text = extractDiagnosticText(raw, '', false)
+    expect(text).toContain('attempt=39')             // 第 40 条在（N=40 全量）
+    expect(text).not.toContain('attempt=40')          // 第 41 条起截（条数定界）
+    // 单行长报文（3483 字 ReturnMessage body 形态）不因字符预算被截——语义完整保留
+    const longBody = 'ReturnMessage(requestId=reqId-big, state=FAILED, body=PageListResp(total=8, content=[' + 'item '.repeat(600) + '], errorCode=GLOBAL_X'
+    const raw2 = JSON.stringify({ code: '0000', data: { records: [{ content: `[2026-11-25 00:59:00] [ WARN] [7] ${longBody}` }] } })
+    const text2 = extractDiagnosticText(raw2, '', false)
+    expect(text2).toContain('code=GLOBAL_X')       // 长行尾部错误码提取为片段（frag 优先路径），不被字符截断丢失
+  })
+
+  it('11-30 无失败行但有 errorCode 片段：只取含片段的行，不拉千行 INFO 进文本', () => {
+    // #379 形态变体：25 条 INFO + 行内 1 个 errorCode=GLOBAL_XXX 片段。
+    // 快速路径判据只看"有无失败语义"——有片段就有失败语义，片段行进文本，INFO 海量行不进。
+    const records = []
+    for (let i = 0; i < 24; i++) records.push({ content: `[2026-11-23 19:55:00] [ INFO] [7] 正常链路 ${i}` })
+    records.push({ content: '[2026-11-23 19:55:30] [ INFO] [7] 调用返回 errorCode=GLOBAL_REST_BIZ_ERROR, msg=参数非法' })
+    const raw = JSON.stringify({ code: '0000', data: { records } })
+    const text = extractDiagnosticText(raw, '', false)
+    expect(text).toContain('GLOBAL_REST_BIZ_ERROR')
+    expect(text).not.toContain('正常链路 23')        // 无失败语义的 INFO 行被排除
+  })
+
+  it('11-30 伪片段守卫：errorMessage=null)（ReturnMessage 闭括号形态）不得逃过 null 守卫成伪语义（#380 实锤）', () => {
+    // #380 真实形态：行尾 ReturnMessage(...) 闭括号使旧正则 [^,\]]* 捕获 "null) --- [c.c.b...:98"
+    // —— !=='null' 守卫被绕过，垃圾串进分类文本且 hasErrorFrag 误真（绕过快速路径初审）。
+    const raw = JSON.stringify({ code: '0000', data: { records: [
+      { content: '[2026-11-23 10:59:39.865] [ INFO] [7] return message : ReturnMessage(requestId=reqId-x, state=OK, body=FOREVER_DENY, errorCode=null, errorMessage=null) --- [c.c.b.n.m.config.ReturnMessageAopHandle:afterMethodReturn:98]' },
+    ] } })
+    const text = extractDiagnosticText(raw, '', false)
+    expect(text).toBe('')   // null 值非语义——不得激活失败语义判定
+  })
+
+  it('11-30 真片段不受闭括号修复影响：errorMessage=业务描述) 仍被提取（#379 实锤形态）', () => {
+    const raw = JSON.stringify({ code: '0000', data: { records: [
+      { content: '[2026-11-23 19:55:26] [ INFO] [7] ReturnMessage(requestId=reqId-x, state=OK, body=FOREVER_DENY, errorCode=null, errorMessage=按量或一次性订单不支持续订)' },
+    ] } })
+    const text = extractDiagnosticText(raw, '', false)
+    expect(text).toContain('按量或一次性订单不支持续订')
+  })
+
+  // ================== 11-30 翻案组复盘守卫（规则误命中根治——附录六实证）
+
+  it('11-30 业务语义与缺口描述并存 → 业务规则赢，不先命中「产品可观测性不足」（#424 形态）', () => {
+    // 真实首诊形态（备份库 #424）：LLM 结论如实描述"日志可见范围内校验通过、未提取到平台错误码"，
+    // 同时证据里有绑定业务语义。规则 3/3.5 的否定性描述词（未提取到平台错误码/无法定位失败原因）
+    // 曾先命中 → 误归「产品可观测性不足」；业务规则（绑定关系未解除）永远轮不到。
+    // 根治：缺口类规则（诊断能力缺口/产品可观测性不足）垫底——只在所有业务规则不命中时才允许归入。
+    const text = 'preDelete 前置校验发现网络仍被对等连接和子网绑定，存在绑定关系需先解除导致删除被拒；' +
+      '日志可见范围内所有校验返回 state=OK，未提取到平台错误码'
+    const r = classifyPatrolRootCause(text, rules)
+    expect(r.l1).toBe('业务冲突')
+    expect(r.l2).toBe('绑定关系未解除')
+  })
+
+  it('11-30 仅缺口描述、无业务语义 → 仍归「产品可观测性不足」（垫底不误伤真缺口）', () => {
+    const text = '日志可见范围内所有调用正常完成，未提取到平台错误码，无法定位失败原因'
+    const r = classifyPatrolRootCause(text, rules)
+    expect(r.l1).toBe('产品可观测性不足')
+  })
+
+  it('11-30 纯缺口空文本 → 诊断能力缺口路径不受垫底影响', () => {
+    const r = classifyPatrolRootCause('', rules)
     expect(r.l1).toBe('诊断能力缺口')
   })
 })

@@ -107,7 +107,33 @@ describe('patrolDiagnosisLlmAnalyzer', () => {
     expect(seenOpts[0].timeoutMs).toBe(120_000)
   })
 
-  it('LLM 五连败 → llmFailed=true 且五段全空（视为未诊断——11-18 拍板 3→5 次）', async () => {
+  // 11-30 20:02 用户拍板：超长行截断改「头 300 + 尾 300」（旧 600 全留头部——行尾的
+  // errorCode=/errorMessage= 键值对会被截丢；真实数据当前 0 丢失但为防「语义在行尾」
+  // 未来形态补语义面。红证：行尾错误码必须进 LLM 输入）。
+  it('超长行截断保留头尾：800 字行的行尾 errorCode 进入 LLM 输入（头300+尾300 拍板）', async () => {
+    const { analyzeFailureByLlm } = await import('./patrolDiagnosisLlmAnalyzer.js')
+    // 构造：中段位置唯一噪声（防重复串在头尾断言中出现）+ 行尾真错误码——ReturnMessage 真实形态变体
+    const noise = Array.from({ length: 60 }, (_, i) => `NOISE_TOKEN_${String(i).padStart(3, '0')}`).join(', ')
+    const longLine = `[2026-11-30 10:00:00] [ WARN] [7] ReturnMessage(requestId=reqId-x, state=FAILED, body=[${noise}], errorCode=CSLOPENSTACK_NETWORK_BIZ_IN_LOCK_OPERATE, errorMessage=资源锁定中`
+    const raw = JSON.stringify({ code: '0000', data: { records: [
+      { content: '[2026-11-30 10:00:00] [ WARN] [7] 调用方法: execution(ReturnMessage x)' },
+      { content: longLine },
+    ] } })
+    const { forward, seenBodies } = makeForward([VALID_REPORT])
+    await analyzeFailureByLlm(raw, {}, { llm: { apiKey: 'k', baseUrl: 'http://t/v1', model: 'm', forward } })
+    const userContent = seenBodies[0].messages.find((m) => m.role === 'user').content
+    // 行头语义保留
+    expect(userContent).toContain('ReturnMessage(requestId=reqId-x')
+    // 行尾语义保留（旧 600 全留头部会截丢）——错误码键值对与 errorMessage
+    expect(userContent).toContain('errorCode=CSLOPENSTACK_NETWORK_BIZ_IN_LOCK_OPERATE, errorMessage=资源锁定中')
+    // 中段噪声确实被截（位置唯一标记：中段 token 不进输入，保头尾不是保全量）
+    expect(userContent).not.toContain('NOISE_TOKEN_030')
+    expect(userContent).not.toContain('NOISE_TOKEN_045')
+  })
+
+  // 20s 显式 timeout：5 轮重试 × 1s 真实退避 ≈ 5s 临界（11-26 首用例超时先例同型——
+  // vitest 默认 5s 恰好卡在退避合计边界，复跑偶红）
+  it('LLM 五连败 → llmFailed=true 且五段全空（视为未诊断——11-18 拍板 3→5 次）', { timeout: 20_000 }, async () => {
     const { analyzeFailureByLlm } = await import('./patrolDiagnosisLlmAnalyzer.js')
     const { forward, seenBodies } = makeForward(['不是JSON的散文', '还是不行', '垃圾', '再失败', '彻底失败'])
     const onRetry = vi.fn()
