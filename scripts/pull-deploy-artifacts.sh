@@ -29,7 +29,24 @@ if [[ "$AUTH_ARG" == "--login" ]]; then
   LOGIN_RESP=$(curl -sS -X POST "$DEPLOY_URL/api/auth/login" \
     -H "Content-Type: application/json" \
     -d "{\"username\":\"$USERNAME\",\"password\":\"$PASSWORD\"}" 2>&1 || true)
-  TOKEN=$(echo "$LOGIN_RESP" | jq -r '.accessToken // empty' 2>/dev/null || echo "")
+  # jq 优先；未安装时用 node 从 stdin 解析（本机/部署机可能只有 node）
+  if command -v jq >/dev/null 2>&1; then
+    TOKEN=$(printf '%s' "$LOGIN_RESP" | jq -r '.accessToken // empty' 2>/dev/null || echo "")
+  else
+    TOKEN=$(printf '%s' "$LOGIN_RESP" | "${NODE_BIN:-node}" -e '
+      let raw = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk) => { raw += chunk });
+      process.stdin.on("end", () => {
+        try {
+          const parsed = JSON.parse(raw);
+          process.stdout.write(String(parsed.accessToken || parsed.token || ""));
+        } catch {
+          process.stdout.write("");
+        }
+      });
+    ' 2>/dev/null || echo "")
+  fi
   if [[ -z "$TOKEN" ]]; then
     echo "[FAIL] 登录失败，响应: $LOGIN_RESP"
     exit 1
