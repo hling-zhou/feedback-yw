@@ -14,12 +14,16 @@
  * - 新链路产物（root_cause_source='llm'/'rule'）不重跑（已是目标形态）
  * - root_cause_confirmed/measure_feedback 非空的组不重置（人工痕迹保护）
  *
- * 用法: node scripts/plan-c-rediagnose.mjs [--dry-run] [--dates 2026-11-09,2026-11-10] [--pending-only] [--l1 <类目名>]
+ * 用法: node scripts/plan-c-rediagnose.mjs [--dry-run] [--dates 2026-11-09,2026-11-10] [--pending-only] [--l1 <类目名>] [--ids 33,192,208] [--offline]
  *   --dry-run:      只列出将重跑的组（不重置不诊断不推送）
  *   --dates:        逗号分隔日期列表（默认 2026-11-09 ~ 2026-11-16 全量）
  *   --pending-only: 只捞 pending_diagnosis 组（补刷模式）
  *   --l1:           只重跑当前 root_cause_l1 等于该类目的组（定向类目重诊——避免
  *                   全日期重刷制造 L1 边界抖动；11-30 先例：近 7 日「产品可观测性不足」16 组）
+ *   --ids:          精确组 ID 清单（逗号分隔——方案 C 三类名单形态：缺口类+快速路径+降级链路）
+ *   --offline:      离线重诊——喂库内 mcp_raw_response 走新管线，不重拉 MCP（老数据日
+ *                   日志平台保留期 7 天已过，重拉必空记录会把组误判「诊断能力缺口」；
+ *                   库内 raw 是诊断时点的完整快照，重诊语义 = 用新逻辑读同一份证据）
  */
 
 import fs from 'node:fs'
@@ -35,6 +39,10 @@ const PENDING_ONLY = process.argv.includes('--pending-only')
 // 11-30 定向类目模式：只重跑当前 root_cause_l1 = 指定类目的组（不碰其他类目防 L1 抖动）
 const l1Idx = process.argv.indexOf('--l1')
 const L1_FILTER = l1Idx > -1 ? String(process.argv[l1Idx + 1] || '') : ''
+// 11-30 方案 C：精确组 ID 清单 + 离线重诊（喂库内 raw 不重拉 MCP——老数据日志保留期已过）
+const idsIdx = process.argv.indexOf('--ids')
+const IDS_FILTER = idsIdx > -1 ? String(process.argv[idsIdx + 1] || '').split(',').map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0) : []
+const OFFLINE = process.argv.includes('--offline')
 const datesIdx = process.argv.indexOf('--dates')
 const DATES_ARG = datesIdx > -1 ? String(process.argv[datesIdx + 1] || '') : ''
 
@@ -68,28 +76,42 @@ function localDateStr(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
-/** 与 plan-c-daily diagnoseGroup 同构：新链路单组诊断——11-18 起统一走 patrolDiagnosisPipeline（归类流程倒转）。 */
+/** 与 plan-c-daily diagnoseGroup 同构：新链路单组诊断——11-18 起统一走 patrolDiagnosisPipeline（归类流程倒转）。
+ * 11-30 --offline：raw 来源切库内快照（不重拉 MCP）；新管线（复核流/垫底/N40）对同一份证据重判。 */
 async function diagnoseGroupNew(db, g, deps) {
-  const { fetchPatrolDiagnosticLogs, buildPatrolLogFilter } = await import('../server/patrolDiagnose.js')
   const { rules } = deps
-  const fmt = (d, off) => {
-    const t = new Date(d.getTime() + off * 60_000)
-    const p = (n) => String(n).padStart(2, '0')
-    return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}`
+  /** @type {string} */
+  let rawText = ''
+  if (OFFLINE) {
+    const row = db.prepare(`
+      SELECT mcp_raw_response FROM api_patrol_diagnoses
+      WHERE failure_group_id=? AND status='success' AND mcp_raw_response IS NOT NULL AND TRIM(mcp_raw_response)!=''
+      ORDER BY id DESC LIMIT 1
+    `).get(g.id)
+    if (!row) return { ok: false, reason: 'offline: 库内无可用 raw 快照' }
+    rawText = String(row.mcp_raw_response)
+  } else {
+    const { fetchPatrolDiagnosticLogs, buildPatrolLogFilter } = await import('../server/patrolDiagnose.js')
+    const fmt = (d, off) => {
+      const t = new Date(d.getTime() + off * 60_000)
+      const p = (n) => String(n).padStart(2, '0')
+      return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}`
+    }
+    const firstTime = new Date(String(g.first_request_time).replace(' ', 'T'))
+    const base = Number.isFinite(firstTime.getTime()) ? firstTime : new Date()
+    const MCP_PRODUCT_NAMES = { eip: 'fip/vpc', vpc: 'fip/vpc', slb: 'slb-console' }
+    const productName = MCP_PRODUCT_NAMES[String(g.product_key || '')] || 'fip/vpc'
+    const filterKeyword = buildPatrolLogFilter(g.first_request_id)
+    const res = await fetchPatrolDiagnosticLogs(
+      { mcpEndpoint: MCP_ENDPOINT, mcpToken: MCP_TOKEN },
+      { startTime: fmt(base, -30), endTime: fmt(base, 30), productName, poolName: g.pool_name, filter: filterKeyword },
+    )
+    if (!res.ok) return { ok: false, reason: `MCP: ${res.error}` }
+    rawText = res.text
   }
-  const firstTime = new Date(String(g.first_request_time).replace(' ', 'T'))
-  const base = Number.isFinite(firstTime.getTime()) ? firstTime : new Date()
-  const MCP_PRODUCT_NAMES = { eip: 'fip/vpc', vpc: 'fip/vpc', slb: 'slb-console' }
-  const productName = MCP_PRODUCT_NAMES[String(g.product_key || '')] || 'fip/vpc'
-  const filterKeyword = buildPatrolLogFilter(g.first_request_id)
-  const res = await fetchPatrolDiagnosticLogs(
-    { mcpEndpoint: MCP_ENDPOINT, mcpToken: MCP_TOKEN },
-    { startTime: fmt(base, -30), endTime: fmt(base, 30), productName, poolName: g.pool_name, filter: filterKeyword },
-  )
-  if (!res.ok) return { ok: false, reason: `MCP: ${res.error}` }
   const isElb = g.product_key === 'slb'
   const { runPatrolDiagnosisPipeline } = await import('../server/patrolDiagnosisPipeline.js')
-  const outcome = await runPatrolDiagnosisPipeline(res.text, {
+  const outcome = await runPatrolDiagnosisPipeline(rawText, {
     apiPath: g.api_path, poolName: g.pool_name, userName: g.user_name, productKey: g.product_key, isElb,
   }, { rules })
   if (outcome.status === 'no_diagnosis') return { ok: false, reason: `LLM ${outcome.llmAttempts} 次全失败（未诊断——保持 pending 可重试）` }
@@ -97,7 +119,7 @@ async function diagnoseGroupNew(db, g, deps) {
   if (!suggestion) {
     const { extractDiagnosticText } = await import('../server/patrolRootCauseClassifier.js')
     const { generateDiagnosisSuggestion } = await import('../server/patrolDiagnosisSuggestion.js')
-    const text = extractDiagnosticText(res.text, '', isElb)
+    const text = extractDiagnosticText(rawText, '', isElb)
     suggestion = await generateDiagnosisSuggestion(outcome.conclusion || text, text, outcome.l1)
   }
   const directCauseJson = outcome.directCause.length > 0 ? JSON.stringify(outcome.directCause) : null
@@ -107,7 +129,7 @@ async function diagnoseGroupNew(db, g, deps) {
   db.prepare(`
     INSERT INTO api_patrol_diagnoses (failure_group_id, request_id, status, tool_name, mcp_raw_response, final_conclusion, root_cause_l1, root_cause_l2, suggestion, direct_cause, evidence, root_cause_source, action_reason, diagnosed_at)
     VALUES (?, ?, 'success', 'log_search', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(g.id, g.first_request_id, res.text, outcome.conclusion, outcome.l1, outcome.l2, suggestion, directCauseJson, evidenceJson, outcome.rootCauseSource, outcome.actionReason ?? null, now)
+  `).run(g.id, g.first_request_id, rawText, outcome.conclusion, outcome.l1, outcome.l2, suggestion, directCauseJson, evidenceJson, outcome.rootCauseSource, outcome.actionReason ?? null, now)
   db.prepare(`
     UPDATE api_patrol_failure_groups SET root_cause_l1=?, root_cause_l2=?, product_action_status=?, updated_at=? WHERE id=?
   `).run(outcome.l1, outcome.l2, outcome.productAction, now, g.id)
@@ -231,6 +253,7 @@ async function main() {
   const rerun = targets.filter((g) =>
     (!PENDING_ONLY || g.product_action_status === 'pending_diagnosis')
     && (!L1_FILTER || g.root_cause_l1 === L1_FILTER)
+    && (IDS_FILTER.length === 0 || IDS_FILTER.includes(Number(g.id)))
     && !MANUAL_FLOW_STATUSES.has(g.product_action_status)
     && !(g.root_cause_confirmed_check)               // 防御位（下方 SQL 已过滤主条件）
   )
@@ -242,7 +265,7 @@ async function main() {
   `)
   const safe = rerun.filter((g) => Number(manualGuard.get(g.id).n) === 0)
 
-  const modeTag = PENDING_ONLY ? '补刷（pending-only）' : L1_FILTER ? `定向类目「${L1_FILTER}」` : '全量'
+  const modeTag = PENDING_ONLY ? '补刷（pending-only）' : IDS_FILTER.length > 0 ? `精确 ID 清单（${IDS_FILTER.length} 组${OFFLINE ? '·离线' : ''}）` : L1_FILTER ? `定向类目「${L1_FILTER}」` : '全量'
   log('scan', `日期 ${allDates.join(', ')}（${modeTag}）：组 ${targets.length}，符合重跑条件（旧链路+无人工痕迹+非人工流程态）${safe.length} 组`)
   if (safe.length === 0) { log('scan', '无重跑目标——退出'); closeDb(); return }
   if (DRY_RUN) {
