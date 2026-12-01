@@ -106,9 +106,12 @@ export const API_PATROL_ROOT_CAUSE_RULES_SEED = [
   { order: 8, l1: '业务冲突', l2: '资源被他人占用', productAction: '待处理',
     anyOf: ['回收站', 'BELONGS_TO_OTHERS'] },
   { order: 9, l1: '参数无效&校验失败', l2: 'IP/资源ID/地址类', productAction: '—',
+    // 12-01 收紧：组2移除「null」「为空」——LLM 引用性文本（errorCode=null/字段为空的转述）会误命中，
+    // #476 实证：结论明说「诊断能力缺口」却被「浮动IP×null」盖判「参数无效」。
+    // null 型真参数缺失已由规则 21（PARAM_INCOMPLETE/必填措辞）覆盖；历史 5 组真命中不依赖这两词。
     requiresAll: [
       ['ipId', 'IP ID', '浮动IP', 'IP地址', 'IPv4地址', '可用区'],
-      ['不存在', '无效', 'null', '已被占用', '不在子网', '为空', '空字符串', '命名规则'],
+      ['不存在', '无效', '已被占用', '不在子网', '空字符串', '命名规则'],
     ] },
   { order: 10, l1: '参数无效&校验失败', l2: '域名与比较类型成对', productAction: '—',
     anyOf: ['hostNameCompareType', 'PolicyDomainName', 'l7PolicyDomainName', '要么都为空'] },
@@ -143,7 +146,8 @@ export const API_PATROL_ROOT_CAUSE_RULES_SEED = [
     anyOf: ['不支持续订', '不支持IP与关联的共享带宽一起退订', '一次性订单不支持'] },
   // D桶 4 组：请求侧传参缺失（PARAM_INCOMPLETE 码 + 必填/为空措辞）
   { order: 21, l1: '参数无效&校验失败', l2: '必填参数缺失', productAction: '—',
-    anyOf: ['字段为必填参数', 'PARAM_INCOMPLETE', '的类型不能为空'] },
+    // 12-01 补「参数必传」（#299 型）：规则 9 收紧后该组从 order 9 落兜底，真必填语义不能丢
+    anyOf: ['字段为必填参数', 'PARAM_INCOMPLETE', '的类型不能为空', '参数必传'] },
   // E桶 1 组：资源实例不存在（状态维度的极端——实例已消亡）
   { order: 22, l1: '资源状态异常', l2: '资源不存在', productAction: '—',
     requiresAll: [['路由器', 'port', '网络', '子网', 'IP', '实例', '资源', '负载均衡'],
