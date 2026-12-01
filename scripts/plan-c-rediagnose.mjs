@@ -70,7 +70,7 @@ function localDateStr(d) {
 
 /** 与 plan-c-daily diagnoseGroup 同构：新链路单组诊断——11-18 起统一走 patrolDiagnosisPipeline（归类流程倒转）。 */
 async function diagnoseGroupNew(db, g, deps) {
-  const { fetchPatrolDiagnosticLogs } = await import('../server/patrolDiagnose.js')
+  const { fetchPatrolDiagnosticLogs, buildPatrolLogFilter } = await import('../server/patrolDiagnose.js')
   const { rules } = deps
   const fmt = (d, off) => {
     const t = new Date(d.getTime() + off * 60_000)
@@ -81,7 +81,7 @@ async function diagnoseGroupNew(db, g, deps) {
   const base = Number.isFinite(firstTime.getTime()) ? firstTime : new Date()
   const MCP_PRODUCT_NAMES = { eip: 'fip/vpc', vpc: 'fip/vpc', slb: 'slb-console' }
   const productName = MCP_PRODUCT_NAMES[String(g.product_key || '')] || 'fip/vpc'
-  const filterKeyword = String(g.first_request_id || '').replace(/^reqId-/, '')
+  const filterKeyword = buildPatrolLogFilter(g.first_request_id)
   const res = await fetchPatrolDiagnosticLogs(
     { mcpEndpoint: MCP_ENDPOINT, mcpToken: MCP_TOKEN },
     { startTime: fmt(base, -30), endTime: fmt(base, 30), productName, poolName: g.pool_name, filter: filterKeyword },

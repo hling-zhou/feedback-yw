@@ -26,6 +26,24 @@ const MCP_PRODUCT_NAMES = /** @type {Record<string, string>} */ ({
 })
 
 /**
+ * 诊断日志 filter 关键字构造（单源——4 宿主共享：patrolDiagnose/plan-c-daily/rediagnose/historical-push）。
+ * 12-01 实测：filter 含连字符触发下游日志平台 412（子查询失败）——11-17 修复只剥 reqId- 前缀，
+ * slb 线 UUID 形态 requestId 连字符在 ID 内部未被覆盖（#427/#483 确定性 412 铁证）。
+ * 修法：reqId-<hex> 剥前缀原样传（既有语义不变）；标准 UUID（8-4-4-4-12）取首段 8 位 hex
+ * （日志原文存完整带连字符 ID，首段是其子串可命中——12-01 实测 #427→total=122 / #483→total=206；
+ * 全串去连字符匹配不上原文 total=0，不可用）。非 UUID 的连字符 ID（测试桩 diag-1 等合成形态）
+ * 不截断——维持旧语义，防误伤未知形态。
+ * @param {string} requestId
+ * @returns {string}
+ */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export function buildPatrolLogFilter(requestId) {
+  const id = String(requestId || '')
+  const stripped = id.replace(/^reqId-/, '')
+  return UUID_RE.test(stripped) ? stripped.split('-')[0] : stripped
+}
+
+/**
  * 组首条时间 ±offsetMin 格式化（yyyy-MM-dd HH:mm:ss，本地时区）；无效日期回退当日零点。
  * @param {Date} d
  * @param {number} offsetMin
@@ -233,9 +251,7 @@ export async function runPatrolDiagnose(options) {
         const startTime = invalidDateGuard(firstTime, -30)
         const endTime = invalidDateGuard(firstTime, 30)
         const productName = MCP_PRODUCT_NAMES[String(group.product_key || '')] || 'fip/vpc'
-        // 11-17 实测：filter 含连字符（reqId- 前缀）触发下游 412 子查询失败——
-        // 剥前缀只传 hex 段可精准命中（诊断内容仍含完整 reqId）。
-        const filterKeyword = String(group.first_request_id || '').replace(/^reqId-/, '')
+        const filterKeyword = buildPatrolLogFilter(group.first_request_id)
         // 11-17 分页拉全量（log_search_full_param 翻页）——单页截断曾致关键证据丢失
         const result = await fetchPatrolDiagnosticLogs(
           { mcpEndpoint, mcpToken, timeoutMs },

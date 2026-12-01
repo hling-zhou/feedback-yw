@@ -265,7 +265,7 @@ async function syncRegistryFromRemote(db) {
  * @returns {{ total: number, todayGroups: number, pendingGroups: number, succeeded: number, failed: number, converged: number }}
  */
 async function runPlanCDiagnose(db, dataDate) {
-  const { callMcpTool } = await import('../server/patrolDiagnose.js')
+  const { callMcpTool, buildPatrolLogFilter } = await import('../server/patrolDiagnose.js')
   const { readPatrolRootCauseRules } = await import('../server/patrolRepository.js')
   const rules = readPatrolRootCauseRules()
 
@@ -303,8 +303,7 @@ async function runPlanCDiagnose(db, dataDate) {
     const firstTime = new Date(String(g.first_request_time).replace(' ', 'T'))
     const base = Number.isFinite(firstTime.getTime()) ? firstTime : new Date()
     const productName = MCP_PRODUCT_NAMES[String(g.product_key || '')] || 'fip/vpc'
-    // 11-17 实测：filter 含连字符（reqId- 前缀）触发下游 412——剥前缀只传 hex 段
-    const filterKeyword = String(g.first_request_id || '').replace(/^reqId-/, '')
+    const filterKeyword = buildPatrolLogFilter(g.first_request_id)
     // 11-17 分页拉全量（log_search_full_param 翻页）——单页截断曾致关键证据丢失
     const { fetchPatrolDiagnosticLogs } = await import('../server/patrolDiagnose.js')
     const res = await fetchPatrolDiagnosticLogs(
