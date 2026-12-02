@@ -1,13 +1,16 @@
 /**
- * 邮件提醒规则引擎 — 查 6 类待办数据，按产品分组，计算收件人。
+ * 邮件提醒规则引擎 — 查 7 类待办数据，按产品分组，计算收件人。
  *
- * 六类待办：
+ * 七类待办：
  *  1a 投诉工单          — records (complaint_ticket) — tagStatus=manual_review 或角色字段空
  *  1b 咨询工单          — records (consultation_ticket) — 全量纳入，按 requestScene 分布统计
  *  2  用后即评-产品部溯源 — post_use_callback_decisions + post_use_jira_items — needInternalTrace=true 且 status≠'已完成'
  *  3  用后即评-补充的回访结果待评估 — post_use_callback_decisions + visit_records — needCustomerVisit=true 且 internalConclusion 空
- *  4  未完成举措         — action_items — status IN (pending_evaluation/in_progress/suspended)
+ *  4  未完成举措         — action_items — status IN (pending_evaluation/in_progress/suspended)（带来源档位 source，11-24 起四档）
  *  5  客户体验类分析会会后待办 — ticket_todos — resolution='open'
+ *  6  待讨论工单        — records（投诉/咨询）— discussionStatus='pending'（11-25 三态单向标记；
+ *     pending = 用户标记的待跟进事项）。与 1a/1b 同源双计口径：一条工单可能既在待处理池又在
+ *     待讨论池，属两类独立待办，不去重。done 已闭环不进池。
  */
 
 import { getDb } from './db.js'
@@ -20,7 +23,9 @@ import { recordMatchesPeriod, normalizeInsightPeriod } from '../src/domain/insig
 import { importMonthRangeForPeriod } from './recordIndex.js'
 import { META_KEY_POST_USE_VISITS, normalizeVisitRecords } from '../src/lib/postUseRating/visitRecords.js'
 import { getCatalogProducts } from '../src/lib/productCatalogLoader.js'
-import { resolveActionItemProductDisplayName } from '../src/domain/actionItem.js'
+import { resolveActionItemProductDisplayName, ACTION_ITEM_SOURCE_LABELS } from '../src/domain/actionItem.js'
+import { normalizeDiscussionStatus } from '../src/domain/discussionStatus.js'
+import { DATA_SOURCE_LABELS } from '../src/domain/enums.js'
 import { listUsers } from './users.js'
 import { uniqueEmails } from '../src/domain/mail.js'
 
@@ -251,6 +256,7 @@ export function buildReminderData({ insightPeriodId } = {}) {
           visitEvaluations: [],
           pendingActions: [],
           openTodos: [],
+          discussionPending: [],
         },
         attentionRoles: [],
         owners,
@@ -270,6 +276,22 @@ export function buildReminderData({ insightPeriodId } = {}) {
     const tagStatus = String(record?.tagStatus || '').trim()
     const missingRoles = checkComplaintRoleFields(record)
     const needsReview = tagStatus === 'manual_review' || missingRoles.length > 0
+
+    // 待讨论工单（11-25 三态单向标记）：pending 是用户标记的待跟进事项，必须在
+    // needsReview continue 之前收集——tagStatus 正常但被标"待讨论"的工单同样是待办。
+    // 与待处理池同源双计（两类独立待办，不去重）；done 已闭环不进池。
+    if (normalizeDiscussionStatus(record?.discussionStatus) === 'pending' &&
+        product.categories.discussionPending.length < MAX_PER_CATEGORY) {
+      product.categories.discussionPending.push({
+        ticketId: String(record?.ticketId || ''),
+        customerName: String(record?.customerName || record?.sourceColumns?.['集团名称'] || ''),
+        productName: pn,
+        problemSummary: String(record?.problemSummary || record?.handlingText || '').slice(0, 100),
+        sourceType: 'complaint_ticket',
+        sourceLabel: DATA_SOURCE_LABELS.complaint_ticket,
+      })
+    }
+
     if (!needsReview) continue
     if (product.categories.complaintTickets.length < MAX_PER_CATEGORY) {
       product.categories.complaintTickets.push({
@@ -300,6 +322,19 @@ export function buildReminderData({ insightPeriodId } = {}) {
       product.categories.consultationSummary.sceneDistribution[scene] = 0
     }
     product.categories.consultationSummary.sceneDistribution[scene]++
+
+    // 待讨论工单：同投诉循环口径（独立收集、双计、done 不进池）
+    if (normalizeDiscussionStatus(record?.discussionStatus) === 'pending' &&
+        product.categories.discussionPending.length < MAX_PER_CATEGORY) {
+      product.categories.discussionPending.push({
+        ticketId: String(record?.ticketId || ''),
+        customerName: String(record?.customerName || record?.sourceColumns?.['集团名称'] || ''),
+        productName: pn,
+        problemSummary: String(record?.problemSummary || record?.handlingText || '').slice(0, 100),
+        sourceType: 'consultation_ticket',
+        sourceLabel: DATA_SOURCE_LABELS.consultation_ticket,
+      })
+    }
   }
 
   // --- 2 用后即评-产品部溯源 ---
@@ -406,6 +441,11 @@ export function buildReminderData({ insightPeriodId } = {}) {
 
     if (product.categories.pendingActions.length < MAX_PER_CATEGORY) {
       const urgency = computeActionUrgency(item.scheduleAt, todayStr)
+      // 来源档位（11-24 起 source 四档）：normalize 已归一（非法回 ticket），
+      // 展示标签单源 ACTION_ITEM_SOURCE_LABELS——导入模板/导出/页面档切换共用，禁自写。
+      const source = item.source === 'post_use' || item.source === 'observation' || item.source === 'api_patrol'
+        ? item.source
+        : 'ticket'
       product.categories.pendingActions.push({
         id: item.id,
         content: String(item.content || ''),
@@ -413,6 +453,8 @@ export function buildReminderData({ insightPeriodId } = {}) {
         statusLabel: item.status === 'pending_evaluation' ? '待评估'
           : item.status === 'in_progress' ? '进行中'
           : item.status === 'suspended' ? '挂起' : item.status,
+        source,
+        sourceLabel: ACTION_ITEM_SOURCE_LABELS[source],
         scheduleAt: String(item.scheduleAt || ''),
         firstProposedAt: String(item.firstProposedAt || ''),
         overdue: urgency.overdue,
@@ -462,7 +504,8 @@ export function buildReminderData({ insightPeriodId } = {}) {
       c.internalTraces.length +
       c.visitEvaluations.length +
       c.pendingActions.length +
-      c.openTodos.length
+      c.openTodos.length +
+      c.discussionPending.length
 
     if (total === 0) continue // 无待办，不纳入
 
@@ -483,7 +526,7 @@ export function buildReminderData({ insightPeriodId } = {}) {
     const c = p.categories
     return sum + c.complaintTickets.length + c.consultationSummary.total +
       c.internalTraces.length + c.visitEvaluations.length +
-      c.pendingActions.length + c.openTodos.length
+      c.pendingActions.length + c.openTodos.length + c.discussionPending.length
   }, 0)
 
   return {

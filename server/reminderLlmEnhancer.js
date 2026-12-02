@@ -121,6 +121,15 @@ function buildProductPrompt(product) {
     parts.push(`客户体验类分析会会后待办：${c.openTodos.length} 条`)
   }
 
+  if (c.discussionPending.length > 0) {
+    parts.push(`待讨论工单：${c.discussionPending.length} 条`)
+    const problems = c.discussionPending
+      .map((t) => t.problemSummary)
+      .filter(Boolean)
+      .slice(0, 5)
+    if (problems.length) parts.push(`待讨论主要问题：${problems.join('；')}`)
+  }
+
   return parts.join('\n')
 }
 

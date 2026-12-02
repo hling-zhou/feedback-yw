@@ -169,6 +169,68 @@ function insertOrphanVisitDecision() {
     )
 }
 
+// 待讨论工单（11-25 三态单向标记）真实形态种子：
+// - T-REM-DIS-1：tagStatus 正常 + 角色字段全填 + discussionStatus=pending —— 双计口径验证核心：
+//   不在投诉待处理池（needsReview=false），但必须在待讨论池。
+// - T-REM-DIS-2：manual_review + pending —— 两池并存（投诉池 +1，待讨论池 +1）。
+// - T-REM-DIS-3：done —— 已闭环，任何池都不进。
+const DISCUSSION_ROLE_FIELDS_FILLED = {
+  productGroupOptimization: '已优化',
+  designerOptimization: '已优化',
+  rootCauseReview: '已复核',
+  complaintCauseL1Review: '已复核',
+  complaintCauseL2Review: '已复核',
+  complaintCauseL3Review: '已复核',
+}
+
+function insertDiscussionStatusRecords() {
+  storageRepository.putRecords([
+    {
+      id: 'rec-rem-disc-1',
+      ticketId: 'T-REM-DIS-1',
+      dataSourceType: 'complaint_ticket',
+      importMonth: '2026-07',
+      productKey: 'eip',
+      productName: '',
+      product: '弹性公网IP',
+      customerName: '讨论公司A',
+      problemSummary: '正常打标但被标记待讨论',
+      handlingText: '已处理',
+      tagStatus: 'analyzed',
+      ...DISCUSSION_ROLE_FIELDS_FILLED,
+      discussionStatus: 'pending',
+    },
+    {
+      id: 'rec-rem-disc-2',
+      ticketId: 'T-REM-DIS-2',
+      dataSourceType: 'complaint_ticket',
+      importMonth: '2026-07',
+      productKey: 'eip',
+      productName: '',
+      product: '弹性公网IP',
+      customerName: '讨论公司B',
+      problemSummary: '待处理且待讨论双计',
+      handlingText: '处理中',
+      tagStatus: 'manual_review',
+      discussionStatus: 'pending',
+    },
+    {
+      id: 'rec-rem-disc-3',
+      ticketId: 'T-REM-DIS-3',
+      dataSourceType: 'consultation_ticket',
+      importMonth: '2026-07',
+      productKey: 'eip',
+      productName: '',
+      product: '弹性公网IP',
+      customerName: '讨论公司C',
+      problemSummary: '已讨论不进池',
+      handlingText: '已答复',
+      tagStatus: 'analyzed',
+      discussionStatus: 'done',
+    },
+  ])
+}
+
 async function buildApp() {
   const app = Fastify()
   app.decorateRequest('user', null)
@@ -191,6 +253,7 @@ beforeAll(async () => {
   insertNameOnlyComplaintRecord()
   insertOrphanTraceDecision()
   insertOrphanVisitDecision()
+  insertDiscussionStatusRecords()
   putCatalogWithPm('pm01', PM1_EMAIL)
   app = await buildApp()
 })
@@ -265,5 +328,41 @@ describe('提醒产品展示名（中文）', () => {
       expect(unknownGroup.productName).toBe('未知产品')
       expect(unknownGroup.distribution?.visitEvaluations).toBeGreaterThanOrEqual(1)
     }
+  })
+})
+
+describe('待讨论工单（11-25 三态单向标记）入提醒', () => {
+  it('discussionStatus=pending 计入 discussionPending 分布——tagStatus 正常的工单不因 needsReview 被跳过', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/reminders/preview', payload: {} })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    const eip = body.products.find((p) => p.productKey === 'eip')
+    expect(eip).toBeTruthy()
+    // T-REM-DIS-1（analyzed+pending）+ T-REM-DIS-2（manual_review+pending）= 2；
+    // T-REM-DIS-3（done）不进池。
+    expect(eip.distribution.discussionPending).toBe(2)
+  })
+
+  it('双计口径：T-REM-DIS-2 同时在投诉待处理池与待讨论池，总数与两池独立相加一致', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/reminders/preview', payload: {} })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    const eip = body.products.find((p) => p.productKey === 'eip')
+    expect(eip).toBeTruthy()
+    // 投诉池：T-REM-1 + T-REM-DIS-2（DIS-1 analyzed 不进投诉池）= 2
+    expect(eip.distribution.complaintTickets).toBe(2)
+    // 总数含待讨论：投诉2 + 待讨论2 ≥ 4（咨询统计另有计数）
+    expect(eip.total).toBeGreaterThanOrEqual(
+      eip.distribution.complaintTickets + eip.distribution.consultationTotal + eip.distribution.discussionPending,
+    )
+  })
+
+  it('无 pending 工单的产品 discussionPending 为 0（vpc 组只有投诉/孤儿溯源）', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/reminders/preview', payload: {} })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    const vpc = body.products.find((p) => p.productKey === 'vpc')
+    expect(vpc).toBeTruthy()
+    expect(vpc.distribution.discussionPending).toBe(0)
   })
 })

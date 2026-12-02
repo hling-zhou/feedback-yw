@@ -104,6 +104,7 @@ export default function ReminderSendModal({ open, onClose }) {
           if (d.actionNear) parts.push(<Tag key="an" color="gold">临近 {d.actionNear}</Tag>)
         }
         if (d.openTodos) parts.push(<Tag key="ot" color="orange">待办 {d.openTodos}</Tag>)
+        if (d.discussionPending) parts.push(<Tag key="dp" color="blue">待讨论 {d.discussionPending}</Tag>)
         return <div>{parts}</div>
       },
     },

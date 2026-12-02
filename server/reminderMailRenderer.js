@@ -55,7 +55,7 @@ function renderBodyHtml(data, llmResults, { publicAppUrl }) {
     const c = p.categories
     const total = c.complaintTickets.length + c.consultationSummary.total +
       c.internalTraces.length + c.visitEvaluations.length +
-      c.pendingActions.length + c.openTodos.length
+      c.pendingActions.length + c.openTodos.length + c.discussionPending.length
 
     const distParts = []
     if (c.complaintTickets.length) distParts.push(`投诉工单 ${c.complaintTickets.length}`)
@@ -67,9 +67,24 @@ function renderBodyHtml(data, llmResults, { publicAppUrl }) {
       const near = c.pendingActions.filter((a) => a.near).length
       let label = `未完成举措 ${c.pendingActions.length}`
       if (overdue || near) label += `（超期${overdue} 临近${near}）`
+      // 来源档位说明（11-24 起 source 四档）：仅非「投诉/咨询」档有数量时括号补注，
+      // ticket 档是主体默认不标注——避免正文分布行膨胀。
+      const nonTicket = c.pendingActions.filter((a) => a.source && a.source !== 'ticket')
+      if (nonTicket.length) {
+        const bySource = new Map()
+        for (const a of nonTicket) {
+          const label = String(a.sourceLabel || a.source || '')
+          bySource.set(label, (bySource.get(label) || 0) + 1)
+        }
+        const sourceNote = [...bySource.entries()]
+          .map(([label, n]) => `${label}${n}`)
+          .join(' ')
+        label += `（${sourceNote}）`
+      }
       distParts.push(label)
     }
     if (c.openTodos.length) distParts.push(`客户体验类分析会会后待办 ${c.openTodos.length}`)
+    if (c.discussionPending.length) distParts.push(`待讨论工单 ${c.discussionPending.length}`)
 
     const attention = p.attentionRoles.length
       ? `需关注：${p.attentionRoles.join('、')}`
@@ -259,6 +274,11 @@ function renderProductPanel(product, llmResult) {
     parts.push(renderOpenTodos(c.openTodos))
   }
 
+  // 6 待讨论工单（11-25 三态标记 pending：用户标记的待跟进事项）
+  if (c.discussionPending.length > 0) {
+    parts.push(renderDiscussionPending(c.discussionPending))
+  }
+
   // LLM 概述
   if (llmResult) {
     if (llmResult.error) {
@@ -386,9 +406,13 @@ function renderPendingActions(items) {
       : a.status === 'pending_evaluation'
         ? '<span class="badge badge-gray">待评估</span>'
         : '<span class="badge badge-gray">挂起</span>'
+    // 来源档位（11-24 起四档）：ticket 档是历史主体，默认仍显示标签——
+    // 邮件新增维度，收件人首次见到，全部明示不给默认值。
+    const sourceLabel = String(a.sourceLabel || a.source || '投诉/咨询')
     return `<tr class="${rowCls}">
       <td>${text(a.content, '')}</td>
       <td>${statusBadge}</td>
+      <td>${text(sourceLabel, '')}</td>
       <td>${a.scheduleAt ? escapeHtml(a.scheduleAt) : '—'}</td>
       <td>${urgentTag}</td>
       <td>${a.firstProposedAt ? escapeHtml(a.firstProposedAt) : '—'}</td>
@@ -401,7 +425,7 @@ function renderPendingActions(items) {
       <span class="count-badge">${items.length} 条</span>
     </div>
     <table class="data-table">
-      <thead><tr><th>举措内容</th><th style="width:60px">状态</th><th style="width:70px">排期</th><th style="width:60px">提醒</th><th style="width:90px">首次提出</th></tr></thead>
+      <thead><tr><th>举措内容</th><th style="width:60px">状态</th><th style="width:70px">来源</th><th style="width:70px">排期</th><th style="width:60px">提醒</th><th style="width:90px">首次提出</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   </div>`
@@ -422,6 +446,31 @@ function renderOpenTodos(items) {
     </div>
     <table class="data-table">
       <thead><tr><th>待办内容</th><th style="width:100px">关联工单</th><th style="width:70px">指派人</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`
+}
+
+/**
+ * 待讨论工单 section（11-25 三态单向标记，pending = 用户标记的待跟进事项）。
+ * 来源列投诉/咨询两类都可能被标记（DATA_SOURCE_LABELS 单源，引擎已带 sourceLabel）。
+ */
+function renderDiscussionPending(items) {
+  const rows = items.map((t) => {
+    return `<tr>
+      <td>${escapeHtml(t.ticketId)}</td>
+      <td>${text(t.sourceLabel, '')}</td>
+      <td>${escapeHtml(t.customerName)}</td>
+      <td>${text(t.problemSummary, '')}</td>
+    </tr>`
+  }).join('')
+  return `<div class="category-section">
+    <div class="category-title">
+      <span class="badge badge-blue">待讨论工单</span> 人工标记待跟进
+      <span class="count-badge">${items.length} 条</span>
+    </div>
+    <table class="data-table">
+      <thead><tr><th style="width:100px">工单号</th><th style="width:70px">来源</th><th style="width:80px">客户</th><th>问题摘要</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   </div>`

@@ -61,7 +61,7 @@ export function registerReminderRoutes(app) {
             const c = p.categories
             const total = c.complaintTickets.length + c.consultationSummary.total +
               c.internalTraces.length + c.visitEvaluations.length +
-              c.pendingActions.length + c.openTodos.length
+              c.pendingActions.length + c.openTodos.length + c.discussionPending.length
             return {
               productKey: p.productKey,
               productName: p.productName,
@@ -76,6 +76,7 @@ export function registerReminderRoutes(app) {
                 actionOverdue: c.pendingActions.filter((a) => a.overdue).length,
                 actionNear: c.pendingActions.filter((a) => a.near).length,
                 openTodos: c.openTodos.length,
+                discussionPending: c.discussionPending.length,
               },
               attentionRoles: p.attentionRoles,
               owners: p.owners,
