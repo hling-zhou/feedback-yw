@@ -82,16 +82,19 @@ function render(brief) {
 }
 
 describe('TopicBriefView 金字塔三层渲染', () => {
-  it('L1 决策层完整：P 级色块、行动四格、判断行、归因行、趋势对比条在初始 HTML', () => {
+  it('L1 决策层完整：P 级徽标、行动四格、hero 判断句、归因行、趋势对比条在初始 HTML', () => {
     const html = render(evidenceBrief())
     expect(html).toContain('P1')
     expect(html).toContain('排期处理')
     for (const cell of ['做什么', '谁来做', '多急', '怎么验证']) {
       expect(html).toContain(cell)
     }
-    expect(html).toContain('一句话判断')
+    // hero 判断句（17px/500）与归因小字行
+    expect(html).toContain('text-[17px] font-medium leading-relaxed')
     expect(html).toContain('弹性公网IP在调整带宽时遇到带宽限速')
-    expect(html).toContain('归因线索')
+    expect(html).toContain('归因线索：')
+    // 指标分组 chips
+    expect(html).toContain('规模 <b class="font-medium">12 条</b>')
     expect(html).toContain('近期月均 3.0 条')
     expect(html).toContain('基线月均 1.0 条')
     expect(html).toContain('近期约为基线的 3.0 倍')

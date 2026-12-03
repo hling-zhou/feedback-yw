@@ -241,9 +241,12 @@ function QuoteCluster({ group, onTicketClick, onOpenEvidence }) {
  */
 function Chapter({ id, title, aside, children }) {
   return (
-    <section id={id} className="scroll-mt-20 space-y-3">
+    <section id={id} className="page-card scroll-mt-20 space-y-3">
       <div className="page-card-header">
-        <span className="page-card-title">{title}</span>
+        <span className="flex items-center gap-2">
+          <span className="h-4 w-[3px] rounded-full bg-ink-300" aria-hidden="true" />
+          <span className="page-card-title">{title}</span>
+        </span>
         {aside}
       </div>
       {children}
@@ -352,61 +355,46 @@ export default function TopicBriefView({ brief, onTicketClick }) {
   const openEvidenceFromLinks = () => openEvidence('dims')
 
   return (
-    <div className="space-y-8">
-      <section id="conclusion" className="scroll-mt-20 space-y-3">
-        <div className="overflow-hidden !p-0">
-          <div className="grid md:grid-cols-4">
-            <div className={`min-h-40 p-5 ${PRIORITY_STYLES[urgency.level] || PRIORITY_STYLES.P2}`}>
-              <div className="text-4xl font-bold">{urgency.level || 'P2'}</div>
-              <div className="mt-1 text-sm font-medium">{urgency.label || '持续观察'}</div>
-              <div className="mt-4 flex flex-wrap gap-1">{(urgency.signals || []).map((signal) => <Tag key={signal}>{signal}</Tag>)}</div>
-            </div>
-            <div className="grid gap-px bg-ink-100 md:col-span-3 md:grid-cols-2">
-              {[
-                ['做什么', action.what],
-                ['谁来做', action.owner],
-                ['多急', action.when],
-                ['怎么验证', action.verify],
-              ].map(([label, value]) => (
-                <div key={label} className="bg-white p-4">
-                  <Typography.Text type="secondary" className="text-xs">{label}</Typography.Text>
-                  <div className="mt-1 text-sm font-medium text-ink-900">{value || '—'}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-0.5 text-sm">
-          <span className="text-ink-500">一句话判断</span>
-          <span className="text-ink-900">{conclusionText}</span>
+    <div className="space-y-4">
+      <section id="conclusion" className="page-card scroll-mt-20 space-y-3 !p-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`inline-flex items-center rounded-md px-2.5 py-0.5 text-lg font-semibold ${PRIORITY_STYLES[urgency.level] || PRIORITY_STYLES.P2}`}>
+            {urgency.level || 'P2'}
+          </span>
+          <span className="text-sm font-medium text-ink-900">{urgency.label || '持续观察'}</span>
+          {(urgency.signals || []).map((signal) => <Tag key={signal}>{signal}</Tag>)}
           {insight ? <Tag color="purple" className="!m-0">AI 判断</Tag> : null}
           <span className="text-xs text-ink-400">{confidenceLabel(qualitative.confidence)}</span>
-          <Button
-            type="link"
-            size="small"
-            className="!h-auto !px-0 text-xs"
-            onClick={() => { scrollToId('qualitative'); openEvidenceFromLinks() }}
-          >
-            看证据
-          </Button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-0.5 text-sm">
-          <span className="text-ink-500">归因线索</span>
-          <span className="text-ink-900">{attributionText}</span>
-          <span className="text-xs text-ink-400">{confidenceLabel(attribution.confidence)}</span>
-        </div>
+        <p className="text-[17px] font-medium leading-relaxed text-ink-900">{conclusionText}</p>
 
-        <div className="flex flex-wrap gap-x-4 gap-y-1 px-0.5 text-xs text-ink-500" data-testid="source-mix">
-          <span>{metrics.total} 条</span>
-          <span className={metrics.negativeRate >= 0.3 ? 'text-red-600' : ''}>负向 {metrics.negative}（{Math.round((metrics.negativeRate || 0) * 100)}%）</span>
-          <span>近期 / 基线 {metrics.recentAvg == null ? '—' : `${metrics.recentAvg.toFixed(1)} / ${metrics.baselineAvg.toFixed(1)}`}</span>
-          <span>产品 {metrics.productCount}</span>
-          <span>开放举措 {metrics.openActionCount}</span>
-          {sourceMix.map((row) => (
-            <span key={row.name}>{row.name} {row.count}</span>
+        <div className="grid gap-3 border-t border-ink-100 pt-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            ['做什么', action.what],
+            ['谁来做', action.owner],
+            ['多急', action.when],
+            ['怎么验证', action.verify],
+          ].map(([label, value]) => (
+            <div key={label}>
+              <Typography.Text type="secondary" className="text-xs">{label}</Typography.Text>
+              <div className="mt-0.5 text-sm font-medium text-ink-900">{value || '—'}</div>
+            </div>
           ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="source-mix">
+          <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">规模 <b className="font-medium">{metrics.total} 条</b></span>
+          <span className={`rounded-md px-2 py-0.5 text-xs ${metrics.negativeRate >= 0.3 ? 'bg-red-50 text-red-600' : 'bg-ink-50 text-ink-600'}`}>负向 <b className="font-medium">{metrics.negative}（{Math.round((metrics.negativeRate || 0) * 100)}%）</b></span>
+          <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">近期 vs 基线 <b className="font-medium">{metrics.recentAvg == null ? '—' : `${metrics.recentAvg.toFixed(1)} / ${metrics.baselineAvg.toFixed(1)}`}</b></span>
+          <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">开放举措 <b className="font-medium">{metrics.openActionCount}</b></span>
+          {sourceMix.map((row) => (
+            <span key={row.name} className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">{row.name} <b className="font-medium">{row.count}</b></span>
+          ))}
+        </div>
+
+        <div className="text-xs text-ink-500">
+          归因线索：{attributionText}（{confidenceLabel(attribution.confidence)}）
         </div>
 
         <TrendCompare recentAvg={metrics.recentAvg} baselineAvg={metrics.baselineAvg} />
@@ -535,14 +523,15 @@ export default function TopicBriefView({ brief, onTicketClick }) {
         {insight?.whyHappenedNarrative ? <p className="text-sm">{insight.whyHappenedNarrative}</p> : why.narrative ? <p className="text-sm">{why.narrative}</p> : null}
         <div>
           <div className="mb-2 text-xs text-ink-500">机制链条</div>
-          <ol className="space-y-3">
+          <ol className="relative space-y-3 border-l border-ink-100 pl-5">
             {(why.chain || []).map((step, index) => (
-              <li key={step.id} className={`flex gap-3 ${step.missing ? 'opacity-70' : ''}`}>
-                <span className="mt-0.5 w-5 shrink-0 text-xs text-ink-400">{index + 1}</span>
-                <div>
-                  <div className="text-xs text-ink-500">{step.label}{step.missing ? ' · 缺口' : ''}</div>
-                  <div className="mt-0.5 text-sm">{step.text}</div>
-                </div>
+              <li key={step.id} className={`relative ${step.missing ? 'opacity-70' : ''}`}>
+                <span
+                  aria-hidden="true"
+                  className={`absolute -left-[23px] top-1 h-2.5 w-2.5 rounded-full border-2 ${step.missing ? 'border-ink-200 bg-white' : 'border-sky-500 bg-sky-100'}`}
+                />
+                <div className="text-xs text-ink-500">{step.label}{step.missing ? ' · 缺口' : ''}</div>
+                <div className="mt-0.5 text-sm">{step.text}</div>
               </li>
             ))}
           </ol>
@@ -569,20 +558,26 @@ export default function TopicBriefView({ brief, onTicketClick }) {
       </Chapter>
 
       <Chapter id="recommendations" title="建议">
-        <div className="space-y-4">
+        <div className="space-y-3">
           {recommendations.map((item, index) => (
-            <div key={item.id} className="border-b border-ink-50 pb-4 last:border-0">
-              <div className="text-xs text-ink-400">{index + 1} · {REC_TYPE_LABELS[item.type] || item.type}</div>
-              <div className="mt-1 text-sm font-medium">{item.title}</div>
-              <p className="mt-1 mb-1 text-sm">{item.text}</p>
-              <div className="text-xs text-ink-400">为什么：{item.why}</div>
-              <EvidenceLinks sourceIds={item.sourceIds} onTicketClick={onTicketClick} onOpenEvidence={openEvidenceFromLinks} />
+            <div key={item.id} className="grid gap-x-6 gap-y-2 border-b border-ink-50 pb-3 last:border-0 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_auto] sm:items-center">
+              <div>
+                <span className="mr-2 text-xs text-ink-400">{index + 1}</span>
+                <span className="rounded-md bg-ink-50 px-1.5 py-0.5 text-xs text-ink-600">{REC_TYPE_LABELS[item.type] || item.type}</span>
+                <div className="mt-1 text-sm font-medium text-ink-900">{item.text || item.title}</div>
+              </div>
+              <div className="text-xs leading-relaxed text-ink-500">
+                <span className="text-ink-400">为什么：</span>{item.why}
+              </div>
+              <div className="sm:text-right">
+                <EvidenceLinks sourceIds={item.sourceIds} onTicketClick={onTicketClick} onOpenEvidence={openEvidenceFromLinks} />
+              </div>
             </div>
           ))}
         </div>
       </Chapter>
 
-      <section id="evidence" className="scroll-mt-20">
+      <section id="evidence" className="page-card scroll-mt-20">
         <div className="page-card-header">
           <span className="page-card-title">证据层</span>
           <Button

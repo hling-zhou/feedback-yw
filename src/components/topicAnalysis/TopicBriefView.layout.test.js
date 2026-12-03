@@ -16,9 +16,10 @@ describe('TopicBriefView layout', () => {
 
   it('reads as pyramid: conclusion → sticky toc → insight chapters → evidence layer', () => {
     const board = marker('PRIORITY_STYLES[urgency.level]')
-    const judgment = marker('一句话判断')
-    const attribution = marker('归因线索')
+    const judgment = marker('text-[17px] font-medium leading-relaxed text-ink-900">{conclusionText}')
+    const actionGrid = marker("['做什么', action.what]")
     const sourceMix = marker('data-testid="source-mix"')
+    const attribution = marker('归因线索：{attributionText}')
     const trend = marker('<TrendCompare recentAvg')
     const nav = marker('aria-label="报告章节"')
     const sticky = marker('page-sticky-chrome')
@@ -39,9 +40,10 @@ describe('TopicBriefView layout', () => {
     marker('ensureTopicAnalysis')
 
     expect(board).toBeLessThan(judgment)
-    expect(judgment).toBeLessThan(attribution)
-    expect(attribution).toBeLessThan(sourceMix)
-    expect(sourceMix).toBeLessThan(trend)
+    expect(judgment).toBeLessThan(actionGrid)
+    expect(actionGrid).toBeLessThan(sourceMix)
+    expect(sourceMix).toBeLessThan(attribution)
+    expect(attribution).toBeLessThan(trend)
     expect(trend).toBeLessThan(nav)
     expect(nav).toBeLessThan(sticky)
     expect(sticky).toBeLessThan(quantitative)

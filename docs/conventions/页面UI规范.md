@@ -41,6 +41,7 @@ props（tabList/extra/hoverable/styles/onClick）——div 没有等价物，须
 | 层级 | 用法 | 字号/字重 |
 |---|---|---|
 | 页面标题 | `PageHeader` 组件（desc / hint / action props） | 组件内建 |
+| **页面级 hero 结论句** | `text-[17px] font-medium leading-relaxed`（TopicBriefView 报告详情先例，12-04 用户拍板） | **17px · 500**——全页唯一大字，用于"一句话判断"类核心结论；仅报告/分析类页面适用，普通表单页禁用 |
 | **卡片标题** | `page-card-header` + `<span className="page-card-title">` | **14px · 600 · ink-900** |
 | 卡片副标题 | 与卡片标题同行 `gap-2` 横排：`<Typography.Text type="secondary" className="text-xs">` | 12px |
 | 弹窗（自定义 Modal）标题 | `Typography.Title level={5}` ✅ 豁免 | 16px/600（antd Modal title 默认的合理近似，层级高于卡片标题属正常） |
