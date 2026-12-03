@@ -111,6 +111,15 @@ export function buildTopicMarkdown(brief) {
     for (const gap of qualitative.gaps) lines.push(`- ${gap}`)
   }
 
+  const comparisons = analysis.comparisons
+  if (comparisons?.rows?.length) {
+    lines.push('', '## 哪里不一样', '')
+    lines.push(comparisons.headline || '')
+    for (const row of comparisons.rows) {
+      lines.push(`- ${row.label}：${row.text}${row.sparse ? '（基线样本不足，仅作方向参考）' : ''}`)
+    }
+  }
+
   const why = analysis.whyHappened || {}
   lines.push('', '## 为什么发生（假设）', '')
   lines.push(why.disclaimer || '本章是机制假设，不是已证实根因。')

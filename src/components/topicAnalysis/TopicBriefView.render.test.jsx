@@ -125,6 +125,50 @@ describe('TopicBriefView 金字塔三层渲染', () => {
     expect(html).not.toContain('哪里不一样')
   })
 
+  it('P2 正向：有 comparisons 时「哪里不一样」章渲染 headline 与 sparse 标注', () => {
+    // ensureTopicAnalysis 守卫：analysis 需含 quantitative + whyHappened 才透传（否则整体重建刷掉 comparisons）
+    const analysisBase = { quantitative: {}, whyHappened: {} }
+    const html = render(evidenceBrief({
+      analysis: {
+        ...analysisBase,
+        comparisons: {
+          headline: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.0 条的 3.0 倍，显著突出。',
+          rows: [
+            { key: 'product_baseline', label: '对比同产品其他问题', text: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.0 条的 3.0 倍，显著突出。', sparse: false },
+            { key: 'customer_mix', label: '客户构成', text: '高价值客户（金牌/银牌）2 条，占 17%；涉及 2 个不同客户。' },
+            { key: 'month_over_month', label: '月环比', text: '2026-08 3 条（+1）；2026-07 2 条（-1）。' },
+            { key: 'source_resonance', label: '来源共振', text: '多来源同时出现：投诉工单 8 条（负向 63%）；咨询工单 4 条（负向 25%）。' },
+          ],
+          sourceIds: ['r1', 'r2'],
+        },
+      },
+    }))
+    expect(html).toContain('id="comparisons"')
+    expect(html).toContain('哪里不一样')
+    expect(html).toContain('显著突出')
+    expect(html).toContain('对比同产品其他问题')
+    expect(html).toContain('来源共振')
+    // sparse 行标注（本用例 rows[0] sparse=false，标注不出现）
+    expect(html).not.toContain('基线样本不足')
+  })
+
+  it('P2 sparse 基线：标注「基线样本不足，仅作方向参考」出现', () => {
+    const html = render(evidenceBrief({
+      analysis: {
+        quantitative: {},
+        whyHappened: {},
+        comparisons: {
+          headline: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.0 条的 3.0 倍。',
+          rows: [
+            { key: 'product_baseline', label: '对比同产品其他问题', text: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.0 条的 3.0 倍。', sparse: true },
+          ],
+          sourceIds: ['r1'],
+        },
+      },
+    }))
+    expect(html).toContain('基线样本不足，仅作方向参考')
+  })
+
   it('无 decision 的旧报告：提示按系统数据重算，不抛错', () => {
     const html = render({ topic: { title: '旧报告', type: 'common_issue' }, sources: [], quotes: [] })
     expect(html).toContain('旧版结构')

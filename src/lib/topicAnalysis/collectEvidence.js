@@ -5,6 +5,7 @@ import {
   TOPIC_SOURCE_LABELS,
 } from './constants.js'
 import {
+  customerIdentityKey,
   customerMatchNote,
   extractCustomerIdentity,
   identityMatchesCustomerTopic,
@@ -114,7 +115,90 @@ function quoteClusters(records) {
   return [...groups.values()].sort((a, b) => b.count - a.count || a.key.localeCompare(b.key, 'zh-CN'))
 }
 
-function buildSignalPack({ matched, topic, actionItems, period }) {
+/**
+ * P2 对比信号（PLAN-专题分析报告优化-实现计划.md）：把绝对数翻译成有参照系的对比。
+ * 全部纯规则计算——数字由规则锁定，后续 LLM 判断层只翻译不发明。
+ * @param {{ matched: object[], unmatched: object[], window: object, dimensions: object }} input
+ */
+const HIGH_VALUE_TIER_RE = /金牌|银牌/
+const COMPARISON_BASELINE_MIN = 10
+
+function monthAvgInWindow(records, bucket) {
+  if (!records.length || !bucket?.length) return 0
+  const bucketSet = new Set(bucket)
+  const inBucket = records.filter((record) => bucketSet.has(recordMonthKey(record)))
+  return inBucket.length / bucket.length
+}
+
+function negativeRate(records) {
+  if (!records.length) return 0
+  return records.filter(isNegativeRecord).length / records.length
+}
+
+function buildComparisons({ matched, unmatched, window, monthCounts }) {
+  const topicProducts = new Set(
+    matched.map((record) => recordProductName(record)).filter(Boolean),
+  )
+  const sameProductBaseline = unmatched.filter((record) => {
+    const product = recordProductName(record)
+    return product && topicProducts.has(product)
+  })
+  const recentAvg = monthAvgInWindow(matched, window.recent)
+  const baselineRecentAvg = monthAvgInWindow(sameProductBaseline, window.recent)
+  const baselineCount = sameProductBaseline.length
+  const productBaseline = {
+    sampleSize: baselineCount,
+    recentAvg: baselineRecentAvg,
+    negativeRate: negativeRate(sameProductBaseline),
+    sparse: baselineCount < COMPARISON_BASELINE_MIN,
+  }
+
+  const months = Object.keys(monthCounts).sort()
+  const momRows = []
+  for (let i = Math.max(0, months.length - 3); i < months.length; i += 1) {
+    const month = months[i]
+    const prev = months[i - 1]
+    if (!prev) continue
+    const delta = (monthCounts[month] || 0) - (monthCounts[prev] || 0)
+    momRows.push({ month, prev, count: monthCounts[month] || 0, delta })
+  }
+
+  const tiered = matched.filter((record) => HIGH_VALUE_TIER_RE.test(extractCustomerIdentity(record).customerTier))
+  const distinctCustomers = new Set(
+    matched.map((record) => customerIdentityKey(extractCustomerIdentity(record))).filter(Boolean),
+  )
+  const customerMix = {
+    highValueCount: tiered.length,
+    highValueRate: matched.length ? tiered.length / matched.length : 0,
+    distinctCustomerCount: distinctCustomers.size,
+  }
+
+  const bySource = {}
+  for (const record of matched) {
+    const sourceType = recordSourceType(record)
+    const row = bySource[sourceType] || (bySource[sourceType] = { count: 0, negative: 0 })
+    row.count += 1
+    if (isNegativeRecord(record)) row.negative += 1
+  }
+  const sourceResonance = {
+    rows: Object.entries(bySource).map(([sourceType, row]) => ({
+      sourceType,
+      count: row.count,
+      negative: row.negative,
+      negativeRate: row.count ? row.negative / row.count : 0,
+    })).sort((a, b) => b.count - a.count),
+  }
+
+  return {
+    recentAvg,
+    productBaseline,
+    monthOverMonth: momRows,
+    customerMix,
+    sourceResonance,
+  }
+}
+
+function buildSignalPack({ matched, unmatched = [], topic, actionItems, period }) {
   const window = decisionWindow(period, matched)
   const analysis = analyzeTopicGroup(matched, window, topic, actionItems)
   const savedScenarios = Array.isArray(topic.scenarios) ? topic.scenarios : []
@@ -154,6 +238,12 @@ function buildSignalPack({ matched, topic, actionItems, period }) {
     window,
     analysis: { ...analysis, scenarios },
     dimensions,
+    comparisons: buildComparisons({
+      matched,
+      unmatched,
+      window,
+      monthCounts: analysis.monthCounts || {},
+    }),
     inventory: {
       openCount: actionStatus.open.length,
       doneCount: actionStatus.terminal.filter((item) => item.status === 'completed').length,
@@ -345,6 +435,8 @@ export function collectTopicEvidence(input) {
   const topic = input.topic
   const periodLabel = input.periodLabel || '当前周期'
   const matched = (input.records || []).filter((record) => recordMatchesTopic(record, topic))
+  // P2 对比基线：同产品、未匹配本专题的记录（recordMatchesTopic 已消耗一遍，unmatched 是补集）
+  const unmatched = (input.records || []).filter((record) => !recordMatchesTopic(record, topic))
 
   const countsBySource = {}
   const products = new Map()
@@ -403,6 +495,7 @@ export function collectTopicEvidence(input) {
   }).slice(0, 12)
   const signalPack = buildSignalPack({
     matched,
+    unmatched,
     topic,
     actionItems,
     period: input.period,

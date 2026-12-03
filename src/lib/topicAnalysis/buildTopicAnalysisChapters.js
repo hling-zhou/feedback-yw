@@ -423,6 +423,71 @@ function buildRecommendations(brief, pack, hypotheses) {
 }
 
 /**
+ * P2「哪里不一样」章：消费 signalPack.comparisons 产出带参照系的对比句。
+ * 旧报告 signalPack 无 comparisons → 返回 null，渲染层整块跳过（需重算才出现，
+ * 已登记 DESIGN 文档边界）。
+ * @param {object} brief
+ * @param {any} pack
+ * @returns {object | null}
+ */
+function buildComparisonsChapter(brief, pack) {
+  const cmp = pack.comparisons
+  if (!cmp) return null
+  const rows = []
+  const baseline = cmp.productBaseline
+  if (baseline && (baseline.sampleSize > 0 || cmp.recentAvg > 0)) {
+    const ratio = baseline.recentAvg > 0 ? cmp.recentAvg / baseline.recentAvg : null
+    const baselinePart = baseline.sampleSize
+      ? `同产品其他问题近期月均 ${baseline.recentAvg.toFixed(1)} 条`
+      : '同产品其他问题近期无匹配记录'
+    rows.push({
+      key: 'product_baseline',
+      label: '对比同产品其他问题',
+      text: ratio != null
+        ? `本专题近期月均 ${cmp.recentAvg.toFixed(1)} 条，约为${baselinePart}的 ${ratio.toFixed(1)} 倍${ratio >= 1.5 ? '，显著突出' : ratio <= 0.7 ? '，低于基线' : ''}。`
+        : `本专题近期月均 ${cmp.recentAvg.toFixed(1)} 条；${baselinePart}，无可用倍率。`,
+      sparse: baseline.sparse,
+    })
+  }
+  if ((cmp.monthOverMonth || []).length) {
+    const parts = cmp.monthOverMonth.map((row) => `${row.month} ${row.count} 条（${row.delta > 0 ? '+' : ''}${row.delta}）`)
+    rows.push({
+      key: 'month_over_month',
+      label: '月环比',
+      text: parts.join('；') + '。',
+    })
+  }
+  const mix = cmp.customerMix
+  if (mix && (mix.highValueCount > 0 || mix.distinctCustomerCount > 0)) {
+    rows.push({
+      key: 'customer_mix',
+      label: '客户构成',
+      text: mix.highValueCount
+        ? `高价值客户（金牌/银牌）${mix.highValueCount} 条，占 ${percent(mix.highValueRate)}；涉及 ${mix.distinctCustomerCount} 个不同客户。`
+        : `未见金牌/银牌客户记录；涉及 ${mix.distinctCustomerCount} 个不同客户。`,
+    })
+  }
+  const resonance = cmp.sourceResonance
+  if ((resonance?.rows || []).length >= 2) {
+    const parts = resonance.rows.map((row) => `${TOPIC_SOURCE_LABELS[row.sourceType] || DATA_SOURCE_LABELS[row.sourceType] || row.sourceType} ${row.count} 条（负向 ${Math.round(row.negativeRate * 100)}%）`)
+    rows.push({
+      key: 'source_resonance',
+      label: '来源共振',
+      text: `多来源同时出现：${parts.join('；')}。`,
+    })
+  }
+  if (!rows.length) return null
+  const lead = rows.find((row) => row.key === 'product_baseline' && !row.sparse)
+    || rows.find((row) => row.key === 'product_baseline')
+    || rows[0]
+  return {
+    headline: lead.text,
+    rows,
+    sourceIds: sourceIdsFrom(brief),
+  }
+}
+
+/**
  * @param {object} brief
  */
 export function buildTopicAnalysisChapters(brief = {}) {
@@ -442,6 +507,7 @@ export function buildTopicAnalysisChapters(brief = {}) {
   }
   return {
     quantitative: buildQuantitative(brief, pack),
+    comparisons: buildComparisonsChapter(brief, pack),
     qualitative: buildQualitative(brief, pack),
     whyHappened,
     recommendations: buildRecommendations(brief, pack, hypotheses),
@@ -452,6 +518,7 @@ export function buildTopicAnalysisChapters(brief = {}) {
 /**
  * 旧报告没有 analysis 时现场拼一版。
  * @param {object | null | undefined} brief
+ * @returns {any}
  */
 export function ensureTopicAnalysis(brief) {
   if (!brief) return brief

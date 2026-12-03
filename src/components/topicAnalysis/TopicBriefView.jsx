@@ -20,15 +20,25 @@ const REC_TYPE_LABELS = {
   expectation_gap: '预期落差' }
 
 // 金字塔导航（P1 重构，见 docs/PLAN-专题分析报告优化-实现计划.md）：
-// L1 conclusion 决策层 → L2 qualitative/why-happened/recommendations 洞察层 → L3 evidence 证据层。
+// L1 conclusion 决策层 → L2 qualitative/comparisons/why-happened/recommendations 洞察层 → L3 evidence 证据层。
 // quantitative「规模与结构」降为 L2 前置摘要，不进主导航。
+// comparisons（P2 哪里不一样）为条件章：brief.analysis.comparisons 存在才进导航与渲染。
 const CHAPTERS = [
   { id: 'conclusion', label: '结论' },
   { id: 'qualitative', label: '发生了什么' },
+  { id: 'comparisons', label: '哪里不一样', when: 'comparisons' },
   { id: 'why-happened', label: '为什么发生' },
   { id: 'recommendations', label: '建议' },
   { id: 'evidence', label: '证据' },
 ]
+
+/**
+ * comparisons 为条件章：随 brief 数据存在与否裁剪（旧报告无此数据则导航与章都不出现）
+ * @param {any} analysis
+ */
+function visibleChapters(analysis) {
+  return CHAPTERS.filter((item) => !item.when || analysis?.[item.when])
+}
 
 // 证据层面板 key 单源（label 写在 Collapse items 里；openEvidence / 全部展开均以 key 判定）
 const EVIDENCE_PANEL_KEYS = ['dims', 'quotes', 'side', 'cross', 'sources']
@@ -284,12 +294,12 @@ export default function TopicBriefView({ brief, onTicketClick }) {
         .sort((a, b) => b.intersectionRatio - a.intersectionRatio)
       if (visible[0]?.target?.id) setActiveId(visible[0].target.id)
     }, { root, rootMargin: '-15% 0px -65% 0px', threshold: [0.1, 0.25, 0.5] })
-    for (const item of CHAPTERS) {
+    for (const item of visibleChapters(resolved?.analysis)) {
       const node = document.getElementById(item.id)
       if (node) observer.observe(node)
     }
     return () => observer.disconnect()
-  }, [decision])
+  }, [decision, resolved])
 
   if (!brief) return null
   if (!decision) {
@@ -300,6 +310,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
   const quantitative = analysis.quantitative || {}
   const qualitativeChapter = analysis.qualitative || {}
   const why = analysis.whyHappened || {}
+  const comparisons = analysis.comparisons || null
   const recommendations = analysis.recommendations || []
   const monthData = Object.entries(quantitative.monthCounts || metrics.monthCounts || {}).map(([month, count]) => ({
     month: month.slice(5),
@@ -391,7 +402,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
       </section>
 
       <nav aria-label="报告章节" className="page-sticky-chrome flex flex-wrap gap-x-4 gap-y-1 text-sm">
-        {CHAPTERS.map((item) => (
+        {visibleChapters(analysis).map((item) => (
           <a
             key={item.id}
             href={`#${item.id}`}
@@ -471,6 +482,23 @@ export default function TopicBriefView({ brief, onTicketClick }) {
           </Button>
         ) : null}
       </Chapter>
+
+      {comparisons ? (
+        <Chapter id="comparisons" title="哪里不一样" aside={<span className="text-xs text-ink-400">对比参照系见文案内标注</span>}>
+          <p className="text-sm font-medium text-ink-900">{comparisons.headline}</p>
+          <div className="space-y-2">
+            {(comparisons.rows || []).map((row) => (
+              <div key={row.key} className="flex gap-3 text-sm">
+                <span className="w-24 shrink-0 text-ink-500">{row.label}</span>
+                <div className="min-w-0">
+                  <span className="text-ink-800">{row.text}</span>
+                  {row.sparse ? <span className="ml-2 text-xs text-amber-600">基线样本不足，仅作方向参考</span> : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Chapter>
+      ) : null}
 
       <Chapter id="why-happened" title="为什么发生（假设）" aside={<span className="text-xs text-ink-400">{why.disclaimer || '本章是机制假设，不是已证实根因。'}</span>}>
         {why.narrative ? <p className="text-sm">{why.narrative}</p> : null}

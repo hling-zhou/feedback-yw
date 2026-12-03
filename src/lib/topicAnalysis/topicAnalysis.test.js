@@ -5,6 +5,7 @@ import { recommendTopics, topicFromUserQuery } from './recommendTopics.js'
 import { collectTopicEvidence, recordMatchesTopic } from './collectEvidence.js'
 import { buildTopicBrief } from './buildBrief.js'
 import { buildTopicDecision } from './buildDecision.js'
+import { buildTopicAnalysisChapters } from './buildTopicAnalysisChapters.js'
 import { applySemanticSplitResult } from './llmQualify.js'
 import { buildTopicMarkdown } from './markdown.js'
 import { parseTopicSupplementFile } from './parseSupplement.js'
@@ -380,6 +381,87 @@ describe('topicAnalysis', () => {
     expect(decision.attribution.confidence).toBe('low')
     expect(decision.action.type).toBe('observe')
     expect(decision.urgency.level).toBe('P2')
+  })
+
+  it('builds comparisons against same-product unmatched records (P2 对比信号)', () => {
+    const topic = topicFromUserQuery('带宽限速', { type: 'common_issue' })
+    const matchedRows = [
+      ticket({ importMonth: '2026-08' }),
+      ticket({ id: 'r2', ticketId: 'T-2', importMonth: '2026-07' }),
+    ]
+    const baselineRows = [
+      ticket({ id: 'b1', ticketId: 'B-1', importMonth: '2026-08', problemType: '连接超时', journeyL2: '实例管理', painPoint: '实例无法登录', rawText: '实例连接超时无法登录' }),
+      ticket({ id: 'b2', ticketId: 'B-2', importMonth: '2026-08', problemType: '连接超时', journeyL2: '实例管理', painPoint: '实例无法登录', rawText: '实例连接超时无法登录' }),
+      ticket({ id: 'b3', ticketId: 'B-3', importMonth: '2026-07', problemType: '连接超时', journeyL2: '实例管理', painPoint: '实例无法登录', rawText: '实例连接超时无法登录' }),
+    ]
+    const evidence = collectTopicEvidence({
+      topic,
+      records: [...matchedRows, ...baselineRows],
+      period: { fromMonth: '2026-07', toMonth: '2026-08' },
+    })
+    const cmp = evidence.signalPack.comparisons
+    expect(cmp).toBeTruthy()
+    expect(evidence.total).toBe(2)
+    // 基线 = 同产品（弹性公网IP）未匹配记录 3 条 → sparse=true（<10）
+    expect(cmp.productBaseline.sampleSize).toBe(3)
+    expect(cmp.productBaseline.sparse).toBe(true)
+    expect(cmp.customerMix.distinctCustomerCount).toBeGreaterThanOrEqual(1)
+    // 章节生成：有 comparisons → analysis.comparisons 非空且含对比句
+    const brief = buildTopicBrief({ evidence })
+    /** @type {any} */
+    const comparisons = brief.analysis.comparisons
+    expect(comparisons).toBeTruthy()
+    expect(comparisons.headline).toContain('倍')
+    const md = buildTopicMarkdown(brief)
+    expect(md).toContain('哪里不一样')
+    expect(md).toContain('基线样本不足')
+  })
+
+  it('omits the comparisons chapter when signalPack has no comparisons (旧报告降级)', () => {
+    // brief 分析章直接走 buildTopicAnalysisChapters（无 JSDoc 上下文，局部宽标断言）
+    const brief = buildTopicAnalysisChapters({
+      topic: { title: '带宽限速', type: 'common_issue' },
+      scope: { total: 5 },
+      sources: [{ id: 'r1', ticketId: 'T-1' }],
+      decision: { action: { type: 'observe' }, metrics: {} },
+      signalPack: {
+        sample: { total: 5 },
+        analysis: { scenarios: [], monthCounts: {} },
+        dimensions: { problem: { rows: [{ name: '带宽限速', count: 5 }], total: 5, top: { name: '带宽限速', count: 5 }, headShare: 1 } },
+        window: { all: ['2026-08'] },
+      },
+    })
+    expect(brief.comparisons).toBeNull()
+  })
+
+  it('marks dense baselines as non-sparse and computes recentAvg against the window', () => {
+    const topic = topicFromUserQuery('带宽限速', { type: 'common_issue' })
+    // 4 个月窗口（≥3 才切近期/基线桶——decisionWindow 既有设计），近期 = 后 2 个月
+    const matchedRows = [
+      ticket({ id: 'm1', ticketId: 'M-1', importMonth: '2026-08' }),
+      ticket({ id: 'm2', ticketId: 'M-2', importMonth: '2026-08' }),
+    ]
+    const baselineRows = Array.from({ length: 12 }, (_, i) => ticket({
+      id: `b${i}`,
+      ticketId: `B-${i}`,
+      importMonth: '2026-08',
+      problemType: '连接超时',
+      journeyL2: '实例管理',
+      painPoint: '实例无法登录',
+      rawText: '实例连接超时无法登录',
+    }))
+    const evidence = collectTopicEvidence({
+      topic,
+      records: [...matchedRows, ...baselineRows],
+      period: { fromMonth: '2026-05', toMonth: '2026-08' },
+    })
+    const cmp = evidence.signalPack.comparisons
+    expect(cmp.productBaseline.sampleSize).toBe(12)
+    expect(cmp.productBaseline.sparse).toBe(false)
+    // 近期桶 = [2026-07, 2026-08]（4 个月对半切）：专题 2 条 → 月均 1.0；
+    // 基线 12 条全落 08 月，分母是桶长 2 个月 → 月均 6.0
+    expect(cmp.recentAvg).toBe(1)
+    expect(cmp.productBaseline.recentAvg).toBe(6)
   })
 
   it('keeps split topics out of repair actions', () => {
