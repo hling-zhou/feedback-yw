@@ -366,3 +366,26 @@ describe('待讨论工单（11-25 三态单向标记）入提醒', () => {
     expect(vpc.distribution.discussionPending).toBe(0)
   })
 })
+
+describe('ownerEmails 按产品分组（12-03 预览分组明细取数）', () => {
+  it('已配置负责人产品返回解析邮箱，且与收件人总集合同源；空键组为空数组', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/reminders/preview', payload: {} })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    // 前序用例已把目录 PM 换为 pm02（缓存不陈旧用例）——不硬编码 PM1，
+    // 改验「分组邮箱 ⊆ 收件人总集」同源关系 + 至少一个已解析邮箱存在
+    const configured = body.products.filter((p) => (p.ownerEmails?.length || 0) > 0)
+    expect(configured.length).toBeGreaterThan(0)
+    for (const p of configured) {
+      for (const email of p.ownerEmails) {
+        expect(body.recipientEmails).toContain(email)
+      }
+    }
+    // 未配置负责人（c: 孤儿空键组）应为空数组——警示行判定输入
+    const emptyGroup = body.products.find((p) => p.productKey === '')
+    if (emptyGroup) {
+      expect(Array.isArray(emptyGroup.ownerEmails)).toBe(true)
+      expect(emptyGroup.ownerEmails.length).toBe(0)
+    }
+  })
+})

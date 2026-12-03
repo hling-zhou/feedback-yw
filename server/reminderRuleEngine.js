@@ -31,14 +31,15 @@ import { uniqueEmails } from '../src/domain/mail.js'
 
 const MAX_PER_CATEGORY = 50
 
-/** @typedef {'productManager'|'designer'|'opsSupport'|'operations'|'tester'} OwnerRole */
-const OWNER_ROLES = ['productManager', 'designer', 'opsSupport', 'operations', 'tester']
+/** @typedef {'productManager'|'designer'|'opsSupport'|'operations'} OwnerRole */
+// 2026-12-03 拍板：tester（测试）暂移出收件人收集——当前无产品配置测试负责人，
+// 文案与收件人计算同步收敛为四角色。后续启用需恢复 OWNER_ROLES + ROLE_LABELS + 两处文案。
+const OWNER_ROLES = ['productManager', 'designer', 'opsSupport', 'operations']
 const ROLE_LABELS = {
   productManager: '产品经理',
   designer: '设计师',
   opsSupport: '运维三线',
   operations: '运营',
-  tester: '测试',
 }
 
 /**
@@ -509,15 +510,21 @@ export function buildReminderData({ insightPeriodId } = {}) {
 
     if (total === 0) continue // 无待办，不纳入
 
-    // 收集该产品 owners 的 email
+    // 收集该产品 owners 的 email（同源派生 ownerEmails：预览分组明细消费；
+    // 收件人总集合与按产品分组共用同一解析链路，禁两处各写）
+    const productEmails = new Set()
     for (const role of OWNER_ROLES) {
       const owners = product.owners?.[role]
       if (!Array.isArray(owners)) continue
       for (const owner of owners) {
         const user = userMap.get(owner.userId)
-        if (user?.email) recipientEmails.add(user.email)
+        if (user?.email) {
+          recipientEmails.add(user.email)
+          productEmails.add(user.email)
+        }
       }
     }
+    product.ownerEmails = [...productEmails]
 
     products.push(product)
   }

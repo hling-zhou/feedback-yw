@@ -102,13 +102,13 @@ function renderBodyHtml(data, llmResults, { publicAppUrl }) {
 
   return `<div style="font-family:sans-serif;max-width:680px;margin:0 auto">
   <div style="background:linear-gradient(135deg,#1890ff,#096dd9);color:#fff;padding:20px 24px;border-radius:8px 8px 0 0">
-    <div style="font-size:18px;font-weight:bold">移动云 · 反馈洞察平台</div>
+    <div style="font-size:18px;font-weight:bold">移动云 · 用户反馈分析平台</div>
     <div style="font-size:14px;margin-top:4px;opacity:0.9">工单提醒周报 — ${escapeHtml(periodLabel)}</div>
   </div>
   <div style="padding:16px 24px;border:1px solid #ddd;border-top:none;border-radius:0 0 8px 8px">
     <p style="margin:0 0 12px;font-size:13px;color:#666">
       本邮件涵盖 <strong style="color:#333">${products.length}</strong> 个产品，共 <strong style="color:#cf1322">${totalCount}</strong> 项待处理事项。<br>
-      收件人：${recipientEmails.length} 人（各产品 PM / 设计师 / 运维三线 / 运营 / 测试 负责人）<br>
+      收件人：${recipientEmails.length} 人（各产品 PM / 设计师 / 运维三线 / 运营 负责人）<br>
       生成时间：${escapeHtml(generatedAt.replace('T', ' ').slice(0, 16))}
     </p>
     <table style="width:100%;border-collapse:collapse;font-size:13px">
@@ -209,7 +209,7 @@ function renderAttachmentHtml(data, llmResults, { publicAppUrl }) {
 </head>
 <body>
 <div class="header">
-  <h1>移动云 · 反馈洞察平台</h1>
+  <h1>移动云 · 用户反馈分析平台</h1>
   <div class="subtitle">工单提醒周报 — ${escapeHtml(periodLabel)}</div>
 </div>
 <div class="meta">
@@ -219,7 +219,7 @@ function renderAttachmentHtml(data, llmResults, { publicAppUrl }) {
 <div class="tab-bar">${tabButtons}</div>
 <div class="tab-content">${tabPanels}</div>
 <div class="footer">
-  <p>完整数据见 <a href="${escapeHtml(platformUrl)}">反馈洞察平台</a></p>
+  <p>完整数据见 <a href="${escapeHtml(platformUrl)}">用户反馈分析平台</a></p>
   <p style="margin-top:8px;color:#bbb">LLM 概述由大模型生成，仅供参考。</p>
 </div>
 <script>

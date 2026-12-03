@@ -80,6 +80,7 @@ export function registerReminderRoutes(app) {
               },
               attentionRoles: p.attentionRoles,
               owners: p.owners,
+              ownerEmails: p.ownerEmails || [],
             }
           }),
           recipientEmails: data.recipientEmails,

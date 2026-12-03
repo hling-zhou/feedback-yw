@@ -30,6 +30,33 @@ function buildData(overrides = {}) {
   }
 }
 
+describe('renderReminderMail 平台名与收件人角色口径（12-03 拍板）', () => {
+  it('正文/附件头部为「移动云 · 用户反馈分析平台」，全文不回潮「反馈洞察平台」', () => {
+    const data = buildData()
+    data.products[0].categories.complaintTickets = [
+      { ticketId: 'T-2', customerName: 'x', productName: 'y', problemSummary: 'z', missingRoles: ['产品经理'], tagStatus: 'manual_review' },
+    ]
+    data.totalCount = 1
+    const mail = renderReminderMail(data, new Map(), { publicAppUrl: 'https://example.workbuddy.cn' })
+    expect(mail.bodyHtml).toContain('移动云 · 用户反馈分析平台')
+    expect(mail.attachmentHtml).toContain('移动云 · 用户反馈分析平台')
+    expect(mail.attachmentHtml).toContain('用户反馈分析平台</a>')
+    expect(mail.bodyHtml).not.toContain('反馈洞察平台')
+    expect(mail.attachmentHtml).not.toContain('反馈洞察平台')
+  })
+
+  it('收件人说明为四角色口径，不出现「测试」', () => {
+    const data = buildData()
+    data.products[0].categories.complaintTickets = [
+      { ticketId: 'T-2', customerName: 'x', productName: 'y', problemSummary: 'z', missingRoles: ['产品经理'], tagStatus: 'manual_review' },
+    ]
+    data.totalCount = 1
+    const mail = renderReminderMail(data, new Map(), { publicAppUrl: 'https://example.workbuddy.cn' })
+    expect(mail.bodyHtml).toContain('PM / 设计师 / 运维三线 / 运营 负责人')
+    expect(mail.bodyHtml).not.toContain('运营 / 测试')
+  })
+})
+
 describe('renderReminderMail 待讨论工单（11-25 三态标记）', () => {
   it('正文分布行出现「待讨论工单 N」且总数计入', () => {
     const data = buildData()
