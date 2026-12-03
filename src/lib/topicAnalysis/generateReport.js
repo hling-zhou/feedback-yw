@@ -2,7 +2,7 @@ import { listActionItems } from '../actionItemClient.js'
 import { loadVisitRecords } from '../postUseRating/visitRecords.js'
 import { collectTopicEvidence } from './collectEvidence.js'
 import { buildTopicBrief } from './buildBrief.js'
-import { polishTopicAnalysisWithLlm, polishTopicBriefWithLlm } from './llmBrief.js'
+import { insightifyTopicBriefWithLlm } from './llmInsight.js'
 import { qualifyTopicEvidenceWithLlm } from './llmQualify.js'
 
 /**
@@ -70,22 +70,11 @@ export async function generateTopicReportBrief(input) {
   }
   let brief = buildTopicBrief({ evidence, supplements })
   try {
-    const llmDecision = await polishTopicBriefWithLlm(brief, input.settings)
-    if (llmDecision) {
-      brief = buildTopicBrief({
-        evidence,
-        supplements,
-        llmDecision,
-        generatedAt: brief.generatedAt,
-      })
-    }
+    // P3：一次调用承担全部判断生成（替代旧两次润色，LLM 调用 3→2）。
+    // 失败/未配置 LLM 静默回退，brief 保持规则形态页面完整。
+    brief = await insightifyTopicBriefWithLlm(brief, /** @type {any} */ (input.settings))
   } catch {
     // keep rule brief
-  }
-  try {
-    brief = await polishTopicAnalysisWithLlm(brief, input.settings)
-  } catch {
-    // keep rule chapters
   }
   return brief
 }

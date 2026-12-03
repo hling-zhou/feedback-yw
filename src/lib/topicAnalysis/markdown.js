@@ -39,6 +39,19 @@ export function buildTopicMarkdown(brief) {
     '',
     resolved.decision?.attribution?.text || '—',
     '',
+    ...(resolved.analysis?.insight
+      ? [
+        '## AI 判断（带证据引用）',
+        '',
+        `- 一句话结论：${resolved.analysis.insight.conclusion}`,
+        ...(resolved.analysis.insight.happenedNarrative ? ['', resolved.analysis.insight.happenedNarrative] : []),
+        ...(resolved.analysis.insight.whyHappenedNarrative ? ['', `机制叙述（假设）：${resolved.analysis.insight.whyHappenedNarrative}`] : []),
+        ...(resolved.analysis.insight.clusters?.length
+          ? ['', '语义簇：' + resolved.analysis.insight.clusters.map((c) => `${c.label}（${c.quoteIds.length} 条）`).join('；')]
+          : []),
+        '',
+      ]
+      : []),
     '## 指标',
     '',
     `- 洞察周期：${resolved.scope?.periodLabel || '—'}`,

@@ -311,6 +311,16 @@ export default function TopicBriefView({ brief, onTicketClick }) {
   const qualitativeChapter = analysis.qualitative || {}
   const why = analysis.whyHappened || {}
   const comparisons = analysis.comparisons || null
+  const insight = analysis.insight || null
+  // P3 LLM 判断层消费：conclusion 优先（AI 角标在 JSX），回退规则文案；
+  // 假说按 hypothesisOrder 重排（LLM 只重排不增删，非法 id 已在 applyInsightResult 剔除）。
+  const conclusionText = insight?.conclusion || qualitative.text
+  const attributionText = insight?.conclusion || attribution.text
+  const hypothesisItems = insight?.hypothesisOrder?.length
+    ? [...(why.hypotheses?.items || [])].sort(
+      (a, b) => insight.hypothesisOrder.indexOf(a.id) - insight.hypothesisOrder.indexOf(b.id),
+    )
+    : (why.hypotheses?.items || [])
   const recommendations = analysis.recommendations || []
   const monthData = Object.entries(quantitative.monthCounts || metrics.monthCounts || {}).map(([month, count]) => ({
     month: month.slice(5),
@@ -320,7 +330,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
   const lead = dominantStructure(quantitative.structures)
   const crossTop = topCrossCell(why.crossTabs)
   const sampleTotal = quantitative.sentiment?.total || metrics.total || 0
-  const quoteLead = analysis.narrative || qualitativeChapter.facts?.[0]?.text || qualitative.text
+  const quoteLead = insight?.happenedNarrative || analysis.narrative || qualitativeChapter.facts?.[0]?.text || qualitative.text
   const sideEvidence = Boolean(
     qualitativeChapter.visits?.length || qualitativeChapter.supplements?.length || qualitativeChapter.gaps?.length,
   )
@@ -369,7 +379,8 @@ export default function TopicBriefView({ brief, onTicketClick }) {
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-0.5 text-sm">
           <span className="text-ink-500">一句话判断</span>
-          <span className="text-ink-900">{qualitative.text}</span>
+          <span className="text-ink-900">{conclusionText}</span>
+          {insight ? <Tag color="purple" className="!m-0">AI 判断</Tag> : null}
           <span className="text-xs text-ink-400">{confidenceLabel(qualitative.confidence)}</span>
           <Button
             type="link"
@@ -383,7 +394,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-0.5 text-sm">
           <span className="text-ink-500">归因线索</span>
-          <span className="text-ink-900">{attribution.text}</span>
+          <span className="text-ink-900">{attributionText}</span>
           <span className="text-xs text-ink-400">{confidenceLabel(attribution.confidence)}</span>
         </div>
 
@@ -469,6 +480,26 @@ export default function TopicBriefView({ brief, onTicketClick }) {
           ))}
         </ol>
         {!qualitativeChapter.facts?.length ? <Typography.Text type="secondary">暂无足够事实判断。</Typography.Text> : null}
+        {insight?.clusters?.length ? (
+          <div className="space-y-4">
+            <div className="text-xs text-ink-400">语义簇（AI 从原话归纳，标签仅概括不改变原文）</div>
+            {insight.clusters.map((cluster) => (
+              <div key={cluster.label} className="scroll-mt-20">
+                <div className="mb-1 text-xs text-ink-500">{cluster.label} · {cluster.quoteIds.length} 条</div>
+                {cluster.quoteIds
+                  .map((id) => (resolved.quotes || []).find((quote) => String(quote.id) === id || String(quote.recordId) === id || String(quote.ticketId) === id))
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((quote) => <QuoteRow key={quote.id} quote={quote} onTicketClick={onTicketClick} />)}
+                {cluster.quoteIds.length > 2 ? (
+                  <Button type="link" size="small" className="!h-auto !px-0 text-xs" onClick={() => openEvidence('quotes')}>
+                    在证据层查看全部 {cluster.quoteIds.length} 条
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
         {(qualitativeChapter.quoteGroups || []).length ? (
           <div className="space-y-4">
             {(qualitativeChapter.quoteGroups || []).map((group) => (
@@ -501,7 +532,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
       ) : null}
 
       <Chapter id="why-happened" title="为什么发生（假设）" aside={<span className="text-xs text-ink-400">{why.disclaimer || '本章是机制假设，不是已证实根因。'}</span>}>
-        {why.narrative ? <p className="text-sm">{why.narrative}</p> : null}
+        {insight?.whyHappenedNarrative ? <p className="text-sm">{insight.whyHappenedNarrative}</p> : why.narrative ? <p className="text-sm">{why.narrative}</p> : null}
         <div>
           <div className="mb-2 text-xs text-ink-500">机制链条</div>
           <ol className="space-y-3">
@@ -519,9 +550,9 @@ export default function TopicBriefView({ brief, onTicketClick }) {
         <div>
           <div className="mb-1 text-xs text-ink-500">竞争假说</div>
           <p className="mb-3 text-xs text-ink-400">{why.hypotheses?.note}</p>
-          {(why.hypotheses?.items || []).map((item, index) => (
+          {hypothesisItems.map((item, index) => (
             <div key={item.id} className="border-b border-ink-50 py-3 last:border-0">
-              <div className="text-xs text-ink-400">{index + 1}</div>
+              <div className="text-xs text-ink-400">{index + 1}{insight && index === 0 ? ' · AI 置首' : ''}</div>
               <div className="mt-1 text-sm font-medium text-ink-900">{item.statement}</div>
               <div className="mt-1 text-sm text-ink-600">{shareLine(item)}</div>
               {item.counter ? <div className="mt-1 text-xs text-ink-400">{counterLine(item.counter)}</div> : null}

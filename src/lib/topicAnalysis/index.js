@@ -18,7 +18,7 @@ import {
 } from './customTopic.js'
 import { collectTopicEvidence } from './collectEvidence.js'
 import { buildTopicBrief } from './buildBrief.js'
-import { polishTopicAnalysisWithLlm, polishTopicBriefWithLlm } from './llmBrief.js'
+import { insightifyTopicBriefWithLlm, applyInsightResult } from './llmInsight.js'
 import { polishRecommendationsWithLlm } from './llmRecommend.js'
 import { interpretCustomTopic } from './interpretTopic.js'
 import { parseTopicSearchQuery } from './matchQuery.js'
@@ -55,8 +55,8 @@ export {
   topicRequestErrorMessage,
   collectTopicEvidence,
   buildTopicBrief,
-  polishTopicBriefWithLlm,
-  polishTopicAnalysisWithLlm,
+  insightifyTopicBriefWithLlm,
+  applyInsightResult,
   buildTopicAnalysisChapters,
   ensureTopicAnalysis,
   polishRecommendationsWithLlm,

@@ -152,6 +152,47 @@ describe('TopicBriefView 金字塔三层渲染', () => {
     expect(html).not.toContain('基线样本不足')
   })
 
+  it('P3 正向：有 insight 时 AI 角标 + AI 结论 + 语义簇标签出现，无 insight 时规则形态', () => {
+    // 有 insight：conclusion 覆盖判断行、AI 角标在、语义簇标签在
+    const withInsight = render(evidenceBrief({
+      analysis: {
+        quantitative: {},
+        whyHappened: {
+          disclaimer: '本章是机制假设，不是已证实根因。',
+          chain: [],
+          hypotheses: {
+            blocked: '',
+            note: '以下为竞争假说。',
+            items: [
+              { id: 'hyp-problem', statement: '问题类型集中于限速。', support: '6/8', share: 0.75, counter: '', sourceIds: ['r1'] },
+              { id: 'hyp-journeyL2', statement: '更可能发生在调整带宽路径上。', support: '5/8', share: 0.625, counter: '', sourceIds: ['r2'] },
+            ],
+          },
+          crossTabs: [],
+        },
+        comparisons: null,
+        insight: {
+          conclusion: '带宽调整流程的限速策略与用户预期存在系统性落差',
+          happenedNarrative: '',
+          whyHappenedNarrative: '（假设）限速默认策略说明不足。',
+          hypothesisOrder: ['hyp-journeyL2'],
+          clusters: [{ label: '申请后未生效', quoteIds: ['r1', 'r2'] }],
+          recDetails: {},
+          llmApplied: true,
+        },
+      },
+    }))
+    expect(withInsight).toContain('AI 判断')
+    expect(withInsight).toContain('带宽调整流程的限速策略与用户预期存在系统性落差')
+    expect(withInsight).toContain('语义簇（AI 从原话归纳，标签仅概括不改变原文）')
+    expect(withInsight).toContain('申请后未生效')
+    expect(withInsight).toContain('AI 置首')
+    // 无 insight（P1/P2 既有断言形态）：规则文案 + 无 AI 角标
+    const withoutInsight = render(evidenceBrief())
+    expect(withoutInsight).not.toContain('AI 判断')
+    expect(withoutInsight).toContain('弹性公网IP在调整带宽时遇到带宽限速')
+  })
+
   it('P2 sparse 基线：标注「基线样本不足，仅作方向参考」出现', () => {
     const html = render(evidenceBrief({
       analysis: {
