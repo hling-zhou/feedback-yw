@@ -1,0 +1,201 @@
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
+import { describe, expect, it } from 'vitest'
+
+import TopicBriefView from './TopicBriefView.jsx'
+
+/**
+ * 金字塔三层真渲染守卫（P1 重构，PLAN-专题分析报告优化-实现计划.md）。
+ *
+ * 与 layout.test.js（源码 marker 顺序）互补：这里真的把组件渲染一遍，
+ * 渲染路径上的 ReferenceError / TypeError / antd Collapse 结构错误直接让测试失败。
+ *
+ * 断言策略（对齐 AppShell.render.test.jsx 先例，吸取 Actions.render 假绿教训）：
+ * - L1 完整性：P 级、四格、一句话判断、归因线索、趋势对比条在初始 HTML；
+ * - L3 默认折叠：SSR 下受控 Collapse 不渲染 children → 明细/信息源表不在初始 HTML；
+ * - 降级态：无 analysis.comparisons → 「哪里不一样」区块整块不出现（P2 前占位）；
+ * - 旧报告：无 decision → 重算提示，不抛错。
+ *
+ * renderToStaticMarkup 不执行 useEffect，IntersectionObserver 天然不触发。
+ */
+
+function evidenceBrief(extras = {}) {
+  return {
+    topic: { title: '弹性公网IP · 带宽限速', type: 'product_issue' },
+    scope: {
+      periodLabel: '近9个月',
+      total: 12,
+      countsBySource: { complaint_ticket: 8, consultation_ticket: 4 },
+      matchNote: '按产品/问题关键词匹配',
+    },
+    whyNow: '近期加重且涉及高价值客户',
+    decision: {
+      urgency: { level: 'P1', label: '排期处理', signals: ['近期加重', '高价值客户'] },
+      action: { what: '评估带宽策略', owner: '产品', when: '本周评估', verify: '近期负向月均', type: 'investigate' },
+      qualitative: { text: '弹性公网IP在调整带宽时遇到带宽限速', confidence: 'high', sourceIds: ['T-1'] },
+      attribution: { text: '用户路径/场景可能相关', confidence: 'medium', sourceIds: ['T-1'] },
+      metrics: {
+        total: 12,
+        negative: 5,
+        negativeRate: 5 / 12,
+        productCount: 2,
+        monthCounts: { '2026-05': 3, '2026-06': 4, '2026-07': 2, '2026-08': 3 },
+        recentAvg: 3,
+        baselineAvg: 1,
+        openActionCount: 1,
+      },
+    },
+    sources: [
+      { id: 'r1', ticketId: 'T-1', sourceLabel: '投诉', product: '弹性公网IP', customerName: '甲公司', summary: '申请调带宽时被限速', href: '/feedbacks' },
+      { id: 'r2', ticketId: 'T-2', sourceLabel: '咨询', product: '弹性公网IP', customerName: '乙公司', summary: '咨询限速规则', href: '/feedbacks' },
+    ],
+    quotes: [
+      { id: 'r1', recordId: 'r1', ticketId: 'T-1', text: '申请调带宽时被限速，影响业务', sourceLabel: '投诉' },
+      { id: 'r2', recordId: 'r2', ticketId: 'T-2', text: '限速规则咨询无人解答', sourceLabel: '咨询' },
+    ],
+    visits: [],
+    actions: [],
+    toSupplement: ['系统内未见确立举措'],
+    signalPack: {
+      sample: { total: 12, negative: 5, productCount: 2, expectationRate: 0.2, expectationCount: 2, quoteCount: 2 },
+      analysis: { scenarios: ['worsening'], keyCustomer: true, monthCounts: { '2026-05': 3, '2026-06': 4, '2026-07': 2, '2026-08': 3 }, recentAvg: 3, baselineAvg: 1 },
+      dimensions: {
+        problem: { total: 12, rows: [{ name: '带宽限速', count: 8 }, { name: '其他', count: 4 }], top: { name: '带宽限速', count: 8 }, second: { name: '其他', count: 4 }, headShare: 8 / 12, secondShare: 4 / 12, concentrated: true },
+        journeyL2: { total: 12, rows: [{ name: '调整带宽', count: 7 }, { name: '其他', count: 5 }], top: { name: '调整带宽', count: 7 }, second: { name: '其他', count: 5 }, headShare: 7 / 12, secondShare: 5 / 12, concentrated: true },
+      },
+      quoteClusters: [{ key: '申请调带宽', count: 2, recordIds: ['r1', 'r2'] }],
+      crossTabs: { problemByJourney: [{ a: '带宽限速', b: '调整带宽', count: 5 }] },
+      inventory: { openCount: 1, doneCount: 0, stoppedCount: 0, open: [{ id: 'act-1', title: '带宽策略评估', status: 'in_progress' }] },
+    },
+    evidenceIds: ['r1', 'r2'],
+    ...extras,
+  }
+}
+
+function render(brief) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <TopicBriefView brief={brief} />
+    </MemoryRouter>,
+  )
+}
+
+describe('TopicBriefView 金字塔三层渲染', () => {
+  it('L1 决策层完整：P 级色块、行动四格、判断行、归因行、趋势对比条在初始 HTML', () => {
+    const html = render(evidenceBrief())
+    expect(html).toContain('P1')
+    expect(html).toContain('排期处理')
+    for (const cell of ['做什么', '谁来做', '多急', '怎么验证']) {
+      expect(html).toContain(cell)
+    }
+    expect(html).toContain('一句话判断')
+    expect(html).toContain('弹性公网IP在调整带宽时遇到带宽限速')
+    expect(html).toContain('归因线索')
+    expect(html).toContain('近期月均 3.0 条')
+    expect(html).toContain('基线月均 1.0 条')
+    expect(html).toContain('近期约为基线的 3.0 倍')
+    expect(html).toContain('在加重')
+  })
+
+  it('L3 证据层默认折叠：维度明细与信息源表不在初始 HTML，面板标题在', () => {
+    const html = render(evidenceBrief())
+    for (const panel of ['各维度明细', '全部用户原话', '旁证与缺口', '交叉核对', '依据与口径']) {
+      expect(html).toContain(panel)
+    }
+    // 折叠态不渲染 children（SSR 下 antd Collapse 收起态丢弃 children）：
+    // 第二条原话只进 L3 quotes 面板（第一条是 L2 代表原话，在初始 HTML 属设计行为）
+    expect(html).not.toContain('限速规则咨询无人解答')
+    expect(html).not.toContain('在反馈库查看全部')
+    expect(html).not.toContain('<table')
+    expect(html).not.toContain('ant-collapse-content')
+  })
+
+  it('L2 洞察层保留机制链条与竞争假说正文', () => {
+    const html = render(evidenceBrief())
+    expect(html).toContain('发生了什么')
+    expect(html).toContain('为什么发生（假设）')
+    expect(html).toContain('机制链条')
+    expect(html).toContain('竞争假说')
+    expect(html).toContain('建议')
+  })
+
+  it('P2 前降级态：无 comparisons 时「哪里不一样」区块整块不出现', () => {
+    const html = render(evidenceBrief())
+    expect(html).not.toContain('哪里不一样')
+  })
+
+  it('无 decision 的旧报告：提示按系统数据重算，不抛错', () => {
+    const html = render({ topic: { title: '旧报告', type: 'common_issue' }, sources: [], quotes: [] })
+    expect(html).toContain('旧版结构')
+    expect(html).toContain('按系统数据重算')
+  })
+
+  it('证伪守卫：decision 字段全空的残缺报告——P 级文案兜底、不泄漏 undefined/NaN', () => {
+    const html = render({
+      topic: { title: '残缺报告', type: 'customer' },
+      scope: { total: 0, countsBySource: {} },
+      decision: { urgency: {}, action: {}, qualitative: {}, attribution: {}, metrics: {} },
+      sources: [],
+      quotes: [],
+      signalPack: { sample: {}, dimensions: {}, analysis: {} },
+    })
+    expect(html).toContain('P2')
+    expect(html).toContain('持续观察')
+    expect(html).not.toContain('undefined')
+    expect(html).not.toContain('NaN')
+  })
+
+  it('证伪守卫：recentAvg/baselineAvg 均为 0 的零均值边界——NaN 不泄漏、零基线提示在', () => {
+    const html = render({
+      topic: { title: '零均值', type: 'customer' },
+      scope: { total: 3, countsBySource: {} },
+      decision: {
+        urgency: { level: 'P1', label: '排期处理', signals: [] },
+        action: { what: '观察' },
+        qualitative: { text: '有反馈', confidence: 'low' },
+        attribution: { text: '线索不足', confidence: 'low' },
+        metrics: { total: 3, negative: 0, negativeRate: 0, recentAvg: 0, baselineAvg: 0, monthCounts: { '2026-08': 3 } },
+      },
+      sources: [],
+      quotes: [],
+      signalPack: { sample: {}, dimensions: {}, analysis: {} },
+    })
+    expect(html).not.toContain('NaN')
+    expect(html).toContain('基线月均为 0')
+  })
+
+  it('证伪守卫：quoteCluster count 与 quotes 断裂——不崩、代表话渲染、计数照实显示', () => {
+    const html = render({
+      topic: { title: '断簇', type: 'common_issue' },
+      scope: { total: 3, countsBySource: {} },
+      decision: {
+        urgency: { level: 'P2', label: '持续观察', signals: [] },
+        action: { what: '观察' },
+        qualitative: { text: '线索', confidence: 'low' },
+        attribution: { text: '线索不足', confidence: 'low' },
+        metrics: { total: 3, negative: 0, negativeRate: 0, recentAvg: null, baselineAvg: null, monthCounts: {} },
+      },
+      sources: [],
+      quotes: [{ id: 'r1', recordId: 'r1', ticketId: 'T-1', text: '唯一原话', sourceLabel: '投诉' }],
+      signalPack: {
+        sample: { total: 3 },
+        dimensions: {},
+        analysis: {},
+        quoteClusters: [{ key: '断簇', count: 5, recordIds: ['r1'] }],
+      },
+    })
+    expect(html).toContain('断簇 · 5 条')
+    expect(html).toContain('唯一原话')
+  })
+
+  it('brief 为 null 时不渲染任何内容', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <TopicBriefView brief={null} />
+      </MemoryRouter>,
+    )
+    // renderToStaticMarkup 对 return null 的组件输出空串
+    expect(html).toBe('')
+  })
+})

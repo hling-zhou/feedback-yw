@@ -73,7 +73,7 @@ props（tabList/extra/hoverable/styles/onClick）——div 没有等价物，须
 | 存量 | 位置 | 处置 |
 |---|---|---|
 | ~~`p-6` 自包容器~~ | ~~`src/pages/Operations.jsx`~~ | 已清（2026-11-20 埋点映射迭代时整体规范化：space-y-4 + PageHeader + page-card，移出守卫豁免） |
-| `Title level={5}` 卡片标题 | Import / TopicBriefView / JourneyFeedbackSection / PostUseMonthlyReportPreview / ProblemDetailDrawer / ProductDrillDown / InsightFeedbackList / WhatsNewDrawer | 随改随清（其中 ProblemDetailDrawer 属抽屉场景，对齐时以抽屉规范 D2 为准） |
+| `Title level={5}` 卡片标题 | Import / JourneyFeedbackSection / PostUseMonthlyReportPreview / ProblemDetailDrawer / ProductDrillDown / InsightFeedbackList / WhatsNewDrawer | 随改随清（其中 ProblemDetailDrawer 属抽屉场景，对齐时以抽屉规范 D2 为准）；TopicBriefView 已于 2026-12-03 金字塔重构时清（Chapter 章头改 page-card-header + page-card-title） |
 | antd Card 页面卡片 | McpGuide / Feedbacks | 随改随清（Operations 已于 2026-11-20 清） |
 
 ## 7. 机器守卫

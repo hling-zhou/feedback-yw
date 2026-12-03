@@ -19,14 +19,19 @@ const REC_TYPE_LABELS = {
   observe: '观察',
   expectation_gap: '预期落差' }
 
+// 金字塔导航（P1 重构，见 docs/PLAN-专题分析报告优化-实现计划.md）：
+// L1 conclusion 决策层 → L2 qualitative/why-happened/recommendations 洞察层 → L3 evidence 证据层。
+// quantitative「规模与结构」降为 L2 前置摘要，不进主导航。
 const CHAPTERS = [
   { id: 'conclusion', label: '结论' },
-  { id: 'quantitative', label: '规模与结构' },
   { id: 'qualitative', label: '发生了什么' },
   { id: 'why-happened', label: '为什么发生' },
   { id: 'recommendations', label: '建议' },
-  { id: 'appendix', label: '依据' },
+  { id: 'evidence', label: '证据' },
 ]
+
+// 证据层面板 key 单源（label 写在 Collapse items 里；openEvidence / 全部展开均以 key 判定）
+const EVIDENCE_PANEL_KEYS = ['dims', 'quotes', 'side', 'cross', 'sources']
 
 function percent(share) {
   return `${Math.round((Number(share) || 0) * 100)}%`
@@ -104,6 +109,37 @@ function topCrossCell(tables = []) {
   return top
 }
 
+/** 趋势对比条：近期 vs 基线月均双横条 + 倍率结论（L1 决策层核心视觉） */
+function TrendCompare({ recentAvg, baselineAvg }) {
+  if (recentAvg == null || baselineAvg == null) return null
+  const ratio = baselineAvg > 0 ? recentAvg / baselineAvg : null
+  const maxValue = Math.max(recentAvg, baselineAvg) || 1
+  const trendClass = ratio != null && ratio > 1.2 ? 'bg-red-500' : ratio != null && ratio < 0.7 ? 'bg-teal-500' : 'bg-sky-500'
+  return (
+    <div className="mt-4 rounded-lg bg-ink-50/60 p-3">
+      <div className="flex justify-between text-xs text-ink-500">
+        <span>近期月均 {recentAvg.toFixed(1)} 条</span>
+        <span>基线月均 {baselineAvg.toFixed(1)} 条</span>
+      </div>
+      <div className="mt-2 space-y-1.5">
+        <div className="h-2 overflow-hidden rounded-full bg-ink-100">
+          <div className={`h-full rounded-full ${trendClass}`} style={{ width: `${(recentAvg / maxValue) * 100}%` }} />
+        </div>
+        <div className="h-2 overflow-hidden rounded-full bg-ink-100">
+          <div className="h-full rounded-full bg-ink-300" style={{ width: `${(baselineAvg / maxValue) * 100}%` }} />
+        </div>
+      </div>
+      {ratio != null ? (
+        <div className={`mt-2 text-xs ${ratio > 1.2 ? 'text-red-600' : 'text-ink-500'}`}>
+          近期约为基线的 {ratio.toFixed(1)} 倍{ratio > 1.2 ? '，在加重' : ratio < 0.7 ? '，在收敛' : ''}
+        </div>
+      ) : (
+        <div className="mt-2 text-xs text-ink-500">基线月均为 0，无对比基准</div>
+      )}
+    </div>
+  )
+}
+
 function ShareBars({ rows = [] }) {
   const max = Math.max(...rows.map((row) => row.count), 1)
   return (
@@ -123,12 +159,21 @@ function ShareBars({ rows = [] }) {
   )
 }
 
-function EvidenceLinks({ sourceIds = [], onTicketClick }) {
+/**
+ * 依据链（P1 改造）：点击后先展开 L3 证据层对应面板，再展开工单号按钮组——
+ * 原「发生了什么」与「为什么发生」两条章节跳转链接收编于此。
+ */
+function EvidenceLinks({ sourceIds = [], onTicketClick, onOpenEvidence }) {
   const [open, setOpen] = useState(false)
   if (!sourceIds.length) return null
   return (
     <div className="mt-2">
-      <Button type="link" size="small" className="!h-auto !px-0 text-xs" onClick={() => setOpen((value) => !value)}>
+      <Button
+        type="link"
+        size="small"
+        className="!h-auto !px-0 text-xs"
+        onClick={() => { onOpenEvidence?.(); setOpen((value) => !value) }}
+      >
         依据 {sourceIds.length} 条
       </Button>
       {open ? (
@@ -159,32 +204,36 @@ function QuoteRow({ quote, onTicketClick }) {
   )
 }
 
-function QuoteCluster({ group, onTicketClick }) {
-  const [expanded, setExpanded] = useState(false)
-  const visible = expanded ? group.quotes : group.quotes.slice(0, 2)
-  const hidden = Math.max(group.quotes.length - 2, 0)
+/** L2 原话簇摘要：代表原话 1 条 + 全量入口（全量收编到 L3 quotes 面板） */
+function QuoteCluster({ group, onTicketClick, onOpenEvidence }) {
+  const representative = group.quotes?.[0]
   return (
     <div id={clusterAnchor(group.key)} className="scroll-mt-20">
       <div className="mb-1 text-xs text-ink-500">{group.key} · {group.count} 条</div>
-      <div className="quote-list">
-        {visible.map((quote) => (
-          <QuoteRow key={quote.id} quote={quote} onTicketClick={onTicketClick} />
-        ))}
-      </div>
-      {hidden > 0 ? (
-        <Button type="link" size="small" className="!h-auto !px-0" onClick={() => setExpanded((value) => !value)}>
-          {expanded ? '收起' : `再看 ${hidden} 条`}
+      {representative ? <QuoteRow quote={representative} onTicketClick={onTicketClick} /> : null}
+      {(group.quotes?.length || 0) > 1 ? (
+        <Button
+          type="link"
+          size="small"
+          className="!h-auto !px-0 text-xs"
+          onClick={() => { onOpenEvidence?.('quotes'); scrollToId(clusterAnchor(group.key)) }}
+        >
+          在证据层查看全部 {group.quotes.length} 条
         </Button>
       ) : null}
     </div>
   )
 }
 
+/**
+ * L2/L3 通用章头：page-card-header 体系（14px/600），替代 antd 五级标题当卡片标题的旧写法
+ * （UI 规范 §3 卡片标题字号拍板，TopicBriefView 存量随本次重构清，§6 表同步）。
+ */
 function Chapter({ id, title, aside, children }) {
   return (
     <section id={id} className="scroll-mt-20 space-y-3">
-      <div className="flex items-end justify-between gap-3 border-b border-ink-100 pb-2">
-        <Typography.Title level={5} className="!mb-0">{title}</Typography.Title>
+      <div className="page-card-header">
+        <span className="page-card-title">{title}</span>
         {aside}
       </div>
       {children}
@@ -222,6 +271,7 @@ function GroupedCrossTable({ table }) {
 export default function TopicBriefView({ brief, onTicketClick }) {
   const navigate = useNavigate()
   const [activeId, setActiveId] = useState('conclusion')
+  const [openPanels, setOpenPanels] = useState([])
   const resolved = brief ? ensureTopicAnalysis(brief) : null
   const decision = resolved?.decision
 
@@ -256,9 +306,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
     count }))
   const sourceMix = quantitative.sourceMix || Object.entries(resolved.scope?.countsBySource || {}).map(([name, count]) => ({ name, count }))
   const libraryCount = (resolved.sources || []).filter((row) => row.ticketId).length
-  const leftoverVisits = (qualitativeChapter.visits || []).slice(3)
   const lead = dominantStructure(quantitative.structures)
-  const otherFacets = (quantitative.structures || []).filter((block) => block.key !== lead?.block.key)
   const crossTop = topCrossCell(why.crossTabs)
   const sampleTotal = quantitative.sentiment?.total || metrics.total || 0
   const quoteLead = analysis.narrative || qualitativeChapter.facts?.[0]?.text || qualitative.text
@@ -272,14 +320,24 @@ export default function TopicBriefView({ brief, onTicketClick }) {
     navigate(nav.href)
   }
 
+  /** 展开证据层指定面板（非法 key 回退 dims）并滚动到证据层锚点 */
+  const openEvidence = (panelKey = 'dims') => {
+    const key = EVIDENCE_PANEL_KEYS.includes(panelKey) ? panelKey : 'dims'
+    setOpenPanels((prev) => (prev.includes(key) ? prev : [...prev, key]))
+    scrollToId('evidence')
+  }
+
+  /** EvidenceLinks 的「依据 N 条」点击：dims 面板承载维度/事实类依据 */
+  const openEvidenceFromLinks = () => openEvidence('dims')
+
   return (
     <div className="space-y-8">
       <section id="conclusion" className="scroll-mt-20 space-y-3">
         <div className="overflow-hidden !p-0">
           <div className="grid md:grid-cols-4">
             <div className={`min-h-40 p-5 ${PRIORITY_STYLES[urgency.level] || PRIORITY_STYLES.P2}`}>
-              <div className="text-4xl font-bold">{urgency.level}</div>
-              <div className="mt-1 text-sm font-medium">{urgency.label}</div>
+              <div className="text-4xl font-bold">{urgency.level || 'P2'}</div>
+              <div className="mt-1 text-sm font-medium">{urgency.label || '持续观察'}</div>
               <div className="mt-4 flex flex-wrap gap-1">{(urgency.signals || []).map((signal) => <Tag key={signal}>{signal}</Tag>)}</div>
             </div>
             <div className="grid gap-px bg-ink-100 md:col-span-3 md:grid-cols-2">
@@ -298,6 +356,26 @@ export default function TopicBriefView({ brief, onTicketClick }) {
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-0.5 text-sm">
+          <span className="text-ink-500">一句话判断</span>
+          <span className="text-ink-900">{qualitative.text}</span>
+          <span className="text-xs text-ink-400">{confidenceLabel(qualitative.confidence)}</span>
+          <Button
+            type="link"
+            size="small"
+            className="!h-auto !px-0 text-xs"
+            onClick={() => { scrollToId('qualitative'); openEvidenceFromLinks() }}
+          >
+            看证据
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-0.5 text-sm">
+          <span className="text-ink-500">归因线索</span>
+          <span className="text-ink-900">{attribution.text}</span>
+          <span className="text-xs text-ink-400">{confidenceLabel(attribution.confidence)}</span>
+        </div>
+
         <div className="flex flex-wrap gap-x-4 gap-y-1 px-0.5 text-xs text-ink-500" data-testid="source-mix">
           <span>{metrics.total} 条</span>
           <span className={metrics.negativeRate >= 0.3 ? 'text-red-600' : ''}>负向 {metrics.negative}（{Math.round((metrics.negativeRate || 0) * 100)}%）</span>
@@ -309,16 +387,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
           ))}
         </div>
 
-        <div className="space-y-1 text-sm">
-          <a href="#qualitative" className="block text-ink-800 hover:text-sky-700" onClick={(event) => { event.preventDefault(); scrollToId('qualitative') }}>
-            发生了什么 · {qualitative.text}
-            <span className="ml-2 text-xs text-ink-400">{confidenceLabel(qualitative.confidence)}</span>
-          </a>
-          <a href="#why-happened" className="block text-ink-800 hover:text-sky-700" onClick={(event) => { event.preventDefault(); scrollToId('why-happened') }}>
-            为何发生 · {attribution.text}
-            <span className="ml-2 text-xs text-ink-400">{confidenceLabel(attribution.confidence)}</span>
-          </a>
-        </div>
+        <TrendCompare recentAvg={metrics.recentAvg} baselineAvg={metrics.baselineAvg} />
       </section>
 
       <nav aria-label="报告章节" className="page-sticky-chrome flex flex-wrap gap-x-4 gap-y-1 text-sm">
@@ -368,33 +437,10 @@ export default function TopicBriefView({ brief, onTicketClick }) {
             <div className="mt-1 text-xs text-ink-400">其余 {lead.rest}</div>
           </div>
         ) : null}
-        {otherFacets.length ? (
-          <div className="space-y-1 text-sm">
-            {otherFacets.map((block) => (
-              <div key={block.key} className="flex justify-between gap-3">
-                <span className="text-ink-500">{block.title}</span>
-                <span>{block.rows[0]?.name} {block.rows[0]?.count}</span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-        {(quantitative.structures || []).length ? (
-          <Collapse
-            defaultActiveKey={[]}
-            items={[{
-              key: 'detail',
-              label: '各维度明细',
-              children: (
-                <div className="grid gap-x-8 gap-y-5 md:grid-cols-2">
-                  {(quantitative.structures || []).map((block) => (
-                    <div key={block.key}>
-                      <Typography.Text type="secondary" className="mb-2 block text-xs">{block.title}</Typography.Text>
-                      <ShareBars rows={block.rows} />
-                    </div>
-                  ))}
-                </div>
-              ) }]}
-          />
+        {(quantitative.structures || []).filter((block) => block.key !== lead?.block.key).length ? (
+          <Button type="link" size="small" className="!h-auto !px-0 text-xs" onClick={() => openEvidence('dims')}>
+            其余 {(quantitative.structures || []).length - (lead ? 1 : 0)} 个切面与全部明细在证据层
+          </Button>
         ) : null}
       </Chapter>
 
@@ -406,7 +452,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
               <span className="w-4 shrink-0 text-xs text-ink-400">{index + 1}</span>
               <div>
                 <div>{fact.text}</div>
-                <EvidenceLinks sourceIds={fact.sourceIds} onTicketClick={onTicketClick} />
+                <EvidenceLinks sourceIds={fact.sourceIds} onTicketClick={onTicketClick} onOpenEvidence={openEvidenceFromLinks} />
               </div>
             </li>
           ))}
@@ -414,45 +460,15 @@ export default function TopicBriefView({ brief, onTicketClick }) {
         {!qualitativeChapter.facts?.length ? <Typography.Text type="secondary">暂无足够事实判断。</Typography.Text> : null}
         {(qualitativeChapter.quoteGroups || []).length ? (
           <div className="space-y-4">
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-              <span className="text-ink-400">用户原话</span>
-              {(qualitativeChapter.quoteGroups || []).map((group) => (
-                <a
-                  key={group.key}
-                  href={`#${clusterAnchor(group.key)}`}
-                  className="text-ink-700 hover:text-sky-700"
-                  onClick={(event) => { event.preventDefault(); scrollToId(clusterAnchor(group.key)) }}
-                >
-                  {group.key} {group.count}
-                </a>
-              ))}
-            </div>
             {(qualitativeChapter.quoteGroups || []).map((group) => (
-              <QuoteCluster key={group.key} group={group} onTicketClick={onTicketClick} />
+              <QuoteCluster key={group.key} group={group} onTicketClick={onTicketClick} onOpenEvidence={openEvidence} />
             ))}
           </div>
         ) : null}
         {sideEvidence ? (
-          <Collapse
-            defaultActiveKey={[]}
-            items={[{
-              key: 'side',
-              label: '旁证与缺口',
-              children: (
-                <div className="space-y-3 text-sm">
-                  {qualitativeChapter.visits?.slice(0, 3).map((visit) => (
-                    <div key={visit.id}>{visit.customerName || '未具名客户'}：{visit.text}</div>
-                  ))}
-                  {qualitativeChapter.visits?.length > 3 ? <div className="text-xs text-ink-400">其余 {qualitativeChapter.visits.length - 3} 条在依据</div> : null}
-                  {qualitativeChapter.supplements?.map((item) => (
-                    <div key={item.id}>{item.fileName ? `${item.fileName}：` : ''}{item.text}</div>
-                  ))}
-                  {qualitativeChapter.gaps?.map((gap) => (
-                    <div key={gap} className="text-ink-500">{gap}</div>
-                  ))}
-                </div>
-              ) }]}
-          />
+          <Button type="link" size="small" className="!h-auto !px-0 text-xs" onClick={() => openEvidence('side')}>
+            旁证与缺口（拜访 / 补充材料 / 待补充）在证据层
+          </Button>
         ) : null}
       </Chapter>
 
@@ -481,15 +497,89 @@ export default function TopicBriefView({ brief, onTicketClick }) {
               <div className="mt-1 text-sm font-medium text-ink-900">{item.statement}</div>
               <div className="mt-1 text-sm text-ink-600">{shareLine(item)}</div>
               {item.counter ? <div className="mt-1 text-xs text-ink-400">{counterLine(item.counter)}</div> : null}
-              <EvidenceLinks sourceIds={item.sourceIds} onTicketClick={onTicketClick} />
+              <EvidenceLinks sourceIds={item.sourceIds} onTicketClick={onTicketClick} onOpenEvidence={openEvidenceFromLinks} />
             </div>
           ))}
           {!why.hypotheses?.items?.length ? <Typography.Text type="secondary">不给主因，只保留线索。</Typography.Text> : null}
         </div>
         {(why.crossTabs || []).length ? (
-          <Collapse
-            defaultActiveKey={[]}
-            items={[{
+          <Button type="link" size="small" className="!h-auto !px-0 text-xs" onClick={() => openEvidence('cross')}>
+            交叉核对（{why.crossTabs.length} 张表）在证据层
+          </Button>
+        ) : null}
+      </Chapter>
+
+      <Chapter id="recommendations" title="建议">
+        <div className="space-y-4">
+          {recommendations.map((item, index) => (
+            <div key={item.id} className="border-b border-ink-50 pb-4 last:border-0">
+              <div className="text-xs text-ink-400">{index + 1} · {REC_TYPE_LABELS[item.type] || item.type}</div>
+              <div className="mt-1 text-sm font-medium">{item.title}</div>
+              <p className="mt-1 mb-1 text-sm">{item.text}</p>
+              <div className="text-xs text-ink-400">为什么：{item.why}</div>
+              <EvidenceLinks sourceIds={item.sourceIds} onTicketClick={onTicketClick} onOpenEvidence={openEvidenceFromLinks} />
+            </div>
+          ))}
+        </div>
+      </Chapter>
+
+      <section id="evidence" className="scroll-mt-20">
+        <div className="page-card-header">
+          <span className="page-card-title">证据层</span>
+          <Button
+            type="link"
+            size="small"
+            className="!h-auto !px-0 text-xs"
+            onClick={() => setOpenPanels((prev) => (prev.length === EVIDENCE_PANEL_KEYS.length ? [] : [...EVIDENCE_PANEL_KEYS]))}
+          >
+            {openPanels.length === EVIDENCE_PANEL_KEYS.length ? '全部收起' : '全部展开'}
+          </Button>
+        </div>
+        <Collapse
+          activeKey={openPanels}
+          onChange={(keys) => setOpenPanels(Array.isArray(keys) ? keys : [keys])}
+          items={[
+            {
+              key: 'dims',
+              label: '各维度明细',
+              children: (
+                <div className="grid gap-x-8 gap-y-5 md:grid-cols-2">
+                  {(quantitative.structures || []).map((block) => (
+                    <div key={block.key}>
+                      <Typography.Text type="secondary" className="mb-2 block text-xs">{block.title}</Typography.Text>
+                      <ShareBars rows={block.rows} />
+                    </div>
+                  ))}
+                </div>
+              ) },
+            {
+              key: 'quotes',
+              label: '全部用户原话',
+              children: (
+                <div className="quote-list">
+                  {(qualitativeChapter.quoteGroups || []).flatMap((group) => group.quotes || []).map((quote) => (
+                    <QuoteRow key={quote.id} quote={quote} onTicketClick={onTicketClick} />
+                  ))}
+                </div>
+              ) },
+            {
+              key: 'side',
+              label: '旁证与缺口',
+              children: (
+                <div className="space-y-3 text-sm">
+                  {(qualitativeChapter.visits || []).slice(0, 3).map((visit) => (
+                    <div key={visit.id}>{visit.customerName || '未具名客户'}：{visit.text}</div>
+                  ))}
+                  {(qualitativeChapter.visits || []).length > 3 ? <div className="text-xs text-ink-400">其余 {(qualitativeChapter.visits || []).length - 3} 条在依据与口径</div> : null}
+                  {(qualitativeChapter.supplements || []).map((item) => (
+                    <div key={item.id}>{item.fileName ? `${item.fileName}：` : ''}{item.text}</div>
+                  ))}
+                  {(qualitativeChapter.gaps || []).map((gap) => (
+                    <div key={gap} className="text-ink-500">{gap}</div>
+                  ))}
+                </div>
+              ) },
+            {
               key: 'cross',
               label: '交叉核对',
               children: (
@@ -503,92 +593,72 @@ export default function TopicBriefView({ brief, onTicketClick }) {
                     <GroupedCrossTable key={table.key} table={table} />
                   ))}
                 </div>
-              ) }]}
-          />
-        ) : null}
-      </Chapter>
-
-      <Chapter id="recommendations" title="建议">
-        <div className="space-y-4">
-          {recommendations.map((item, index) => (
-            <div key={item.id} className="border-b border-ink-50 pb-4 last:border-0">
-              <div className="text-xs text-ink-400">{index + 1} · {REC_TYPE_LABELS[item.type] || item.type}</div>
-              <div className="mt-1 text-sm font-medium">{item.title}</div>
-              <p className="mt-1 mb-1 text-sm">{item.text}</p>
-              <div className="text-xs text-ink-400">为什么：{item.why}</div>
-              <EvidenceLinks sourceIds={item.sourceIds} onTicketClick={onTicketClick} />
-            </div>
-          ))}
-        </div>
-      </Chapter>
-
-      <section id="appendix" className="scroll-mt-20">
-        <Collapse
-          defaultActiveKey={[]}
-          items={[{
-            key: 'appendix',
-            label: '依据与口径',
-            children: (
-              <div className="space-y-4">
-                <div className="text-xs text-ink-500">
-                  <div>口径：{resolved.scope?.matchNote || '—'}</div>
-                  <div>为何现在看：{resolved.whyNow || '—'}</div>
-                </div>
-                {resolved.actions?.length ? (
-                  <div>
-                    <Typography.Text type="secondary" className="text-xs">关联举措</Typography.Text>
-                    {resolved.actions.map((item) => (
-                      <div key={item.id} className="py-1 text-sm">
-                        <Tag color="blue">{ACTION_ITEM_STATUS_LABELS[item.status] || item.status || '未标记'}</Tag>
-                        {item.title}
-                      </div>
-                    ))}
+              ) },
+            {
+              key: 'sources',
+              label: '依据与口径',
+              children: (
+                <div className="space-y-4">
+                  <div className="text-xs text-ink-500">
+                    <div>口径：{resolved.scope?.matchNote || '—'}</div>
+                    <div>为何现在看：{resolved.whyNow || '—'}</div>
                   </div>
-                ) : null}
-                {leftoverVisits.length ? (
-                  <div>
-                    <Typography.Text type="secondary" className="text-xs">其余拜访</Typography.Text>
-                    {leftoverVisits.map((visit) => (
-                      <div key={visit.id} className="py-1 text-sm">{visit.customerName || '未具名客户'}：{visit.text}</div>
-                    ))}
-                  </div>
-                ) : null}
-                {libraryCount ? (
-                  <Button type="link" className="!h-auto !px-0" onClick={openLibrary}>
-                    在反馈库查看全部 {libraryCount} 条
-                  </Button>
-                ) : null}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="text-ink-500">
-                        <th className="py-1 pr-3">来源</th>
-                        <th className="py-1 pr-3">工单号</th>
-                        <th className="py-1 pr-3">产品</th>
-                        <th className="py-1 pr-3">客户</th>
-                        <th className="py-1 pr-3">摘要</th>
-                        <th className="py-1">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(resolved.sources || []).map((source) => (
-                        <tr key={source.id || source.ticketId} className="border-t border-ink-50 align-top">
-                          <td className="py-2 pr-3">{source.sourceLabel}</td>
-                          <td className="py-2 pr-3">{source.ticketId || source.id}</td>
-                          <td className="py-2 pr-3">{source.product}</td>
-                          <td className="py-2 pr-3">{source.customerName}</td>
-                          <td className="py-2 pr-3">{source.summary}</td>
-                          <td className="py-2">
-                            <Button type="link" size="small" className="!h-auto !px-0" onClick={() => onTicketClick?.(source.ticketId || source.id)}>查看</Button>
-                            {source.href ? <Link to={source.href} className="ml-2">在反馈库打开</Link> : null}
-                          </td>
-                        </tr>
+                  {resolved.actions?.length ? (
+                    <div>
+                      <Typography.Text type="secondary" className="text-xs">关联举措</Typography.Text>
+                      {resolved.actions.map((item) => (
+                        <div key={item.id} className="py-1 text-sm">
+                          <Tag color="blue">{ACTION_ITEM_STATUS_LABELS[item.status] || item.status || '未标记'}</Tag>
+                          {item.title}
+                        </div>
                       ))}
-                    </tbody>
-                  </table>
+                    </div>
+                  ) : null}
+                  {(qualitativeChapter.visits || []).length > 3 ? (
+                    <div>
+                      <Typography.Text type="secondary" className="text-xs">其余拜访</Typography.Text>
+                      {(qualitativeChapter.visits || []).slice(3).map((visit) => (
+                        <div key={visit.id} className="py-1 text-sm">{visit.customerName || '未具名客户'}：{visit.text}</div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {libraryCount ? (
+                    <Button type="link" className="!h-auto !px-0" onClick={openLibrary}>
+                      在反馈库查看全部 {libraryCount} 条
+                    </Button>
+                  ) : null}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="text-ink-500">
+                          <th className="py-1 pr-3">来源</th>
+                          <th className="py-1 pr-3">工单号</th>
+                          <th className="py-1 pr-3">产品</th>
+                          <th className="py-1 pr-3">客户</th>
+                          <th className="py-1 pr-3">摘要</th>
+                          <th className="py-1">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(resolved.sources || []).map((source) => (
+                          <tr key={source.id || source.ticketId} className="border-t border-ink-50 align-top">
+                            <td className="py-2 pr-3">{source.sourceLabel}</td>
+                            <td className="py-2 pr-3">{source.ticketId || source.id}</td>
+                            <td className="py-2 pr-3">{source.product}</td>
+                            <td className="py-2 pr-3">{source.customerName}</td>
+                            <td className="py-2 pr-3">{source.summary}</td>
+                            <td className="py-2">
+                              <Button type="link" size="small" className="!h-auto !px-0" onClick={() => onTicketClick?.(source.ticketId || source.id)}>查看</Button>
+                              {source.href ? <Link to={source.href} className="ml-2">在反馈库打开</Link> : null}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
-            ) }]}
+              ) },
+          ]}
         />
       </section>
     </div>
