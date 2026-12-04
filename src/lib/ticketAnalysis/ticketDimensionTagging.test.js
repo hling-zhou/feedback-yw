@@ -103,7 +103,8 @@ describe('tagTicketDimensions (P2a)', () => {
       taxonomy: tax,
       taxonomyKey: 'vpc',
     })
-    expect(dims.problemType).toBe('配额与权限申请')
+    // 12-04 定义收紧：灰度=开通资质语义，problemType 归资源开通与创建（journeyL2 不变）
+    expect(dims.problemType).toBe('资源开通与创建')
     expect(dims.journeyL2).toBe('灰度与订购权限')
   })
 
@@ -174,7 +175,8 @@ describe('tagTicketDimensions (P2a)', () => {
       taxonomy: tax,
       taxonomyKey: 'vpn',
     })
-    expect(dims.problemType).toBe('配额与权限申请')
+    // 12-04 定义收紧：灰度=开通资质语义，problemType 归资源开通与创建（journeyL2 不变）
+    expect(dims.problemType).toBe('资源开通与创建')
     expect(dims.journeyL2).toBe('灰度与订购权限')
   })
 

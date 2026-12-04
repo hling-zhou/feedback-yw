@@ -93,6 +93,16 @@ describe('intentExtractor - domain 提取', () => {
     expect(r.domain).toBe('配额与权限申请')
   })
 
+  it('12-04 定义收紧守卫：限速/限流是故障语义归性能，轻载/灰度是开通资质归资源开通，不再误吸配额域', () => {
+    expect(extractIntent('高峰时段带宽经常被限速，晚上公网带宽不够用').domain).toBe('性能问题')
+    expect(extractIntent('云主机带宽被限流，下载速度才 3KB').domain).toBe('性能问题')
+    expect(extractIntent('申请将原IP加入轻载通道或分配新轻载IP').domain).toBe('资源开通与创建')
+    expect(extractIntent('申请华东苏州可用区1-3灰度权限').domain).toBe('资源开通与创建')
+    // 正样本不动：真配额字面与退订后配额未释放仍归配额域
+    expect(extractIntent('申请提升华东青岛及全局资源池带宽总值至6620M').domain).toBe('配额与权限申请')
+    expect(extractIntent('退订广州3共享带宽包后，带宽配额未增加，询问原因').domain).toBe('配额与权限申请')
+  })
+
   it('连通性故障', () => {
     const r = extractIntent('两台ECS之间无法PING通，不能访问')
     expect(r.domain).toBe('可用性/连通性故障')
