@@ -22,8 +22,8 @@ import TopicRecommendPanel from '../components/topicAnalysis/TopicRecommendPanel
 import { useAuth } from '../context/AuthContext.jsx'
 import { useInsights } from '../context/InsightsContext.jsx'
 import { useAppMessage } from '../hooks/useAppMessage.js'
-import { isLlmAvailable } from '../lib/llmClient.js'
 import { listActionItems } from '../lib/actionItemClient.js'
+import { apiFetch } from '../lib/apiClient.js'
 import {
   TOPIC_ANALYSIS_DEMO_LABEL,
   TOPIC_ANALYSIS_DEMO_NOTE,
@@ -33,10 +33,8 @@ import {
   TOPIC_TYPES,
   topicReportStatus,
 } from '../lib/topicAnalysis/constants.js'
-import { polishRecommendationsWithLlm } from '../lib/topicAnalysis/llmRecommend.js'
 import {
   applyUnresolvedOverlay,
-  recommendTopics,
   topicFromUserQuery,
   topRecommendCards,
 } from '../lib/topicAnalysis/recommendTopics.js'
@@ -44,7 +42,6 @@ import {
   buildRecommendCacheKey,
   loadRecommendCache,
   recommendCacheMatches,
-  saveRecommendCache,
 } from '../lib/topicAnalysis/recommendCache.js'
 import {
   customTopicQueryHint,
@@ -132,24 +129,25 @@ export default function TopicAnalysis() {
     return () => { cancelled = true }
   }, [adapter, storageReady, message])
 
+  /**
+   * 12-04 拍板：推荐专题改服务端每月 1 号 0 点自动生成（topicRecommendScheduler），
+   * 前端只读缓存呈现——不再在页面现算（原「进页拉 9 月明细 + 规则推荐 + LLM polish」
+   * 耗时几十秒）。force=false 只读缓存；force=true 调服务端手动触发接口（管理员），
+   * 页面轮询 status 呈现。
+   */
   const runRecommend = useCallback(async ({ force = false } = {}) => {
     if (!adapter || !storageReady) return
     const runId = ++recommendRunRef.current
     const isCurrent = () => recommendRunRef.current === runId
     const canSet = () => isCurrent() && recommendMountedRef.current
     const toMonth = rollingPeriod.customToMonth || rollingPeriod.endDate?.slice(0, 7) || ''
-    const periodLabel = rollingPeriod.label
     const key = buildRecommendCacheKey({ toMonth })
 
-    if (force) {
-      if (canSet()) {
-        setRecommendRefreshing(true)
-        setLlmPolishing(false)
-      }
-    } else if (canSet()) {
+    if (canSet()) {
       setRecordsLoading(true)
       setLlmPolishing(false)
       setLlmPolished(false)
+      if (force) setRecommendRefreshing(true)
     }
 
     const overlayAndSet = (nextCards, items) => {
@@ -163,7 +161,7 @@ export default function TopicAnalysis() {
       ])
       if (!isCurrent()) return
       const items = actionResult?.items || []
-      if (!force && recommendCacheMatches(cached, key)) {
+      if (recommendCacheMatches(cached, key)) {
         if (canSet()) {
           setRecords([])
           overlayAndSet(cached.cards, items)
@@ -175,57 +173,19 @@ export default function TopicAnalysis() {
         return
       }
 
-      const nextRecords = await loadRecordsForTopicPeriod(adapter, rollingPeriod)
-      if (!isCurrent()) return
-      if (canSet()) setRecords(nextRecords)
-      const candidates = recommendTopics({
-        records: nextRecords,
-        actionItems: [],
-        periodLabel,
-        toMonth,
-      })
-      overlayAndSet(candidates, items)
-      if (canSet()) setRecordsLoading(false)
-      await saveRecommendCache(adapter, {
-        key,
-        toMonth,
-        llmPolished: false,
-        cards: candidates,
-      }).catch(() => {})
-      if (!isCurrent()) return
-
-      let polished = topRecommendCards(candidates)
-      let didLlm = false
-      if (candidates.length && isLlmAvailable(settingsRef.current)) {
-        if (canSet()) setLlmPolishing(true)
-        try {
-          const next = await polishRecommendationsWithLlm(candidates, settingsRef.current)
-          if (isCurrent() && next?.length) {
-            polished = next
-            didLlm = true
-            overlayAndSet(next, items)
-            if (canSet()) setLlmPolished(true)
-          }
-        } catch {
-          /* 保留规则卡 */
-        }
-        if (canSet()) setLlmPolishing(false)
+      // 缓存缺失/过期：不再前端现算——提示走服务端生成链路
+      if (canSet()) {
+        setRecords([])
+        setCards([])
+        setRecordsLoading(false)
+        setRecommendRefreshing(false)
+        message.info('专题推荐由系统每月 1 号自动生成，当前缓存暂不可用。可点击「刷新推荐」请求服务端立即生成。')
       }
-
-      if (!isCurrent()) return
-      await saveRecommendCache(adapter, {
-        key,
-        toMonth,
-        llmPolished: didLlm,
-        cards: polished,
-      }).catch(() => {})
     } catch (err) {
       if (!isCurrent()) return
       if (canSet()) {
-        if (!force) {
-          setRecords([])
-          setCards([])
-        }
+        setRecords([])
+        setCards([])
         message.error(topicRequestErrorMessage(err, '专题推荐数据加载失败'))
         setLlmPolishing(false)
       }
@@ -236,6 +196,37 @@ export default function TopicAnalysis() {
       }
     }
   }, [adapter, message, rollingPeriod, storageReady])
+
+  /** 「刷新推荐」按钮：请求服务端手动触发生成（管理员能力，异步），轮询 status 直到完成再读缓存 */
+  const handleServerRegenerate = useCallback(async () => {
+    let accepted = false
+    try {
+      await apiFetch('/api/topic-recommend/regenerate', { method: 'POST' })
+      accepted = true
+      message.success('已请求服务端生成，进行中（含 LLM 润色约需数十秒），完成后自动呈现')
+    } catch (err) {
+      if (err?.status === 409) {
+        message.info('已有一次生成在进行中，请稍候…')
+        accepted = true // 继续轮询等它完成
+      } else if (err?.status === 403) {
+        message.error('需要管理员权限才能触发服务端生成')
+        return
+      } else {
+        message.error(`请求生成失败：${err?.message || err}`)
+        return
+      }
+    }
+    if (!accepted) return
+    // 轮询 status：manualInflight=false 时重新读缓存（最长约 5 分钟）
+    for (let i = 0; i < 60; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5000))
+      try {
+        const status = await apiFetch('/api/topic-recommend/status')
+        if (!status?.manualInflight) break
+      } catch { /* 服务抖动继续轮询 */ }
+    }
+    void runRecommend({ force: false })
+  }, [message, runRecommend])
 
   useEffect(() => {
     recommendMountedRef.current = true
@@ -475,7 +466,7 @@ export default function TopicAnalysis() {
                 typeFilter={typeFilter}
                 onTypeFilter={setTypeFilter}
                 onAdopt={handleAdopt}
-                onRefresh={() => void runRecommend({ force: true })}
+                onRefresh={() => void handleServerRegenerate()}
                 llmPolishing={llmPolishing}
                 llmPolished={llmPolished}
               />

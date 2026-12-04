@@ -70,8 +70,10 @@ import { registerMcpRoutes } from './routes/mcp.js'
 import { registerPatrolPushRoutes } from './routes/patrolPush.js'
 import { registerPatrolDailyPackageRoutes } from './routes/patrolDailyPackage.route.js'
 import { startPatrolReportScheduler } from './patrolReportScheduler.js'
+import { startTopicRecommendScheduler } from './topicRecommendScheduler.js'
 import { registerPatrolQueryRoutes } from './routes/patrolQuery.js'
 import { registerPatrolEmailIngestionRoutes } from './routes/patrolEmailIngestion.route.js'
+import { registerTopicRecommendRoutes } from './routes/topicRecommend.route.js'
 import { startPatrolEmailIngestionScheduler } from './patrolEmailIngestion.js'
 import { startInsightRefreshScheduler } from './insightRefreshScheduler.js'
 import { initSearchIndex, startSearchIndexBackfill } from './assistantSearchIndex.js'
@@ -129,6 +131,7 @@ registerPatrolPushRoutes(app)
 registerPatrolDailyPackageRoutes(app)
 registerPatrolQueryRoutes(app)
 registerPatrolEmailIngestionRoutes(app)
+registerTopicRecommendRoutes(app)
 
 // 初始化 AI 助手检索索引（FTS5 trigram 或 fallback），并后台幂等补齐存量记录
 initSearchIndex()
@@ -424,6 +427,8 @@ try {
   startPatrolEmailIngestionScheduler()
   // 写盘后自动合并重建，另在北京时间 05:00 扫描遗留待刷新周期。
   startInsightRefreshScheduler()
+  // 专题推荐月度生成定时器（12-04 拍板：每月 1 号 0 点服务端生成，前端只读缓存；启动 catch-up 补跑当月缺失）
+  startTopicRecommendScheduler()
 } catch (err) {
   app.log.error(err)
   process.exit(1)
