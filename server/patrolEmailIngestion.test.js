@@ -326,6 +326,99 @@ describe.skipIf(!sqliteAvailable)('Plan B 邮件拉取导入（§9 全链路守�
       const warned = db.prepare("SELECT COUNT(*) c FROM audit_log WHERE action='api_patrol.email_ingestion_cross_validation_mismatch'").get()
       expect(warned.c).toBe(0)
     })
+
+    // ---- 口径对齐修复（2026-12-04 排查结案：告警自 11-10 上线起 17 个拉取日恒触发，
+    //      101 条零例外，均为校验器口径错配非数据故障）----
+    // 红证 1（复现 12-03 生产形态）：HTML 只列异常接口（子集）、CSV 全量明细、
+    // 同一接口跨池多文件。旧口径：接口数 3 vs 10 + 平均口径差 → 误报 3 条；
+    // 新口径：逐接口对拍相等 → 0 告警。
+    it('口径对齐：HTML 异常子集 + CSV 全量 + 跨池同接口 → 底稿一致零告警（12-03 生产形态）', async () => {
+      // CSV：北京3 + 广州3 两个池文件；bind 接口横跨两池；广州3 另有 3 个健康接口（HTML 不列）
+      const eipCsvBj = eipCsvRows([
+        '1,,req-b1,/acl/v3/floatingip/bind,u1,user_a,绑定,IP,b1,1,100,2026-11-07 10:00:00,',
+        '2,,req-b2,/acl/v3/floatingip/bind,u2,user_b,绑定,IP,b2,1,120,2026-11-07 10:01:00,',
+      ])
+      const eipCsvGz = eipCsvRows([
+        '3,,req-g1,/acl/v3/floatingip/bind,u3,user_c,绑定,IP,g1,1,90,2026-11-07 11:00:00,',
+        '4,,req-g2,/customer/v3/order/renew,u4,user_d,续订,IP,g2,1,80,2026-11-07 11:01:00,',
+        '5,,req-g3,/customer/v3/order/delete,u5,user_e,删除,IP,g3,1,70,2026-11-07 11:02:00,',
+      ])
+      const zipBase64 = await buildZip({ csvs: [
+        { filename: '华北-北京3_2026-11-07.csv', content: eipCsvBj },
+        { filename: '华南-广州3_2026-11-07.csv', content: eipCsvGz },
+      ] })
+      // HTML：只列异常接口 bind 的两个池行（成功率与 CSV 重算一致：北京3 2/2=100%、广州3 1/1=100%）
+      const mime = await buildPatrolEmailMime({
+        html: buildHtmlBody({ dataDate: '2026-11-07', products: [
+          { name: '弹性公网IP', rows: [
+            { 资源池: '华北-北京3', 指标名称: '绑定', 接口名称: '/acl/v3/floatingip/bind', 业务类型: '绑定', 成功率: '100%', 正常比例: '-', 时长均值: '-' },
+            { 资源池: '华南-广州3', 指标名称: '绑定', 接口名称: '/acl/v3/floatingip/bind', 业务类型: '绑定', 成功率: '100%', 正常比例: '-', 时长均值: '-' },
+          ] },
+        ] }),
+        zips: [{ filename: 'EIP_VPC_2026-11-07.zip', base64: zipBase64 }],
+      })
+      mod.setImapClientFactory(makeImapClientFactory([mime]))
+      const result = await mod.runPatrolEmailIngestion({ trigger: 'manual', force: true })
+      expect(result.lastResult).toBe('success')
+      const warned = db.prepare("SELECT COUNT(*) c FROM audit_log WHERE action='api_patrol.email_ingestion_cross_validation_mismatch'").get()
+      expect(warned.c).toBe(0)
+    })
+
+    // 红证 2（slb 生产形态）：HTML 行均值 vs CSV 明细加权的假差（12-03 vpc 66.53 vs 49.71 同型）
+    // + slb resourceType 文件级重复计数假差（3 vs 10 同型）。
+    // CSV 明细：L7POLICY CREATE 2/2 成功（广州3）+ LISTENER UPDATE 0/1（北京3）。
+    // HTML 只列这两行（与 CSV 重算逐行相等）。旧口径：接口数 2 vs 5（resourceType×文件重复计）
+    // + 成功率 行均值 66.67% vs 加权 60% → 误报；新口径：逐行对拍相等 → 0 告警。
+    it('口径对齐：slb 资源类型跨文件重复计数 + 行均值假差 → 逐行对拍零告警', async () => {
+      const elbCsvBj = elbCsvRows([
+        '1,req-b1,u1,LISTENER,UPDATE,2026-11-07 10:00:00,2026-11-07 10:00:01,FAILED,timeout,0,0,user_b,1000,',
+      ])
+      const elbCsvGz = elbCsvRows([
+        '2,req-g1,u2,L7POLICY,CREATE,2026-11-07 11:00:00,2026-11-07 11:00:01,SUCCESS,,1,0,user_c,900,',
+        '3,req-g2,u3,L7POLICY,CREATE,2026-11-07 11:01:00,2026-11-07 11:01:01,SUCCESS,,1,0,user_c,800,',
+      ])
+      const zipBase64 = await buildZip({ csvs: [
+        { filename: 'ELB_华北-北京3_2026-11-07.csv', content: elbCsvBj },
+        { filename: 'ELB_华南-广州3_2026-11-07.csv', content: elbCsvGz },
+      ] })
+      const mime = await buildPatrolEmailMime({
+        html: buildHtmlBody({ dataDate: '2026-11-07', products: [
+          { name: '弹性负载均衡', rows: [
+            { 资源池: '华北-北京3', 指标名称: '监听器更新', 接口名称: 'LISTENER/UPDATE', 业务类型: '更新', 成功率: '0%', 正常比例: '-', 时长均值: '-' },
+            { 资源池: '华南-广州3', 指标名称: '策略创建', 接口名称: 'L7POLICY/CREATE', 业务类型: '创建', 成功率: '100%', 正常比例: '-', 时长均值: '-' },
+          ] },
+        ] }),
+        zips: [{ filename: 'ELB_2026-11-07.zip', base64: zipBase64 }],
+      })
+      mod.setImapClientFactory(makeImapClientFactory([mime]))
+      const result = await mod.runPatrolEmailIngestion({ trigger: 'manual', force: true })
+      expect(result.lastResult).toBe('success')
+      const warned = db.prepare("SELECT COUNT(*) c FROM audit_log WHERE action='api_patrol.email_ingestion_cross_validation_mismatch'").get()
+      expect(warned.c).toBe(0)
+    })
+
+    // 红证 3（保留真差检测力）：HTML 与 CSV 底稿真不一致（HTML 谎报成功率）→ 必须告警。
+    // 修复不得弱化检测力——超集不计入差值 ≠ 不比。
+    it('口径对齐：HTML 谎报某接口成功率 → 同接口行对拍仍告警（检测力保留）', async () => {
+      const eipCsv = eipCsvRows([
+        '1,,req-001,/customer/v3/order/create/floatingip,u2,real_user,订购,IP,b1,0,100,2026-11-07 10:00:00,',
+        '2,,req-002,/customer/v3/order/create/floatingip,u2,real_user,订购,IP,b2,1,200,2026-11-07 11:00:00,',
+      ])
+      // CSV 真值：1/2 = 50%；HTML 谎报 88.89% → 逐行对拍差 38.89pp > 0.05pp → 告警
+      const zipBase64 = await buildZip({ csvs: [{ filename: '华南-广州3_2026-11-07.csv', content: eipCsv }] })
+      const mime = await buildPatrolEmailMime({
+        html: buildHtmlBody({ dataDate: '2026-11-07', products: [
+          { name: '弹性公网IP', rows: [
+            { 资源池: '华南-广州3', 指标名称: '订购', 接口名称: '/customer/v3/order/create/floatingip', 业务类型: '订购', 成功率: '88.89%', 正常比例: '-', 时长均值: '-' },
+          ] },
+        ] }),
+        zips: [{ filename: 'EIP_VPC_2026-11-07.zip', base64: zipBase64 }],
+      })
+      mod.setImapClientFactory(makeImapClientFactory([mime]))
+      await mod.runPatrolEmailIngestion({ trigger: 'manual', force: true })
+      const warned = db.prepare("SELECT COUNT(*) c FROM audit_log WHERE action='api_patrol.email_ingestion_cross_validation_mismatch'").get()
+      expect(warned.c).toBe(1)
+    })
   })
 
   // =============================================== P1-5a HTML 解析兜底

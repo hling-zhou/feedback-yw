@@ -15,11 +15,12 @@ import JSZip from 'jszip'
 import Papa from 'papaparse'
 import { logAudit } from './audit.js'
 import { storageRepository } from './storageRepository.js'
-import { resolvePatrolProductKey } from './patrolDomain.js'
+import { resolvePatrolProductKey, resolveRequestProductKey } from './patrolDomain.js'
 import {
   ingestPatrolStats,
   ingestPatrolRequests,
   loadPatrolCatalogShared,
+  readPatrolRegistryItemsShared,
 } from './patrolIngestion.js'
 
 /** §9.5 配置与状态 meta 键。 */
@@ -424,9 +425,31 @@ export function parseCsvRows(csvContent) {
 /** §9.4 P0-2：交叉校验阈值。 */
 const CROSS_VALIDATE_PP = 0.05
 
+/** 二级 Map 聚合辅助：map[product][api] 的 success/total 计数 +1。 */
+function bump(map, productKey, api, ok) {
+  const byApi = map.get(productKey) || new Map()
+  const agg = byApi.get(api) || { success: 0, total: 0 }
+  agg.success += ok
+  agg.total += 1
+  byApi.set(api, agg)
+  map.set(productKey, byApi)
+}
+
 /**
- * HTML-vs-CSV 交叉校验（P0-2）。
- * 口径：接口数差百分比 + 成功率绝对差，> 0.05pp 告警。
+ * HTML-vs-CSV 交叉校验（P0-2，2026-12-04 口径对齐重写）。
+ *
+ * 旧口径缺陷（11-10 上线起 17 个拉取日恒触发、101 条零例外，排查结论：底稿一致但比法错）：
+ * ① 接口数错配——HTML 数「接口名称」、CSV 的 slb 数 `文件名+resourceType`（跨文件重复计）；
+ * ② 成功率错配——HTML 逐行简单平均 vs CSV 明细行加权重算，同一数据必然出两个数；
+ * ③ 超集错配——HTML 表只列阈值异常接口、CSV 是全量明细，「异常数 vs 全量数」恒不等。
+ *
+ * 新口径：以 HTML 行为基准逐行对拍——HTML 每行（池+接口）在 CSV 明细中找同接口行，
+ * 用 CSV 明细行重算该接口成功率与 HTML 声明值比对；CSV 多出的健康接口（HTML 未列）
+ * 不计入差值（超集是设计形态不是差异）。检测力保留：HTML 声明值与 CSV 重算真不一致
+ * （上游生成错误/邮件被篡改）→ 告警。行级对拍口径与落库同构：
+ * eip/vpc 接口名 = requestMapping、slb 接口名 = resourceType/resourceOperation（normalizeElbRow 同式）、
+ * 产品归属 = resolveRequestProductKey（与写入路径同一函数）、成功率 = is_success 行均值。
+ *
  * @param {{ productName: string, rows: Record<string, string>[] }[]} htmlSegments
  * @param {Array<{ pkg: 'eip_vpc' | 'elb', csvs: Array<{ filename: string, content: string, rows: Record<string, string>[] }> }>} zipParts
  * @param {{ key: string, name: string }[]} catalog
@@ -436,87 +459,95 @@ export function crossValidateHtmlVsCsv(htmlSegments, zipParts, catalog) {
   /** @type {Array<{ product: string, issue: string, htmlCount: number, csvCount: number }>} */
   const warnings = []
 
-  // HTML 侧：每产品接口数（api_path 去重）+ 平均成功率
-  /** @type {Map<string, { count: number, sumRate: number }>} */
-  const htmlByProduct = new Map()
-  for (const seg of htmlSegments) {
-    const key = resolvePatrolProductKey(seg.productName, catalog)
-    if (!key) continue
-    const prev = htmlByProduct.get(key) || { count: 0, sumRate: 0 }
-    const apiPaths = new Set(seg.rows.map((r) => String(r['接口名称'] || '').trim()).filter(Boolean))
-    prev.count += apiPaths.size
-    for (const r of seg.rows) {
-      const rate = parseFloat(String(r['成功率'] || ''))
-      if (!Number.isNaN(rate)) prev.sumRate += rate
-    }
-    htmlByProduct.set(key, prev)
-  }
-
-  // CSV 侧：每产品（eip_vpc→eip+vvc 两桶并算；elb→slb）接口数 + 成功率重算
-  /** @type {Map<string, { count: Set<string>, success: number, total: number }>} */
-  const csvByProduct = new Map()
+  // ---------- CSV 侧：按产品×接口聚合明细（与落库同构的接口名 + is_success 行）
+  // registry 在函数内读取（模块顶已 import resolveRequestProductKey；registry 读取
+  // 与写入路径同源——写入时 resolveRequestProductKey(normalized.apiPath, registry)）。
+  const registry = readPatrolRegistryItemsShared()
+  // 两级索引（聚合一次遍历）：
+  // api 级 = 产品→接口→计数；池×接口级 = 产品→`接口\0池`→计数（池名与写入路径
+  // 同源 extractPoolName(文件名)——CSV 明细行自身无池列）。
+  /** @type {Map<string, Map<string, { success: number, total: number }>>} */
+  const csvByApi = new Map()
+  /** @type {Map<string, Map<string, { success: number, total: number }>>} */
+  const csvByPoolApi = new Map()
   for (const part of zipParts) {
     for (const csv of part.csvs) {
+      const pool = extractPoolName(csv.filename, csv.content, part.pkg)
       for (const row of csv.rows) {
         if (part.pkg === 'elb') {
-          const bucket = csvByProduct.get('slb') || { count: new Set(), success: 0, total: 0 }
-          const api = String(row.resourceType || '').trim()
-          if (api) bucket.count.add(`${csv.filename}\u0000${api}`)
-          const ok = String(row.resultStatus || '') === 'SUCCESS' ? 1 : 0
-          bucket.success += ok
-          bucket.total += 1
-          csvByProduct.set('slb', bucket)
+          const resourceType = String(row.resourceType || '').trim()
+          const resourceOperation = String(row.resourceOperation || '').trim()
+          const apiPath = resourceType && resourceOperation ? `${resourceType}/${resourceOperation}` : resourceType
+          if (!apiPath) continue
+          // 与 normalizeElbRow 同构：非 SUCCESS/FAILED 行落库时被忽略，校验同样忽略
+          const status = String(row.resultStatus || '').trim()
+          if (status !== 'SUCCESS' && status !== 'FAILED') continue
+          const ok = status === 'SUCCESS' ? 1 : 0
+          bump(csvByApi, 'slb', apiPath, ok)
+          if (pool) bump(csvByPoolApi, 'slb', `${apiPath}\u0000${pool}`, ok)
         } else {
-          // eip_vpc：逐行按接口路径前缀启发式分桶（/customer/v3/network→vpc；其余 eip 简化）
           const apiPath = String(row.requestMapping || '').trim()
-          const lower = apiPath.toLowerCase()
-          const isVpc = lower.startsWith('/acl/v3/havip') || lower.startsWith('/customer/v3/network')
-            || /\/(port|havip|subnet|router|vpc)(\/|$)/.test(lower)
-          const key = isVpc ? 'vpc' : 'eip'
-          const bucket = csvByProduct.get(key) || { count: new Set(), success: 0, total: 0 }
-          if (apiPath) bucket.count.add(`${csv.filename}\u0000${apiPath}`)
-          const ok = String(row.result || '') === '1' ? 1 : 0
-          bucket.success += ok
-          bucket.total += 1
-          csvByProduct.set(key, bucket)
+          if (!apiPath) continue
+          // 与 normalizeEipVpcRow 同构：result 非 0/1 行落库时被忽略，校验同样忽略
+          const result = String(row.result || '').trim()
+          if (result !== '0' && result !== '1') continue
+          const ok = result === '1' ? 1 : 0
+          const key = resolveRequestProductKey(apiPath, registry).productKey
+          if (!key) continue // 无法归属产品的行不参与对拍（与落库 product_key=null 同构）
+          bump(csvByApi, key, apiPath, ok)
+          if (pool) bump(csvByPoolApi, key, `${apiPath}\u0000${pool}`, ok)
         }
       }
     }
   }
 
-  // 比对（HTML 有产品的才校验——CSV 超集不反向告警）
-  for (const [productKey, html] of htmlByProduct) {
-    const csv = csvByProduct.get(productKey)
-    const csvCount = csv ? csv.count.size : 0
-    if (!csv || csv.total === 0) {
-      warnings.push({ product: productKey, issue: 'CSV 无对应明细数据', htmlCount: html.count, csvCount: 0 })
-      continue
-    }
-    // 接口数差百分比
-    const countDiffPct = html.count > 0 ? Math.abs(html.count - csvCount) / html.count * 100 : 0
-    // 成功率差（HTML 平均 vs CSV 重算）
-    const htmlAvg = html.count > 0 ? html.sumRate / Math.max(1, segRateCount(htmlSegments, productKey, catalog)) : 0
-    const csvRate = csv.total > 0 ? (csv.success / csv.total) * 100 : 0
-    const rateDiff = Math.abs(htmlAvg - csvRate)
-    if (countDiffPct > CROSS_VALIDATE_PP || rateDiff > CROSS_VALIDATE_PP) {
-      warnings.push({
-        product: productKey,
-        issue: `接口数 ${html.count} vs ${csvCount}（差 ${countDiffPct.toFixed(2)}%）；成功率 ${htmlAvg.toFixed(2)}% vs ${csvRate.toFixed(2)}%（差 ${rateDiff.toFixed(2)}pp）`,
-        htmlCount: html.count,
-        csvCount,
-      })
+  // ---------- 对拍：HTML 行（产品×池×接口）→ CSV 同池×接口重算成功率
+  // 12-04 生产验证沉淀：HTML 行是池粒度（同接口跨池各一行、各率）——接口级去重会把
+  // HTML 首行率与 CSV 跨池混合率对拍（bind 98.61 vs 92.31 假差先例）。HTML 声明
+  // 池名时按池×接口对拍（与邮件统计表口径一致）；池名缺省才降级为跨池混合对拍。
+  /** @type {Map<string, Set<string>>} 产品 → HTML 已对拍键集合（去重告警） */
+  const htmlSeen = new Map()
+  for (const seg of htmlSegments) {
+    const productKey = resolvePatrolProductKey(seg.productName, catalog)
+    if (!productKey) continue
+    const byApi = csvByApi.get(productKey)
+    const byPoolApi = csvByPoolApi.get(productKey)
+    const seen = htmlSeen.get(productKey) || new Set()
+    htmlSeen.set(productKey, seen)
+    for (const row of seg.rows) {
+      const apiPath = String(row['接口名称'] || '').trim()
+      if (!apiPath) continue
+      const pool = String(row['资源池'] || '').trim()
+      const seenKey = pool ? `${apiPath}\u0000${pool}` : apiPath
+      if (seen.has(seenKey)) continue // 同池×接口只对拍一次
+      seen.add(seenKey)
+      const htmlRate = parseFloat(String(row['成功率'] || ''))
+      if (Number.isNaN(htmlRate)) continue // HTML 无率值行不比对（无基准）
+      // HTML 声明池名且 CSV 池粒度索引命中 → 同池对拍；否则降级接口级（跨池混合）
+      const poolKey = pool ? `${apiPath}\u0000${pool}` : ''
+      const hasPoolSplit = poolKey !== '' && byPoolApi?.has(poolKey)
+      const agg = hasPoolSplit ? byPoolApi.get(poolKey) : byApi?.get(apiPath)
+      if (!agg) {
+        // HTML 列了异常接口但 CSV 明细查无此接口（或该池无行）——真差异，告警
+        warnings.push({
+          product: productKey,
+          issue: `HTML 列接口 ${apiPath}${pool ? `（${pool}）` : ''}，CSV 明细无对应行`,
+          htmlCount: 1, csvCount: 0,
+        })
+        continue
+      }
+      const csvRate = (agg.success / agg.total) * 100
+      const diff = Math.abs(htmlRate - csvRate)
+      if (diff > CROSS_VALIDATE_PP) {
+        warnings.push({
+          product: productKey,
+          issue: `接口 ${apiPath}${hasPoolSplit ? `（${pool}）` : ''} 成功率 ${htmlRate}% vs ${csvRate.toFixed(2)}%（差 ${diff.toFixed(2)}pp）`,
+          htmlCount: 1, csvCount: agg.total,
+        })
+      }
     }
   }
   return warnings
-}
-
-/** 某产品 HTML 行数（成功率均值分母）。 */
-function segRateCount(segments, productKey, catalog) {
-  let n = 0
-  for (const seg of segments) {
-    if (resolvePatrolProductKey(seg.productName, catalog) === productKey) n += seg.rows.length
-  }
-  return Math.max(1, n)
 }
 
 /**
