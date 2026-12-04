@@ -43,9 +43,11 @@ export async function runTopicReportJob(input) {
     const loaded = Array.isArray(input.records) && input.records.length
       ? input.records
       : await loadRecordsForTopicPeriod(input.adapter, period)
-    const records = report.origin === 'custom'
-      ? loaded
-      : filterRecordsForTopicRecommend(loaded)
+    // 12-04 口径统一（用户拍板方向 A）：custom 与 recommended 同判据——
+    // 用后即评丢「10 分且无负面反馈」，投诉/咨询保留。此前 custom 分支全量直灌，
+    // 正常业务退订（满分好评）污染问题分析（先例：退订专题 4299 条里 95% 是
+    // 10 分正常退订，top1 问题类型被 666 条工单的小样本打标冒充）。
+    const records = filterRecordsForTopicRecommend(loaded)
     const brief = await generateTopicReportBrief({
       adapter: input.adapter,
       settings: input.settings,
