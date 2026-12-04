@@ -7,6 +7,7 @@ import { buildTopicMarkdown } from '../lib/topicAnalysis/markdown.js'
 import { PageHeader } from './Dashboard.shared.jsx'
 import TopicBriefView from '../components/topicAnalysis/TopicBriefView.jsx'
 import FeedbackDrawer from '../components/FeedbackDrawer.jsx'
+import { hasPermission } from '../domain/auth/permissions.js'
 import { useInsights } from '../context/InsightsContext.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useFeedbacks } from '../context/FeedbackContext.jsx'
@@ -113,6 +114,46 @@ export default function TopicReportDetail() {
     if (record) setSelectedFeedback(record)
     else message.warning('未找到该工单记录')
   }, [feedbacks, message])
+
+  /**
+   * P1-④ 行动收口「本专题关注」：人工指派存 report.actionAssignments（顶层独立
+   * 字段，supplements 同款——重算 withReportStatus 的 ...report spread 保留不覆盖）。
+   * 编辑权限：manageTags（与 regenerate 同级——派活属管理动作，非记录编辑）。
+   */
+  const canEditAssignments = Boolean(user && hasPermission(user.role, 'manageTags'))
+
+  const persistAssignments = useCallback(async (next) => {
+    if (!adapter || !report) return
+    try {
+      await saveTopicReport(adapter, { ...report, actionAssignments: next, updatedAt: new Date().toISOString(), updatedBy: topicActorFromUser(user) })
+      setReport((prev) => (prev ? { ...prev, actionAssignments: next } : prev))
+    } catch (err) {
+      message.error(topicRequestErrorMessage(err, '保存关注项失败'))
+    }
+  }, [adapter, message, report, user])
+
+  const handleAddAssignment = useCallback(() => {
+    const item = {
+      id: `asg-${Date.now()}`,
+      title: '',
+      actionType: 'defect_fix',
+      owner: '',
+      team: '',
+      acceptance: '',
+      createdAt: new Date().toISOString(),
+    }
+    persistAssignments([...(report?.actionAssignments || []), item])
+  }, [persistAssignments, report])
+
+  const handleUpdateAssignment = useCallback((id, patch) => {
+    const next = (report?.actionAssignments || []).map((item) => (item.id === id ? { ...item, ...patch } : item))
+    persistAssignments(next)
+  }, [persistAssignments, report])
+
+  const handleRemoveAssignment = useCallback((id) => {
+    const next = (report?.actionAssignments || []).filter((item) => item.id !== id)
+    persistAssignments(next)
+  }, [persistAssignments, report])
 
   const handleCopyMarkdown = useCallback(async () => {
     if (!report?.brief) return
@@ -221,7 +262,15 @@ export default function TopicReportDetail() {
           action={<Button onClick={() => void queueRegenerate(report.supplements || [])}>重新生成</Button>}
         />
       ) : (
-        <TopicBriefView brief={report.brief} onTicketClick={openTicket} />
+        <TopicBriefView
+          brief={report.brief}
+          onTicketClick={openTicket}
+          assignments={report.actionAssignments || []}
+          canEditAssignments={canEditAssignments && !generating && !deleting}
+          onAddAssignment={handleAddAssignment}
+          onUpdateAssignment={handleUpdateAssignment}
+          onRemoveAssignment={handleRemoveAssignment}
+        />
       )}
       <FeedbackDrawer feedback={selectedFeedback} onClose={() => setSelectedFeedback(null)} />
     </div>

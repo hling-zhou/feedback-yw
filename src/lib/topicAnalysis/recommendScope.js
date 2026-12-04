@@ -25,3 +25,16 @@ export function keepRecordForTopicRecommend(record) {
 export function filterRecordsForTopicRecommend(records) {
   return (records || []).filter(keepRecordForTopicRecommend)
 }
+
+/**
+ * 样本口径统计（12-04 P0-①）：过滤前后差值——报告头「样本口径卡」的数据源。
+ * 与 filterRecordsForTopicRecommend 同判据单源（keepRecordForTopicRecommend），
+ * 差值 = 用后即评中「10 分且无负面反馈」被剔除的条数。
+ * @param {object[] | null | undefined} records
+ */
+export function countTopicRecommendExclusions(records) {
+  const all = records || []
+  const total = all.length
+  const kept = all.filter(keepRecordForTopicRecommend).length
+  return { total, kept, excluded: total - kept }
+}

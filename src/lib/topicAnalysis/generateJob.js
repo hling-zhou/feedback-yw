@@ -1,7 +1,7 @@
 import { topicRequestErrorMessage } from './customTopic.js'
 import { generateTopicReportBrief } from './generateReport.js'
 import { loadRecordsForTopicPeriod, periodFromSnapshot } from './period.js'
-import { filterRecordsForTopicRecommend } from './recommendScope.js'
+import { countTopicRecommendExclusions, filterRecordsForTopicRecommend } from './recommendScope.js'
 import { saveTopicReport } from './store.js'
 
 /** @type {Set<string>} */
@@ -48,6 +48,8 @@ export async function runTopicReportJob(input) {
     // 正常业务退订（满分好评）污染问题分析（先例：退订专题 4299 条里 95% 是
     // 10 分正常退订，top1 问题类型被 666 条工单的小样本打标冒充）。
     const records = filterRecordsForTopicRecommend(loaded)
+    // P0-① 样本口径卡：过滤前后差值随 brief 落库（报告头透明呈现，判据单源 keepRecordForTopicRecommend）
+    const scopeExclusions = countTopicRecommendExclusions(loaded)
     const brief = await generateTopicReportBrief({
       adapter: input.adapter,
       settings: input.settings,
@@ -56,6 +58,7 @@ export async function runTopicReportJob(input) {
       period,
       periodLabel: report.period?.label || period.label,
       supplements: report.supplements || report.brief?.supplements || [],
+      scopeExclusions,
     })
     const next = withReportStatus(report, {
       brief,

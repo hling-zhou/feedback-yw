@@ -15,6 +15,7 @@ import {
 } from './customerIdentity.js'
 import { recordSourceType } from '../../snapshots/recordScope.js'
 import { blobMatchesTopicQuery, parseTopicMatchInput, formatTopicMatchLayers } from './matchQuery.js'
+import { clipPhrase } from '../postUseRating/reportV2Model.js'
 import { buildFeedbacksTicketFilterHref } from '../feedbackFilters.js'
 import {
   analyzeTopicGroup,
@@ -278,7 +279,8 @@ function painFragments(records) {
   for (const record of records) {
     const text = compactText(record.painPoint || record.problemSummary)
     if (!text || text.length < 4 || SKIP_CAUSE_RE.test(text)) continue
-    const short = text.slice(0, 24)
+    // P0-③ 句读边界截断（11-20 复盘同型缺陷）：痛点片段以句读边界收尾，不腰斩成「这个问题很」形态
+    const short = clipPhrase(text, 24)
     counts.set(short, (counts.get(short) || 0) + 1)
     for (const token of text.match(/[\u4e00-\u9fff]{4,8}/g) || []) {
       counts.set(token, (counts.get(token) || 0) + 1)
@@ -295,7 +297,8 @@ function rootCauseRows(records) {
   const counts = new Map()
   for (const record of records) {
     for (const raw of [record.rootCauseReview, record.rootCause]) {
-      const text = compactText(raw).slice(0, 40)
+      // P0-③ 句读边界截断：根因行以句读边界收尾
+      const text = clipPhrase(compactText(raw), 40)
       if (!text || SKIP_CAUSE_RE.test(text)) continue
       counts.set(text, (counts.get(text) || 0) + 1)
     }
@@ -410,7 +413,7 @@ function quoteFromRecord(record) {
     product: String(record.product || record.productName || ''),
     customerName: identity.customerName,
     customerCode: identity.customerCode,
-    text: text.slice(0, 280),
+    text: clipPhrase(text, 280),
     href: buildFeedbacksTicketFilterHref(ticketId),
   }
 }
@@ -482,7 +485,7 @@ export function collectTopicEvidence(input) {
         product,
         customerName: extractCustomerIdentity(record).customerName,
         customerCode: extractCustomerIdentity(record).customerCode,
-        summary: quote?.text || compactText(record.painPoint || record.rawText).slice(0, 160),
+        summary: quote?.text || clipPhrase(compactText(record.painPoint || record.rawText), 160),
         href: buildFeedbacksTicketFilterHref(record.ticketId || record.originalTicketId),
       })
     }
@@ -540,7 +543,7 @@ export function collectTopicEvidence(input) {
       customerName: visit.customerName || '',
       customerCode: visit.customerCode || '',
       productName: visit.productName || '',
-      text: compactText(visit.feedbackSummary || visit.visitResult || visit.internalConclusion).slice(0, 280),
+      text: clipPhrase(compactText(visit.feedbackSummary || visit.visitResult || visit.internalConclusion), 280),
     })),
     actionItems: actionItems.map((item) => ({
       id: item.id,

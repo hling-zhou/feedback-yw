@@ -16,7 +16,7 @@ describe('TopicBriefView layout', () => {
 
   it('reads as pyramid: conclusion → sticky toc → insight chapters → evidence layer', () => {
     const board = marker('PRIORITY_STYLES[urgency.level]')
-    const judgment = marker('text-[17px] font-medium leading-relaxed text-ink-900">{conclusionText}')
+    const judgment = marker('text-[17px] font-medium leading-relaxed text-ink-900">{bodyText(conclusionText)}')
     const actionGrid = marker("['做什么', action.what]")
     const sourceMix = marker('data-testid="source-mix"')
     const attribution = marker('归因线索：{attributionText}')

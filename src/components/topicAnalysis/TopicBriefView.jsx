@@ -4,7 +4,18 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ACTION_ITEM_STATUS_LABELS } from '../../domain/actionItem.js'
 import { resolveClusterFeedbacksNavigation } from '../../lib/feedbackTicketIdSet.js'
 import { ensureTopicAnalysis } from '../../lib/topicAnalysis/buildTopicAnalysisChapters.js'
-import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { maskPhoneInText } from '../../lib/customerMask.js'
+import TopicFocusActions from './TopicFocusActions.jsx'
+import { Bar, BarChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+
+/**
+ * 展示层自由文本脱敏单源（P0-②，对齐 V2 bodyText 同判据）：原话/摘要/叙述类文本
+ * 出口统一手机号打码——客户名（企业/机构）明文口径不变，仅手机号正则。
+ * @param {string} value
+ */
+function bodyText(value) {
+  return maskPhoneInText(value)
+}
 
 const PRIORITY_STYLES = {
   P0: 'bg-red-600 text-white',
@@ -203,7 +214,7 @@ function QuoteRow({ quote, onTicketClick }) {
   return (
     <div className="border-b border-ink-50 py-3 last:border-0">
       <div className="text-[11px] text-ink-400">{quote.sourceLabel || '记录'}</div>
-      <Typography.Paragraph ellipsis={{ rows: 2 }} className="!mb-1 !mt-1 !text-sm">{quote.text}</Typography.Paragraph>
+      <Typography.Paragraph ellipsis={{ rows: 2 }} className="!mb-1 !mt-1 !text-sm">{bodyText(quote.text)}</Typography.Paragraph>
       <div className="flex flex-wrap gap-3 text-xs">
         <Button type="link" size="small" className="!h-auto !px-0" onClick={() => onTicketClick?.(quote.recordId || quote.id || quote.ticketId)}>
           查看
@@ -214,9 +225,29 @@ function QuoteRow({ quote, onTicketClick }) {
   )
 }
 
+/**
+ * 证据代表选取（P1-⑤，同构 V2 representativeEvidence）：簇内代表引语不再直取
+ * 第一条——①与回访/溯源已关联的记录优先（quoteId 命中 qualitativeChapter.visits
+ * 的溯源 id）；②命中有信息量关键词（不满/未解决/缺陷/故障/异常等）优先；
+ * ③回退首条非空。保证报告头呈现的是最有信息量的一条。
+ * @param {object[]} quotes
+ * @param {object} qualitativeChapter
+ */
+const REPRESENTATIVE_EVIDENCE_RE = /不满|未解决|需要优化|缺陷|故障|异常|投诉|处理慢|不生效|失败/
+
+function representativeQuote(quotes = [], qualitativeChapter = {}) {
+  if (!quotes.length) return null
+  const linkedIds = new Set(
+    (qualitativeChapter.visits || []).map((visit) => visit.id).filter(Boolean).map(String),
+  )
+  return quotes.find((quote) => linkedIds.has(String(quote.recordId || quote.id)))
+    || quotes.find((quote) => REPRESENTATIVE_EVIDENCE_RE.test(String(quote.text || '')))
+    || quotes[0]
+}
+
 /** L2 原话簇摘要：代表原话 1 条 + 全量入口（全量收编到 L3 quotes 面板） */
-function QuoteCluster({ group, onTicketClick, onOpenEvidence }) {
-  const representative = group.quotes?.[0]
+function QuoteCluster({ group, onTicketClick, onOpenEvidence, qualitativeChapter }) {
+  const representative = representativeQuote(group.quotes, qualitativeChapter)
   return (
     <div id={clusterAnchor(group.key)} className="scroll-mt-20">
       <div className="mb-1 text-xs text-ink-500">{group.key} · {group.count} 条</div>
@@ -279,9 +310,9 @@ function GroupedCrossTable({ table }) {
 }
 
 /**
- * @param {{ brief: object, settings?: object, onTicketClick?: Function }} props
+ * @param {{ brief: object, settings?: object, onTicketClick?: Function, assignments?: any[], canEditAssignments?: boolean, onAddAssignment?: (item: any) => void, onUpdateAssignment?: (id: string, patch: any) => void, onRemoveAssignment?: (id: string) => void }} props
  */
-export default function TopicBriefView({ brief, onTicketClick }) {
+export default function TopicBriefView({ brief, onTicketClick, assignments = [], canEditAssignments = false, onAddAssignment, onUpdateAssignment, onRemoveAssignment }) {
   const navigate = useNavigate()
   const [activeId, setActiveId] = useState('conclusion')
   const [openPanels, setOpenPanels] = useState([])
@@ -367,7 +398,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
           <span className="text-xs text-ink-400">{confidenceLabel(qualitative.confidence)}</span>
         </div>
 
-        <p className="text-[17px] font-medium leading-relaxed text-ink-900">{conclusionText}</p>
+        <p className="text-[17px] font-medium leading-relaxed text-ink-900">{bodyText(conclusionText)}</p>
 
         <div className="grid gap-3 border-t border-ink-100 pt-3 sm:grid-cols-2 lg:grid-cols-4">
           {[
@@ -383,11 +414,30 @@ export default function TopicBriefView({ brief, onTicketClick }) {
           ))}
         </div>
 
+        <TopicFocusActions
+          recommendations={recommendations}
+          assignments={assignments}
+          inventoryOpenCount={quantitative.inventory?.open || metrics.openActionCount || 0}
+          canEdit={canEditAssignments}
+          onAddAssignment={onAddAssignment}
+          onUpdateAssignment={onUpdateAssignment}
+          onRemoveAssignment={onRemoveAssignment}
+        />
+
         <div className="flex flex-wrap items-center gap-1.5" data-testid="source-mix">
           <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">规模 <b className="font-medium">{metrics.total} 条</b></span>
           <span className={`rounded-md px-2 py-0.5 text-xs ${metrics.negativeRate >= 0.3 ? 'bg-red-50 text-red-600' : 'bg-ink-50 text-ink-600'}`}>负向 <b className="font-medium">{metrics.negative}（{Math.round((metrics.negativeRate || 0) * 100)}%）</b></span>
           <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">近期 vs 基线 <b className="font-medium">{metrics.recentAvg == null ? '—' : `${metrics.recentAvg.toFixed(1)} / ${metrics.baselineAvg.toFixed(1)}`}</b></span>
           <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">开放举措 <b className="font-medium">{metrics.openActionCount}</b></span>
+          {resolved.scope?.scopeExclusions?.excluded > 0 ? (
+            <Tag
+              className="!m-0"
+              color="default"
+              title="样本口径：与推荐选题同判据，用后即评中「10 分且无负面反馈」的记录不计入本报告"
+            >
+              已过滤满分无负面 {resolved.scope.scopeExclusions.excluded} 条
+            </Tag>
+          ) : null}
           {sourceMix.map((row) => (
             <span key={row.name} className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">{row.name} <b className="font-medium">{row.count}</b></span>
           ))}
@@ -426,15 +476,29 @@ export default function TopicBriefView({ brief, onTicketClick }) {
           {quantitative.inventory ? ` · 举措库存 开放 ${quantitative.inventory.open} / 已完成 ${quantitative.inventory.done} / 已停止 ${quantitative.inventory.stopped}` : ''}
         </p>
         {monthData.length ? (
-          <div className="h-28">
-            <ResponsiveContainer>
-              <BarChart data={monthData}>
-                <XAxis dataKey="month" tickLine={false} axisLine={false} fontSize={10} />
-                <YAxis hide />
-                <Tooltip />
-                <Bar dataKey="count" fill="#38bdf8" radius={[2, 2, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <div>
+            <div className="h-28">
+              <ResponsiveContainer>
+                <BarChart data={monthData}>
+                  <XAxis dataKey="month" tickLine={false} axisLine={false} fontSize={10} />
+                  <YAxis hide />
+                  <Tooltip />
+                  <Bar dataKey="count" fill="#38bdf8" radius={[2, 2, 0, 0]} />
+                  {comparisons?.productBaseline && !comparisons.productBaseline.sparse
+                    && Number.isFinite(Number(comparisons.productBaseline.recentAvg)) && comparisons.productBaseline.recentAvg > 0 ? (
+                    <ReferenceLine
+                      y={comparisons.productBaseline.recentAvg}
+                      stroke="#94a3b8"
+                      strokeDasharray="4 3"
+                      label={{ value: `同产品其他问题月均 ${comparisons.productBaseline.recentAvg.toFixed(1)}`, position: 'insideTopRight', fontSize: 10, fill: '#64748b' }}
+                    />
+                  ) : null}
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            {comparisons?.productBaseline && !comparisons.productBaseline.sparse && comparisons.productBaseline.recentAvg > 0 ? (
+              <div className="text-[11px] text-ink-400">虚线为同产品其他问题近期月均基线（样本 {comparisons.productBaseline.sampleSize} 条）</div>
+            ) : null}
           </div>
         ) : null}
         {lead ? (
@@ -455,7 +519,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
       </Chapter>
 
       <Chapter id="qualitative" title="发生了什么">
-        {quoteLead ? <p className="text-sm text-ink-800">{quoteLead}</p> : null}
+        {quoteLead ? <p className="text-sm text-ink-800">{bodyText(quoteLead)}</p> : null}
         <ol className="space-y-2">
           {(qualitativeChapter.facts || []).map((fact, index) => (
             <li key={fact.id} className="flex gap-3 text-sm">
@@ -491,7 +555,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
         {(qualitativeChapter.quoteGroups || []).length ? (
           <div className="space-y-4">
             {(qualitativeChapter.quoteGroups || []).map((group) => (
-              <QuoteCluster key={group.key} group={group} onTicketClick={onTicketClick} onOpenEvidence={openEvidence} />
+              <QuoteCluster key={group.key} group={group} onTicketClick={onTicketClick} onOpenEvidence={openEvidence} qualitativeChapter={qualitativeChapter} />
             ))}
           </div>
         ) : null}
@@ -520,7 +584,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
       ) : null}
 
       <Chapter id="why-happened" title="为什么发生（假设）" aside={<span className="text-xs text-ink-400">{why.disclaimer || '本章是机制假设，不是已证实根因。'}</span>}>
-        {insight?.whyHappenedNarrative ? <p className="text-sm">{insight.whyHappenedNarrative}</p> : why.narrative ? <p className="text-sm">{why.narrative}</p> : null}
+        {insight?.whyHappenedNarrative ? <p className="text-sm">{bodyText(insight.whyHappenedNarrative)}</p> : why.narrative ? <p className="text-sm">{bodyText(why.narrative)}</p> : null}
         <div>
           <div className="mb-2 text-xs text-ink-500">机制链条</div>
           <ol className="relative space-y-3 border-l border-ink-100 pl-5">
@@ -564,7 +628,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
               <div>
                 <span className="mr-2 text-xs text-ink-400">{index + 1}</span>
                 <span className="rounded-md bg-ink-50 px-1.5 py-0.5 text-xs text-ink-600">{REC_TYPE_LABELS[item.type] || item.type}</span>
-                <div className="mt-1 text-sm font-medium text-ink-900">{item.text || item.title}</div>
+                <div className="mt-1 text-sm font-medium text-ink-900">{bodyText(item.text || item.title)}</div>
               </div>
               <div className="text-xs leading-relaxed text-ink-500">
                 <span className="text-ink-400">为什么：</span>{item.why}
@@ -622,11 +686,11 @@ export default function TopicBriefView({ brief, onTicketClick }) {
               children: (
                 <div className="space-y-3 text-sm">
                   {(qualitativeChapter.visits || []).slice(0, 3).map((visit) => (
-                    <div key={visit.id}>{visit.customerName || '未具名客户'}：{visit.text}</div>
+                    <div key={visit.id}>{visit.customerName || '未具名客户'}：{bodyText(visit.text)}</div>
                   ))}
                   {(qualitativeChapter.visits || []).length > 3 ? <div className="text-xs text-ink-400">其余 {(qualitativeChapter.visits || []).length - 3} 条在依据与口径</div> : null}
                   {(qualitativeChapter.supplements || []).map((item) => (
-                    <div key={item.id}>{item.fileName ? `${item.fileName}：` : ''}{item.text}</div>
+                    <div key={item.id}>{item.fileName ? `${item.fileName}：` : ''}{bodyText(item.text)}</div>
                   ))}
                   {(qualitativeChapter.gaps || []).map((gap) => (
                     <div key={gap} className="text-ink-500">{gap}</div>
@@ -672,7 +736,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
                     <div>
                       <Typography.Text type="secondary" className="text-xs">其余拜访</Typography.Text>
                       {(qualitativeChapter.visits || []).slice(3).map((visit) => (
-                        <div key={visit.id} className="py-1 text-sm">{visit.customerName || '未具名客户'}：{visit.text}</div>
+                        <div key={visit.id} className="py-1 text-sm">{visit.customerName || '未具名客户'}：{bodyText(visit.text)}</div>
                       ))}
                     </div>
                   ) : null}
@@ -700,7 +764,7 @@ export default function TopicBriefView({ brief, onTicketClick }) {
                             <td className="py-2 pr-3">{source.ticketId || source.id}</td>
                             <td className="py-2 pr-3">{source.product}</td>
                             <td className="py-2 pr-3">{source.customerName}</td>
-                            <td className="py-2 pr-3">{source.summary}</td>
+                            <td className="py-2 pr-3">{bodyText(source.summary)}</td>
                             <td className="py-2">
                               <Button type="link" size="small" className="!h-auto !px-0" onClick={() => onTicketClick?.(source.ticketId || source.id)}>查看</Button>
                               {source.href ? <Link to={source.href} className="ml-2">在反馈库打开</Link> : null}

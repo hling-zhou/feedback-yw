@@ -28,6 +28,7 @@ function visitInTopicPeriod(visit, period) {
  *   period?: object | null,
  *   periodLabel?: string,
  *   supplements?: object[],
+ *   scopeExclusions?: { total: number, kept: number, excluded: number },
  * }} input
  */
 export async function generateTopicReportBrief(input) {
@@ -63,6 +64,8 @@ export async function generateTopicReportBrief(input) {
     periodLabel,
     period: input.period,
   })
+  // P0-① 样本口径卡：过滤前后差值挂进 evidence（供 brief.scope 呈现，判据同推荐选题）
+  evidence.scopeExclusions = input.scopeExclusions || null
   try {
     evidence = await qualifyTopicEvidenceWithLlm(evidence, input.settings)
   } catch {

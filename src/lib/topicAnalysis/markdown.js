@@ -1,6 +1,7 @@
 import { DATA_SOURCE_LABELS } from '../../domain/enums.js'
 import { TOPIC_ANALYSIS_DEMO_LABEL, TOPIC_SOURCE_LABELS, TOPIC_TYPE_LABELS } from './constants.js'
 import { ensureTopicAnalysis } from './buildTopicAnalysisChapters.js'
+import { maskPhoneInText } from '../customerMask.js'
 
 function sourceCountLine(countsBySource = {}) {
   return Object.entries(countsBySource)
@@ -10,6 +11,15 @@ function sourceCountLine(countsBySource = {}) {
 
 function percent(share) {
   return `${Math.round((Number(share) || 0) * 100)}%`
+}
+
+/**
+ * 外发文本脱敏单源（P0-②，对齐 V2 11-21 拍板口径）：自由文本出口统一手机号打码。
+ * 复制 Markdown 是外发渠道（汇报/贴群），与 V2 报告 bodyText 同判据。
+ * @param {string} value
+ */
+function bodyText(value) {
+  return maskPhoneInText(value)
 }
 
 /**
@@ -43,9 +53,9 @@ export function buildTopicMarkdown(brief) {
       ? [
         '## AI 判断（带证据引用）',
         '',
-        `- 一句话结论：${resolved.analysis.insight.conclusion}`,
-        ...(resolved.analysis.insight.happenedNarrative ? ['', resolved.analysis.insight.happenedNarrative] : []),
-        ...(resolved.analysis.insight.whyHappenedNarrative ? ['', `机制叙述（假设）：${resolved.analysis.insight.whyHappenedNarrative}`] : []),
+        `- 一句话结论：${bodyText(resolved.analysis.insight.conclusion)}`,
+        ...(resolved.analysis.insight.happenedNarrative ? ['', bodyText(resolved.analysis.insight.happenedNarrative)] : []),
+        ...(resolved.analysis.insight.whyHappenedNarrative ? ['', `机制叙述（假设）：${bodyText(resolved.analysis.insight.whyHappenedNarrative)}`] : []),
         ...(resolved.analysis.insight.clusters?.length
           ? ['', '语义簇：' + resolved.analysis.insight.clusters.map((c) => `${c.label}（${c.quoteIds.length} 条）`).join('；')]
           : []),
@@ -97,12 +107,12 @@ export function buildTopicMarkdown(brief) {
     for (const group of qualitative.quoteGroups) {
       lines.push(`#### ${group.key}（${group.count}）`)
       for (const quote of group.quotes) {
-        lines.push(`- （${quote.sourceLabel || ''} / ${quote.product || ''} / ${quote.ticketId || quote.id}）${quote.text}`)
+        lines.push(`- （${quote.sourceLabel || ''} / ${quote.product || ''} / ${quote.ticketId || quote.id}）${bodyText(quote.text)}`)
       }
     }
   } else if (resolved.quotes?.length) {
     for (const quote of resolved.quotes) {
-      lines.push(`- （${quote.sourceLabel || ''} / ${quote.product || ''} / ${quote.ticketId || quote.id}）${quote.text}`)
+      lines.push(`- （${quote.sourceLabel || ''} / ${quote.product || ''} / ${quote.ticketId || quote.id}）${bodyText(quote.text)}`)
     }
   } else {
     lines.push('暂无可用原话。')
@@ -110,13 +120,13 @@ export function buildTopicMarkdown(brief) {
   if (qualitative.visits?.length) {
     lines.push('', '### 拜访结论', '')
     for (const visit of qualitative.visits) {
-      lines.push(`- ${visit.customerName || '未具名客户'}：${visit.text}`)
+      lines.push(`- ${visit.customerName || '未具名客户'}：${bodyText(visit.text)}`)
     }
   }
   if (qualitative.supplements?.length) {
     lines.push('', '### 补充材料要点', '')
     for (const item of qualitative.supplements) {
-      lines.push(`- ${item.fileName ? `${item.fileName}：` : ''}${item.text}`)
+      lines.push(`- ${item.fileName ? `${item.fileName}：` : ''}${bodyText(item.text)}`)
     }
   }
   if (qualitative.gaps?.length) {
@@ -183,7 +193,7 @@ export function buildTopicMarkdown(brief) {
       lines.push(`- ${sup.fileName}（${sup.format}，${sup.importedAt || ''}）`)
     }
     for (const note of resolved.supplementItems || []) {
-      lines.push(`  - ${note.text}`)
+      lines.push(`  - ${bodyText(note.text)}`)
     }
   } else {
     lines.push('尚未提供补充材料。可将本地 Word / Markdown / PDF / Excel 提供给系统。')
@@ -195,7 +205,7 @@ export function buildTopicMarkdown(brief) {
   lines.push('', '### 信息源', '')
   if (resolved.sources?.length) {
     for (const source of resolved.sources) {
-      lines.push(`- ${source.sourceLabel || ''} | ${source.ticketId || source.id} | ${source.product || ''} | ${source.customerName || ''} | ${source.summary || ''}`)
+      lines.push(`- ${source.sourceLabel || ''} | ${source.ticketId || source.id} | ${source.product || ''} | ${source.customerName || ''} | ${bodyText(source.summary || '')}`)
     }
   } else {
     lines.push('无系统信息源。')

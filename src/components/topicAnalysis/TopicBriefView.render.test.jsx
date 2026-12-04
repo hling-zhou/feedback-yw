@@ -1,4 +1,6 @@
 import React from 'react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
@@ -73,10 +75,10 @@ function evidenceBrief(extras = {}) {
   }
 }
 
-function render(brief) {
+function render(brief, extraProps = {}) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <TopicBriefView brief={brief} />
+      <TopicBriefView brief={brief} {...extraProps} />
     </MemoryRouter>,
   )
 }
@@ -285,5 +287,123 @@ describe('TopicBriefView 金字塔三层渲染', () => {
     )
     // renderToStaticMarkup 对 return null 的组件输出空串
     expect(html).toBe('')
+  })
+
+  it('P1-⑥ 基线参考线：productBaseline 非稀疏 → ReferenceLine + 图注渲染；稀疏/缺失 → 不出现（SSR 测不了 recharts 内部，此条走真渲染图注 + 源码 marker 双断言）', () => {
+    const analysisBase = { quantitative: {}, whyHappened: {} }
+    const withBaseline = render(evidenceBrief({
+      analysis: {
+        ...analysisBase,
+        comparisons: {
+          headline: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.2 条的 2.5 倍。',
+          rows: [
+            { key: 'product_baseline', label: '对比同产品其他问题', text: '基线行', sparse: false },
+          ],
+          productBaseline: { sampleSize: 24, recentAvg: 1.2, negativeRate: 0.2, sparse: false },
+          sourceIds: ['r1'],
+        },
+      },
+    }))
+    // 图注是普通 DOM（非 recharts 内部），真渲染可断言
+    expect(withBaseline).toContain('虚线为同产品其他问题近期月均基线（样本 24 条）')
+    const sparseBaseline = render(evidenceBrief({
+      analysis: {
+        ...analysisBase,
+        comparisons: {
+          headline: '基线稀疏',
+          rows: [{ key: 'product_baseline', label: '对比同产品其他问题', text: '基线行', sparse: true }],
+          productBaseline: { sampleSize: 3, recentAvg: 0.5, negativeRate: 0, sparse: true },
+          sourceIds: ['r1'],
+        },
+      },
+    }))
+    expect(sparseBaseline).not.toContain('虚线为同产品其他问题')
+    // ReferenceLine 挂载走源码 marker（recharts SSR 不渲染内部，同既有 Bar 无内部断言先例）
+    const src = readFileSync(resolve(import.meta.dirname, 'TopicBriefView.jsx'), 'utf8')
+    expect(src).toContain('<ReferenceLine')
+    expect(src).toContain('y={comparisons.productBaseline.recentAvg}')
+  })
+
+  it('P1-⑤ 代表选取：簇内命中信息量关键词的引语优先呈现（不直取第一条）', () => {
+    const html = render({
+      topic: { title: '代表选取', type: 'common_issue' },
+      scope: { total: 3, countsBySource: {} },
+      decision: {
+        urgency: { level: 'P2', label: '持续观察', signals: [] },
+        action: { what: '观察' },
+        qualitative: { text: '线索', confidence: 'low' },
+        attribution: { text: '线索不足', confidence: 'low' },
+        metrics: { total: 3, negative: 2, negativeRate: 2 / 3, recentAvg: null, baselineAvg: null, monthCounts: {} },
+      },
+      sources: [],
+      quotes: [
+        { id: 'r1', recordId: 'r1', ticketId: 'T-1', text: '正常使用中的普通描述', sourceLabel: '咨询' },
+        { id: 'r2', recordId: 'r2', ticketId: 'T-2', text: '退订后配额未释放，问题一直未解决', sourceLabel: '投诉' },
+      ],
+      signalPack: {
+        sample: { total: 3 },
+        dimensions: {},
+        analysis: {},
+        quoteClusters: [{ key: '退订', count: 2, recordIds: ['r1', 'r2'] }],
+      },
+    })
+    // 命中「未解决」的 r2 是代表；r1（第一条但无信息量）不出现在 L2 摘要
+    expect(html).toContain('退订后配额未释放，问题一直未解决')
+    expect(html).not.toContain('正常使用中的普通描述')
+  })
+
+  it('P0-① 口径卡：scopeExclusions 有差值 → 「已过滤满分无负面」徽章出现；无差值 → 不出现', () => {
+    const withExclusions = render(evidenceBrief({
+      scope: {
+        periodLabel: '近9个月',
+        total: 12,
+        countsBySource: { complaint_ticket: 8, consultation_ticket: 4 },
+        matchNote: '按产品/问题关键词匹配',
+        scopeExclusions: { total: 500, kept: 12, excluded: 421 },
+      },
+    }))
+    expect(withExclusions).toContain('已过滤满分无负面 421 条')
+    const withoutExclusions = render(evidenceBrief())
+    expect(withoutExclusions).not.toContain('已过滤满分无负面')
+  })
+
+  it('P0-② 打码：引语内手机号在渲染层被打码（13812345678 → 138****5678）', () => {
+    const html = render({
+      topic: { title: '打码', type: 'common_issue' },
+      scope: { total: 2, countsBySource: {} },
+      decision: {
+        urgency: { level: 'P2', label: '持续观察', signals: [] },
+        action: { what: '观察' },
+        qualitative: { text: '线索', confidence: 'low' },
+        attribution: { text: '线索不足', confidence: 'low' },
+        metrics: { total: 2, negative: 1, negativeRate: 0.5, recentAvg: null, baselineAvg: null, monthCounts: {} },
+      },
+      sources: [],
+      quotes: [{ id: 'r1', recordId: 'r1', ticketId: 'T-1', text: '联系不上客服，我的手机号 13812345678 一直没人回', sourceLabel: '投诉' }],
+      signalPack: {
+        sample: { total: 2 },
+        dimensions: {},
+        analysis: {},
+        quoteClusters: [{ key: '客服', count: 1, recordIds: ['r1'] }],
+      },
+    })
+    expect(html).toContain('138****5678')
+    expect(html).not.toContain('13812345678')
+  })
+
+  it('P1-④ 本专题关注：assignments 渲染行动标签/责任人/验收；无 assignments → 空态提示；recommendations 摘要在', () => {
+    const html = render(evidenceBrief({
+      actionAssignments: undefined,
+    }), { assignments: [
+      { id: 'asg-1', title: '退订后配额未释放需主动清欠', actionType: 'defect_fix', owner: '张三', team: '云网络组', acceptance: '连续 2 个月新增为 0', createdAt: 't' },
+    ] })
+    expect(html).toContain('本专题关注')
+    expect(html).toContain('缺陷修复')
+    expect(html).toContain('退订后配额未释放需主动清欠')
+    expect(html).toContain('责任人：张三')
+    expect(html).toContain('验收：连续 2 个月新增为 0')
+    // 系统建议摘要（evidenceBrief 无 recommendations → 只读区不渲染）
+    const empty = render(evidenceBrief(), { assignments: [] })
+    expect(empty).toContain('尚未指派关注项')
   })
 })

@@ -74,7 +74,7 @@ function ruleJudgments(evidence) {
 }
 
 /**
- * @param {{ evidence: object, supplements?: object[], llmJudgments?: object[], llmDecision?: object | null, generatedAt?: string }} input
+ * @param {{ evidence: any, supplements?: object[], llmJudgments?: object[], llmDecision?: object | null, generatedAt?: string }} input
  */
 export function buildTopicBrief(input) {
   const evidence = input.evidence
@@ -104,6 +104,9 @@ export function buildTopicBrief(input) {
       matchNote: evidence.matchNote,
       total: evidence.total,
       countsBySource: evidence.countsBySource,
+      // P0-① 样本口径卡：近 9 月窗口内「10 分且无负面」被剔除条数（判据同推荐选题，
+      // 单源 keepRecordForTopicRecommend）；旧报告无此字段 → 渲染层不显示差值部分
+      scopeExclusions: evidence.scopeExclusions || null,
     },
     decision: input.llmDecision || buildTopicDecision(evidence),
     whyNow: topic.whyNow || '用户指定或系统推荐深入',
