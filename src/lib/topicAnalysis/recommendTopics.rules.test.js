@@ -112,6 +112,84 @@ describe('recommendTopics rules', () => {
     expect(cards.some((card) => card.type === 'customer' && card.customerCode === 'G-9')).toBe(true)
   })
 
+  it('placeholder customer CODE (无/不涉及) must not form a customer group (12-05 生产实证红绿)', () => {
+    // 事故形态：编码列填占位值「无/不涉及」（非空）→ 绕过旧检查（旧检查仅在编码
+    // 缺失时查名称脏值）→ 368 条互不相关记录归到假客户名下成垃圾专题。
+    const cards = recommendTopics({
+      toMonth: '2026-08',
+      records: [
+        ticket({
+          id: 'p1',
+          customerName: '无/不涉及',
+          customerCode: '无/不涉及',
+          sourceColumns: { 集团名称: '无/不涉及', 集团客户编码: '无/不涉及' },
+          sentiment: 'negative',
+        }),
+        ticket({
+          id: 'p2',
+          customerName: '无/不涉及',
+          customerCode: '无/不涉及',
+          sourceColumns: { 集团名称: '无/不涉及', 集团客户编码: '无/不涉及' },
+          sentiment: 'negative',
+        }),
+        ticket({
+          id: 'p3',
+          customerName: '无/不涉及',
+          customerCode: '无/不涉及',
+          sourceColumns: { 集团名称: '无/不涉及', 集团客户编码: '无/不涉及' },
+          sentiment: 'negative',
+        }),
+        // 对照组：真实客户不受影响
+        ticket({
+          id: 'r1',
+          customerName: '某科技公司',
+          customerCode: 'C-real',
+          sourceColumns: { 集团名称: '某科技公司', 集团客户编码: 'C-real' },
+          sentiment: 'negative',
+        }),
+        ticket({
+          id: 'r2',
+          customerName: '某科技公司',
+          customerCode: 'C-real',
+          sourceColumns: { 集团名称: '某科技公司', 集团客户编码: 'C-real' },
+          sentiment: 'negative',
+        }),
+      ],
+    })
+    expect(cards.some((card) => card.type === 'customer' && /无\/不涉及/.test(card.title))).toBe(false)
+    expect(cards.some((card) => card.type === 'customer' && card.title.includes('某科技公司'))).toBe(true)
+  })
+
+  it('placeholder product value must not appear in card「涉及产品」and must not widen the cross-product scenario', () => {
+    // 事故形态：未解析出产品的记录 product=占位值 → 客户卡「涉及 无/不涉及」
+    // 「跨 28 个产品」虚增广度（recordProductName 未过滤占位值）。
+    const cards = recommendTopics({
+      toMonth: '2026-08',
+      records: [
+        ticket({
+          id: 'q1',
+          customerName: '某集团',
+          customerCode: 'C-1',
+          product: '无/不涉及',
+          sourceColumns: { 集团名称: '某集团', 集团客户编码: 'C-1' },
+          sentiment: 'negative',
+        }),
+        ticket({
+          id: 'q2',
+          customerName: '某集团',
+          customerCode: 'C-1',
+          product: '模型服务平台',
+          sourceColumns: { 集团名称: '某集团', 集团客户编码: 'C-1' },
+          sentiment: 'negative',
+        }),
+      ],
+    })
+    const customerCard = cards.find((card) => card.type === 'customer' && card.title.includes('某集团'))
+    expect(customerCard).toBeTruthy()
+    expect(customerCard.intro).toContain('模型服务平台')
+    expect(customerCard.intro).not.toContain('无/不涉及')
+  })
+
   it('emits product and common cards from journey L2 in parallel with problem keys', () => {
     const cards = recommendTopics({
       toMonth: '2026-08',

@@ -75,8 +75,27 @@ export function isDirtyCustomerName(name) {
   return PHONE_NAME_RE.test(compact) || LONG_DIGIT_NAME_RE.test(compact)
 }
 
+/**
+ * 客户身份整体脏值判定（12-05 生产实证）：编码与名称来自同一份导入数据的
+ * 两列，「无/不涉及」类占位值编码非空会绕过仅查名称的旧检查。
+ * 三段判据：①编码缺失 + 名称脏 → 身份不可信（旧保护，保留）；②编码存在 +
+ * 编码脏（占位/手机号/纯数字长串）→ 编码列被占位值污染，身份不可信（12-05
+ * 新增——「客户 · 无/不涉及」368 条假组即此形态）；③编码干净 → 按编码归组，
+ * 名称仅展示（G-9 手机号名称先例）。
+ * @param {{ customerCode?: string, customerName?: string }} identity
+ */
+export function isDirtyCustomerIdentity(identity) {
+  const code = compactText(identity?.customerCode)
+  if (!code) return isDirtyCustomerName(identity?.customerName)
+  return isDirtyCustomerName(code)
+}
+
 export function recordProductName(record) {
-  return compactText(record?.product || record?.productName || '')
+  const name = compactText(record?.product || record?.productName || '')
+  // 占位值不是产品（12-05 生产实证：「客户 · 无/不涉及」卡的「涉及 无/不涉及」
+  // 与「跨 28 个产品」虚增来自此处未过滤占位值）——判据单源 FEEDBACK_REASON_PLACEHOLDERS
+  if (SKIP_PROBLEM_KEYS.has(name)) return ''
+  return name
 }
 
 export function isNegativeRecord(record) {
@@ -346,7 +365,10 @@ function customerGroups(records) {
     const identity = extractCustomerIdentity(record)
     const key = customerIdentityKey(identity)
     if (!key) continue
-    if (!identity.customerCode && isDirtyCustomerName(identity.customerName)) continue
+    // 编码与名称是同一份导入数据的两列占位值（12-05 生产实证：「无/不涉及」编码
+    // 非空绕过旧检查 → 368 条互不相关记录归到假客户名下）。编码也必须过脏值检查，
+    // 编码脏则整条记录的身份不可信，跳过。
+    if (isDirtyCustomerIdentity(identity)) continue
     const current = grouped.get(key) || { identity, rows: [] }
     current.rows.push(record)
     grouped.set(key, current)
