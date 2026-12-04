@@ -165,14 +165,28 @@ export function shouldCatchUp(now, state) {
 let schedulerTimer = null
 
 /**
+ * setTimeout 32 位上限（2^31-1 ms ≈ 24.85 天）：超限时 Node 不报错而是
+ * 静默钳成 1ms 立即触发（TimeoutOverflowWarning），月度延迟在月初 5 天内
+ * 启动必然超限 → 生成无限重跑、事件循环被同步计算反复占死（12-05 生产事故）。
+ * 修法：超限时间隔重挂——中间醒来只重设闹钟不执行生成，语义仍是精确到秒的
+ * 「每月 1 号 0 点」，与直接挂长延迟完全等价。
+ */
+const SET_TIMEOUT_MAX_MS = 2 ** 31 - 1
+
+/**
  * 启动月度定时器（对齐 patrolReportScheduler 自愈模式）。
  * - 启动 catch-up：当月 1 号已过且 lastRunMonth !== 当月 → 立即补跑（幂等）
- * - 定时 arm：距下次 1 号 0 点的毫秒差（+1s 缓冲）
+ * - 定时 arm：距下次 1 号 0 点的毫秒差（+1s 缓冲）；超过 setTimeout 上限走分段重挂
  * @returns {() => void} stop
  */
 export function startTopicRecommendScheduler() {
   const arm = () => {
     const delay = nextMonthlyRunAt(new Date()).getTime() - Date.now() + 1000
+    if (delay > SET_TIMEOUT_MAX_MS) {
+      // 分段闹钟：醒来只重挂，不执行生成（生产 12-05 实证：钳 1ms = 无限循环）
+      schedulerTimer = setTimeout(arm, SET_TIMEOUT_MAX_MS)
+      return
+    }
     schedulerTimer = setTimeout(async () => {
       try {
         await generateTopicRecommendations({ trigger: 'schedule' })

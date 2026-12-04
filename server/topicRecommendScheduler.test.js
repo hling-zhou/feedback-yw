@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * 专题推荐月度调度器守卫（12-04 拍板：推荐改服务端每月 1 号 0 点自动生成）。
@@ -105,5 +105,54 @@ describe.skipIf(!sqliteAvailable)('topicRecommendScheduler 月度调度守卫', 
     // 当月 1 号前（现实不存在的态：now 落在 1 号 0 点前的同一毫秒窗）——守卫数学
     // -1ms 回退到上月末 23:59:59.999 → currentYearMonth=上月 → lastRunMonth=上月匹配 → false
     expect(mod.shouldCatchUp(new Date(2026, 11, 1, 0, 0, 0, -1), { lastRunMonth: '2026-11', lastRunAt: 't', lastResult: 'ok' })).toBe(false)
+  })
+
+  it('④ setTimeout 32 位溢出守卫（12-05 生产事故红绿）：月初 5 天内延迟超 24.85 天上限 → 分段重挂，不得立即触发生成', async () => {
+    // 事故形态：12-05 启动 → 下次 01-01，延迟 ≈ 27 天 > 2^31-1 ms。
+    // 旧行为：setTimeout 钳 1ms 立即触发 → 月度生成无限重跑、事件循环被占死
+    // （TimeoutOverflowWarning 刷屏 + CPU 100%）。新行为：超限 → 只重挂 24.85 天
+    // 的分段闹钟（醒来重算，不执行生成）。
+    // 固定事故日期（真实时钟会随运行日期漂移：12-26 后延迟 < 上限，测试失真）
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 5, 1, 30, 0, 0))
+    // 预置 state = 当月已跑：跳过 catch-up，启动链直接 arm（消除异步竞态）
+    storageRepo.putMeta(mod.META_KEY_TOPIC_RECOMMEND_SCHED_STATE, {
+      lastRunMonth: '2026-12', lastRunAt: 't', lastResult: 'ok', lastError: '',
+    })
+    const realSetTimeout = globalThis.setTimeout
+    /** @type {any[]} */ const scheduled = []
+    try {
+      globalThis.setTimeout = /** @type {any} */ ((fn, delay, ...rest) => {
+        scheduled.push({ delay, fn })
+        return realSetTimeout(fn, delay, ...rest)
+      })
+      const stop = mod.startTopicRecommendScheduler()
+      try {
+        // arm 在 catchUp().finally 微任务里执行，让一拍微任务
+        await new Promise((resolve) => realSetTimeout(resolve, 10))
+        expect(scheduled.length).toBeGreaterThanOrEqual(1)
+        const first = scheduled[0]
+        // 12-05 距 01-01 ≈ 27 天，必然超 32 位上限 → 必须走分段重挂（而非钳 1ms）
+        expect(first.delay).toBe(2 ** 31 - 1)
+        // 红证锚点（结构性断言，防误伤 arm 函数体引用）：分段回调 = arm 本身（重挂），
+        // 不是生成函数。12-05 事故现场即反面：旧代码挂的是生成闭包且被钳 1ms。
+        expect(first.fn.name).toBe('arm')
+        // 执行分段回调：模拟 24.85 天后醒来 → 此时距 01-01 约 2 天 < 上限，
+        // 应挂真正的月度生成定时器（带生成闭包），且延迟 = 剩余天数（不溢出）
+        // （注意 Date + Number 是字符串拼接，必须先 getTime 再加）
+        vi.setSystemTime(new Date(new Date(2026, 11, 5, 1, 30, 0, 0).getTime() + 2 ** 31 - 1))
+        const beforeWake = scheduled.length
+        first.fn()
+        expect(scheduled.length).toBe(beforeWake + 1)
+        const second = scheduled[scheduled.length - 1]
+        expect(second.delay).toBeLessThan(2 ** 31 - 1)
+        expect(second.fn.name).not.toBe('arm') // 第二段才是真生成定时器
+      } finally {
+        stop()
+      }
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+      vi.useRealTimers()
+    }
   })
 })
