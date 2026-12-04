@@ -14,6 +14,13 @@ const TOKEN_ALIASES = [
 
 const TITLE_SUFFIXES = ['问题分析', '专题分析', '分析报告', '情况分析', '分析', '专题', '报告', '问题']
 const STOP_TOKENS = new Set(['问题', '分析', '专题', '报告', '情况', '相关', '反馈', '工单', '用户', '系统', '看看', '一下', '本次', '这个'])
+/**
+ * 语义太散、禁止作为独立匹配键的词（12-04 拍板）：「退订与释放」类并列专题键里
+ * 「释放」单字面命中会吸进大量非退订语义（真库实证 141 条误吸：ingress 会话释放、
+ * 配额释放分配、回收站释放、订单冻结释放）。此类词只允许出现在 needle 整串或
+ * 与其他词共现的复合语境里，不做单 token OR 匹配。
+ */
+const LOOSE_SEMANTIC_TOKENS = new Set(['释放'])
 const CONJUNCTION_RE = /[与及和或、,，]/
 const AND_LAYER_RE = /[；;]/
 
@@ -81,7 +88,7 @@ function tokenizeSegment(segment, phraseHints) {
       tokens.push(part)
     }
   }
-  return uniqueNormalized(tokens)
+  return uniqueNormalized(tokens).filter((token) => !LOOSE_SEMANTIC_TOKENS.has(token))
 }
 
 function clauseContains(outer, inner) {

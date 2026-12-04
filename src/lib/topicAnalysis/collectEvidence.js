@@ -323,8 +323,18 @@ function crossTab(records, keyA, keyB) {
 }
 
 /**
- * @param {object} record
+ * 「请求节点：产品--菜单路径」是控制台路由路径，不是用户诉求——大量工单 rawText
+ * 内嵌该前缀（真库实证 1489/2749），菜单字面词（如「退订/取消」）会污染专题关键词
+ * 匹配（12-04 复盘：从退订菜单进来问 IP 冻结/外网不通的工单被误吸进退订专题）。
+ * 匹配文本构造时剥除该段，语义字段（处理意见/原话）不受影响。
+ * @param {any} record
  */
+const REQUEST_NODE_PREFIX_RE = /客户标签：[^ ]*请求节点：[^ ]+?(?=\s*(?:工单标题|$))/g
+
+function stripRequestNodePath(text) {
+  return String(text || '').replace(REQUEST_NODE_PREFIX_RE, ' ')
+}
+
 function recordSearchText(record) {
   return [
     record.product,
@@ -335,12 +345,12 @@ function recordSearchText(record) {
     record.requestScene,
     record.painPoint,
     record.problemSummary,
-    record.customerRequest,
-    record.rawText,
-    record.commentText,
-    record.lowScoreReason,
+    stripRequestNodePath(record.customerRequest),
+    stripRequestNodePath(record.rawText),
+    stripRequestNodePath(record.commentText),
+    stripRequestNodePath(record.lowScoreReason),
     record.ticketId,
-    ...(Array.isArray(record.feedbackReasonTexts) ? record.feedbackReasonTexts : []),
+    ...(Array.isArray(record.feedbackReasonTexts) ? record.feedbackReasonTexts.map(stripRequestNodePath) : []),
   ]
     .map(compactText)
     .filter(Boolean)

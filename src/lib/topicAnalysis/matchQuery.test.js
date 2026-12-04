@@ -64,6 +64,18 @@ describe('blobMatchesTopicQuery', () => {
     expect(blobMatchesTopicQuery('高峰时段带宽经常被限速，晚上公网带宽不够用', query)).toBe(false)
   })
 
+  it('「释放」不做独立 OR 匹配键（12-04 拍板：单字面命中语义太散）', () => {
+    const query = parseTopicSearchQuery('退订与释放')
+    expect(query.tokens).toEqual(['退订'])
+    // 只提「释放」的散语义（ingress 会话释放/配额释放）不命中
+    expect(blobMatchesTopicQuery('ingress 会话超时 5 秒释放后 nginx 502', query)).toBe(false)
+    expect(blobMatchesTopicQuery('缩减带宽后将释放的 10M 分配给另一台服务器', query)).toBe(false)
+    // 只提退订命中、needle 整串命中、共现命中
+    expect(blobMatchesTopicQuery('客户要求退订订单', query)).toBe(true)
+    expect(blobMatchesTopicQuery('退订与释放流程不清楚', query)).toBe(true)
+    expect(blobMatchesTopicQuery('退订后资源释放失败', query)).toBe(true)
+  })
+
   it('still requires both 带宽 and 限速 for a compound without 与', () => {
     const query = parseTopicSearchQuery('弹性公网IP带宽限速', { productHints: HINTS })
     expect(blobMatchesTopicQuery('弹性公网IP 高峰时段带宽经常被限速', query)).toBe(true)
