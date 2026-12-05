@@ -52,6 +52,7 @@
  * @property {(records: InsightRecord[]) => Promise<void>} putRecords
  * @property {(records: InsightRecord[]) => Promise<void>} replaceAllRecords
  * @property {(id: string) => Promise<InsightRecord | null>} getRecord
+ * @property {(ids: string[], fields?: 'list' | 'full') => Promise<InsightRecord[]>} [listRecordsByIds] 按记录 id 批量取（可选能力；V2 报告链 matched 子集二次拉 full 语料用，12-05）
  * @property {(id: string) => Promise<void>} deleteRecord
  * @property {(run: AnalysisRun) => Promise<void>} putAnalysisRun
  * @property {(id: string) => Promise<AnalysisRun | null>} getAnalysisRun

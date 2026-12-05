@@ -312,6 +312,14 @@ export function createApiStorageAdapter() {
     async waitForInsightRebuild(jobId, onProgress) {
       return waitForInsightRebuild(jobId, { onProgress })
     },
+
+    async listRecordsByIds(ids, fields = 'list') {
+      const data = await storageFetch('/records/by-ids', {
+        method: 'POST',
+        body: JSON.stringify({ ids, fields }),
+      })
+      return Array.isArray(data?.records) ? data.records : []
+    },
   }
 }
 

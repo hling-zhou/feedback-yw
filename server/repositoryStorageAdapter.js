@@ -47,6 +47,10 @@ export function createRepositoryStorageAdapter() {
       return repo.getRecord(id)
     },
 
+    async listRecordsByIds(ids, fields = 'list') {
+      return repo.listRecordsByIds(ids, fields)
+    },
+
     async deleteRecord(id) {
       repo.deleteRecord(id)
     },
