@@ -410,13 +410,15 @@ describe('topicAnalysis', () => {
     expect(cmp.productBaseline.sampleSize).toBe(3)
     expect(cmp.productBaseline.sparse).toBe(true)
     expect(cmp.customerMix.distinctCustomerCount).toBeGreaterThanOrEqual(1)
-    // 撤章契约（12-05 B 段）：analysis 不再产出 comparisons 章——对比数据
-    // 留在 signalPack.comparisons 由各章就地消费（①占比/②语境/⑤compare 面板）
+    // 章节生成：有 comparisons → analysis.comparisons 非空且含对比句
     const brief = buildTopicBrief({ evidence })
-    expect(brief.analysis.comparisons).toBeUndefined()
-    expect(evidence.signalPack.comparisons.productBaseline.sampleSize).toBeGreaterThan(0)
+    /** @type {any} */
+    const comparisons = brief.analysis.comparisons
+    expect(comparisons).toBeTruthy()
+    expect(comparisons.headline).toContain('倍')
     const md = buildTopicMarkdown(brief)
-    expect(md).not.toContain('哪里不一样')
+    expect(md).toContain('哪里不一样')
+    expect(md).toContain('基线样本不足')
   })
 
   it('omits the comparisons chapter when signalPack has no comparisons (旧报告降级)', () => {
@@ -433,7 +435,7 @@ describe('topicAnalysis', () => {
         window: { all: ['2026-08'] },
       },
     })
-    expect(brief.comparisons).toBeUndefined()
+    expect(brief.comparisons).toBeNull()
   })
 
   it('marks dense baselines as non-sparse and computes recentAvg against the window', () => {
@@ -694,184 +696,5 @@ trailer<<>>
     const byCode = buildRuleInterpretation('C001', 'customer')
     expect(byCode.customerCode).toBe('C001')
     expect(byCode.customerName).toBe('')
-  })
-
-  it('A-1 过滤根因占位值：工单未定位到前缀家族与漏网占位词（12-05 真库实证）', () => {
-    const evidence = collectTopicEvidence({
-      topic: { title: '带宽限速', type: 'common_issue', query: '带宽限速' },
-      records: [
-        { id: 'r1', ticketId: 'T-1', product: '弹性公网IP', problemType: '带宽限速', rootCauseReview: '工单未定位到具体问题原因', importMonth: '2026-08' },
-        { id: 'r2', ticketId: 'T-2', product: '弹性公网IP', problemType: '带宽限速', rootCauseReview: '工单未定位到具体问题原因，仅记录配额提升操作', importMonth: '2026-08' },
-        { id: 'r3', ticketId: 'T-3', product: '弹性公网IP', problemType: '带宽限速', rootCauseReview: '工单未定位到具体问题原因，但涉及带宽配额调整需人工审批', importMonth: '2026-08' },
-        { id: 'r4', ticketId: 'T-4', product: '弹性纯IP', problemType: '带宽限速', rootCause: '自动归档', importMonth: '2026-08' },
-        { id: 'r5', ticketId: 'T-5', product: '弹性纯IP', problemType: '带宽限速', rootCause: '带宽超限触发限速策略', importMonth: '2026-08' },
-      ],
-      period: { fromMonth: '2026-08', toMonth: '2026-08' },
-    })
-    const names = evidence.signalPack.rootCauses.map((row) => row.name)
-    // 整句占位丢弃、「仅记录」残留丢弃、「但涉及」残留保留、漏网占位词丢弃
-    expect(names.some((name) => name.includes('工单未定位到'))).toBe(false)
-    expect(names.some((name) => name.includes('仅记录'))).toBe(false)
-    expect(names.some((name) => name.includes('但涉及带宽配额调整'))).toBe(true)
-    expect(names.some((name) => name === '自动归档')).toBe(false)
-    expect(names.some((name) => name.includes('带宽超限触发限速策略'))).toBe(true)
-  })
-
-  it('A-2 recordProblemKey 砍 journeyL1 兜底：无问题标签时如实为空', () => {
-    const evidence = collectTopicEvidence({
-      topic: { title: '带宽限速', type: 'common_issue', query: '带宽限速' },
-      records: [
-        { id: 'r1', ticketId: 'T-1', product: '弹性公网IP', problemType: '带宽限速', journeyL1: '开通与配置', importMonth: '2026-08' },
-        { id: 'r2', ticketId: 'T-2', product: '弹性公网IP', journeyL1: '开通与配置', importMonth: '2026-08' },
-      ],
-      period: { fromMonth: '2026-08', toMonth: '2026-08' },
-    })
-    const problem = evidence.signalPack.dimensions.problem
-    // 只有带 problemType 的记录进分布，journeyL1 不再冒充问题类型
-    expect(problem.rows).toHaveLength(1)
-    expect(problem.rows[0].name).toBe('带宽限速')
-    expect(problem.rows[0].count).toBe(1)
-  })
-
-  it('A-3 痛点 token 滤产品名词：产品字面词不冒充痛点高频片段', () => {
-    const evidence = collectTopicEvidence({
-      topic: { title: '带宽限速', type: 'common_issue', query: '带宽限速' },
-      records: [
-        { id: 'r1', ticketId: 'T-1', product: '弹性公网IP', problemType: '带宽限速', painPoint: '弹性公网IP带宽限速影响业务', importMonth: '2026-08' },
-        { id: 'r2', ticketId: 'T-2', product: '弹性公网IP', problemType: '带宽限速', painPoint: '弹性公网IP带宽限速无法访问', importMonth: '2026-08' },
-      ],
-      period: { fromMonth: '2026-08', toMonth: '2026-08' },
-    })
-    const names = evidence.signalPack.painFragments.map((row) => row.name)
-    // 产品字面词（弹性公网/公网IP 等 token）不进痛点高频片段
-    expect(names.some((name) => name === '弹性公网' || name === '公网带宽限速')).toBe(false)
-  })
-
-  it('A-6 批量导入伪环比打标：尖峰月与其后环比行带 importBatchArtifact', () => {
-    const monthCounts = { '2026-06': 2, '2026-07': 2, '2026-08': 30, '2026-09': 2 }
-    // 09 月是尖峰后第一月 → 其环比行带标；30/2=15 ≥ 10 倍且 30/36 > 40%
-    const records = [
-      ...Array.from({ length: 30 }, (_, i) => ({ id: `s${i}`, ticketId: `S-${i}`, product: '弹性公网IP', problemType: '带宽限速', importMonth: '2026-08' })),
-      ...Array.from({ length: 2 }, (_, i) => ({ id: `a${i}`, ticketId: `A-${i}`, product: '弹性公网IP', problemType: '带宽限速', importMonth: '2026-06' })),
-      ...Array.from({ length: 2 }, (_, i) => ({ id: `b${i}`, ticketId: `B-${i}`, product: '弹性公网IP', problemType: '带宽限速', importMonth: '2026-07' })),
-      ...Array.from({ length: 2 }, (_, i) => ({ id: `c${i}`, ticketId: `C-${i}`, product: '弹性公网IP', problemType: '带宽限速', importMonth: '2026-09' })),
-    ]
-    const evidence = collectTopicEvidence({
-      topic: { title: '带宽限速', type: 'common_issue', query: '带宽限速' },
-      records,
-      period: { fromMonth: '2026-06', toMonth: '2026-09' },
-    })
-    const mom = evidence.signalPack.comparisons.monthOverMonth
-    expect(mom.length).toBeGreaterThanOrEqual(2)
-    const spikeAdjacent = mom.filter((row) => row.importBatchArtifact)
-    expect(spikeAdjacent.length).toBeGreaterThanOrEqual(1)
-    const affected = spikeAdjacent.map((row) => row.month)
-    // 尖峰月 2026-08 或尖峰后一月 2026-09 的环比行带标
-    expect(affected.some((month) => month === '2026-08' || month === '2026-09')).toBe(true)
-    const brief = buildTopicBrief({ evidence })
-    // 撤章后章节层不再有 month_over_month 合成行；momRow 契约由 signalPack 直供
-    // （渲染层⑤compare 面板直读 signalPack.comparisons.monthOverMonth）
-    expect(brief.analysis.comparisons).toBeUndefined()
-    const momRow = evidence.signalPack.comparisons.monthOverMonth.find((row) => row.importBatchArtifact)
-    expect(momRow.importBatchArtifact).toBe(true)
-  })
-
-  it('A-7 标题同词折叠：object/issue 与 object/context 互为子串时不再产出「X在X遇到X」病句', () => {
-    // 线上实锤形态：卡标题「共性问题 · 退订/释放资源」与 journeyL2 top 同词
-    // → qualifier 曾产出「共性问题 · 退订/释放资源在退订/释放资源遇到退订与释放」
-    const repeated = buildTopicDecision({
-      topic: { title: '共性问题 · 退订/释放资源', type: 'common_issue' },
-      signalPack: {
-        sample: { total: 8 },
-        dimensions: {
-          problem: { top: { name: '退订与释放', count: 5 }, total: 8, headShare: 0.6 },
-          journeyL2: { top: { name: '退订/释放资源' } },
-        },
-      },
-    })
-    const repeatedText = repeated.qualitative.text
-    expect(repeatedText).not.toMatch(/(.{2,20})在\1/)
-    expect(repeatedText).toContain('遇到退订与释放')
-
-    // object/issue 同词（product=problemKey）：折叠为单段标签，无「遇到」病句
-    const folded = buildTopicDecision({
-      topic: { title: '退订/释放资源', type: 'product_issue', product: '退订/释放资源' },
-      signalPack: {
-        sample: { total: 8 },
-        dimensions: {
-          problem: { top: { name: '退订/释放资源', count: 5 }, total: 8, headShare: 0.6 },
-          journeyL2: { top: { name: '资源释放' } },
-        },
-      },
-    })
-    expect(folded.qualitative.text).not.toContain('遇到')
-    expect(folded.qualitative.text).toContain('退订/释放资源')
-
-    // 三段各不同词：正常拼接不受影响
-    const normal = buildTopicDecision({
-      topic: { title: '带宽专题', type: 'product_issue', product: '云专线' },
-      signalPack: {
-        sample: { total: 8 },
-        dimensions: {
-          problem: { top: { name: '退订与释放', count: 5 }, total: 8, headShare: 0.6 },
-          journeyL2: { top: { name: '退订释放' } },
-        },
-      },
-    })
-    expect(normal.qualitative.text).toContain('云专线在退订释放遇到退订与释放')
-  })
-
-  it('阶段 C：matched 子集二次拉 full 语料——原文进报告（quotes 吃到 rawText）', async () => {
-    const { generateTopicReportBrief } = await import('./generateReport.js')
-    const listRecordsByIdsCalls = []
-    const adapter = {
-      async getMeta() { return null },
-      async putMeta() {},
-      listRecordsByIds: async (ids, fields) => {
-        listRecordsByIdsCalls.push({ ids: [...ids], fields })
-        return [
-          { id: 'r1', ticketId: 'T-1', product: '弹性公网IP', problemType: '带宽限速', rawText: '客户原始工单全文：申请 500M 带宽被限速到 100M，影响生产业务', importMonth: '2026-08' },
-        ]
-      },
-    }
-    const brief = await generateTopicReportBrief({
-      adapter,
-      topic: { title: '带宽限速', type: 'product_issue', product: '弹性公网IP', query: '带宽限速' },
-      records: [
-        { id: 'r1', ticketId: 'T-1', product: '弹性公网IP', problemType: '带宽限速', painPoint: '带宽限速', importMonth: '2026-08' },
-      ],
-      period: { fromMonth: '2026-08', toMonth: '2026-08' },
-    })
-    // 二次拉取被调用且 fields=full
-    expect(listRecordsByIdsCalls).toHaveLength(1)
-    expect(listRecordsByIdsCalls[0].fields).toBe('full')
-    expect(listRecordsByIdsCalls[0].ids).toContain('r1')
-    // 原文进入报告引语（list 投影下只能拿到 painPoint 标签，full 后 quoteText 回退到 rawText）
-    expect(brief.quotes.some((quote) => String(quote.text).includes('申请 500M 带宽被限速'))).toBe(true)
-  })
-
-  it('阶段 C 降级一：adapter 无 listRecordsByIds 能力 → 报告回退 list 投影形态不报错', async () => {
-    const { generateTopicReportBrief } = await import('./generateReport.js')
-    const brief = await generateTopicReportBrief({
-      adapter: { async getMeta() { return null }, async putMeta() {} },
-      topic: { title: '带宽限速', type: 'product_issue', product: '弹性公网IP', query: '带宽限速' },
-      records: [
-        { id: 'r1', ticketId: 'T-1', product: '弹性公网IP', problemType: '带宽限速', painPoint: '带宽限速影响业务', importMonth: '2026-08' },
-      ],
-      period: { fromMonth: '2026-08', toMonth: '2026-08' },
-    })
-    expect(brief.quotes.length).toBeGreaterThan(0)
-    expect(brief.quotes[0].text).toContain('带宽限速影响业务')
-  })
-
-  it('阶段 C 降级二：matchedRecordIds 暴露全量匹配 id（供二次拉取），不裁剪到 sources 上限', () => {
-    const rows = Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, ticketId: `T-${i}`, product: '弹性公网IP', problemType: '带宽限速', rawText: `带宽限速工单 ${i}`, importMonth: '2026-08' }))
-    const evidence = collectTopicEvidence({
-      topic: { title: '带宽限速', type: 'common_issue', query: '带宽限速' },
-      records: rows,
-      period: { fromMonth: '2026-08', toMonth: '2026-08' },
-    })
-    expect(evidence.matchedRecordIds).toHaveLength(12)
-    expect(evidence.matchedRecordIds[0]).toBe('r0')
   })
 })

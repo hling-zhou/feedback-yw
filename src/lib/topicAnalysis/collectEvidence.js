@@ -147,47 +147,21 @@ function buildComparisons({ matched, unmatched, window, monthCounts }) {
   const recentAvg = monthAvgInWindow(matched, window.recent)
   const baselineRecentAvg = monthAvgInWindow(sameProductBaseline, window.recent)
   const baselineCount = sameProductBaseline.length
-  // A-5 占比口径数据（12-05 拍板）：近期窗口内 专题条数 vs 同产品其他问题条数
-  const recentSet = new Set(window.recent || [])
-  const topicRecentCount = matched.filter((record) => recentSet.has(recordMonthKey(record))).length
-  const baselineRecentCount = sameProductBaseline.filter((record) => recentSet.has(recordMonthKey(record))).length
   const productBaseline = {
     sampleSize: baselineCount,
     recentAvg: baselineRecentAvg,
-    recentCount: baselineRecentCount,
     negativeRate: negativeRate(sameProductBaseline),
     sparse: baselineCount < COMPARISON_BASELINE_MIN,
   }
 
   const months = Object.keys(monthCounts).sort()
-  // A-6 批量导入伪环比判据（12-05 真库实证）：payload 无业务日期字段，月份轴
-  // 只能取 importMonth（导入批次归属月）——单月条数 ≥ 其余月份均值 10 倍且占
-  // 窗口总量 ≥ 40% 判为导入尖峰；尖峰月与其后一月的环比行打 importBatchArtifact
-  // 标，渲染层披露「断崖多为导入节奏而非业务变化」，不假装是真实趋势。
-  const windowTotal = months.reduce((sum, month) => sum + (monthCounts[month] || 0), 0)
-  const spikeMonth = (() => {
-    if (months.length < 3) return ''
-    for (const month of months) {
-      const count = monthCounts[month] || 0
-      const others = months.filter((m) => m !== month)
-      const othersAvg = others.reduce((sum, m) => sum + (monthCounts[m] || 0), 0) / others.length
-      if (othersAvg > 0 && count >= 10 * othersAvg && count / windowTotal >= 0.4) return month
-    }
-    return ''
-  })()
   const momRows = []
   for (let i = Math.max(0, months.length - 3); i < months.length; i += 1) {
     const month = months[i]
     const prev = months[i - 1]
     if (!prev) continue
     const delta = (monthCounts[month] || 0) - (monthCounts[prev] || 0)
-    momRows.push({
-      month,
-      prev,
-      count: monthCounts[month] || 0,
-      delta,
-      importBatchArtifact: month === spikeMonth || prev === spikeMonth,
-    })
+    momRows.push({ month, prev, count: monthCounts[month] || 0, delta })
   }
 
   const tiered = matched.filter((record) => HIGH_VALUE_TIER_RE.test(extractCustomerIdentity(record).customerTier))
@@ -218,7 +192,6 @@ function buildComparisons({ matched, unmatched, window, monthCounts }) {
 
   return {
     recentAvg,
-    topicRecentCount,
     productBaseline,
     monthOverMonth: momRows,
     customerMix,
@@ -299,42 +272,7 @@ function buildSignalPack({ matched, unmatched = [], topic, actionItems, period }
   }
 }
 
-// 占位值过滤（真库 12-05 实证扩容）：「自动归档」(7)/「问题定位中」(2)/「无/不涉及」(6)/
-// 「客户未提供信息/授权」(4) 此前漏网直入根因行与痛点统计。
-const SKIP_CAUSE_RE = /待分析|未识别|无法识别|自动归档|问题定位中|无\/不涉及|客户未提供信息\/授权|^无$|^—$|^-$/
-
-// rootCause 占位前缀剥离（真库 rootCauseReview 1581 条 / rootCause 152 条）：
-// 「工单未定位到具体问题原因」是占位声明，后半句分两种——「仅记录…」是工单
-// 内容描述（丢弃），「但涉及…/属于…/可能…」是机制线索（保留剩余部分）。
-const ROOT_CAUSE_PLACEHOLDER_RE = /^工单未定位到[^\s，,。；;]*/
-const ROOT_CAUSE_RESIDUAL_SKIP_RE = /^仅(记录|说明)/
-
-/**
- * 根因文本占位净化：整句占位丢弃；占位前缀+事实残留保留残留部分。
- * @param {string} raw
- */
-function normalizeRootCauseText(raw) {
-  const text = compactText(raw)
-  if (!text) return ''
-  if (ROOT_CAUSE_PLACEHOLDER_RE.test(text)) {
-    const residual = text.replace(ROOT_CAUSE_PLACEHOLDER_RE, '').replace(/^[，,。；;\s]+/, '')
-    if (!residual || ROOT_CAUSE_RESIDUAL_SKIP_RE.test(residual)) return ''
-    return clipPhrase(residual, 40)
-  }
-  return SKIP_CAUSE_RE.test(text) ? '' : clipPhrase(text, 40)
-}
-
-/**
- * 记录所属产品的字面 token 集（A-3 痛点过滤）：产品名与痛点同现时，
- * 产品字面词不该冒充「痛点高频片段」。取产品名全部连续汉字段，
- * 语义字段（痛点/根因）内出现即滤除。
- * @param {object} record
- */
-function productTokensOf(record) {
-  const name = recordProductName(record)
-  if (!name) return new Set()
-  return new Set((name.match(/[\u4e00-\u9fff]+/g) || []).filter((part) => part.length >= 2))
-}
+const SKIP_CAUSE_RE = /待分析|未识别|无法识别|^无$|^—$|^-$/
 
 function painFragments(records) {
   const counts = new Map()
@@ -345,9 +283,6 @@ function painFragments(records) {
     const short = clipPhrase(text, 24)
     counts.set(short, (counts.get(short) || 0) + 1)
     for (const token of text.match(/[\u4e00-\u9fff]{4,8}/g) || []) {
-      // A-3 痛点 token 滤产品名词（12-05 实证：弹性公网/公网IP 等产品字面词 4-8 字
-      // 恰好命中 token 窗口，冒充痛点高频片段，buildChain 断裂点被「弹性公网」污染）
-      if (productTokensOf(record).has(token)) continue
       counts.set(token, (counts.get(token) || 0) + 1)
     }
   }
@@ -362,9 +297,9 @@ function rootCauseRows(records) {
   const counts = new Map()
   for (const record of records) {
     for (const raw of [record.rootCauseReview, record.rootCause]) {
-      // P0-③ 句读边界截断 + 占位净化（normalizeRootCauseText 内完成，含前缀剥离）
-      const text = normalizeRootCauseText(raw)
-      if (!text) continue
+      // P0-③ 句读边界截断：根因行以句读边界收尾
+      const text = clipPhrase(compactText(raw), 40)
+      if (!text || SKIP_CAUSE_RE.test(text)) continue
       counts.set(text, (counts.get(text) || 0) + 1)
     }
   }
@@ -598,9 +533,6 @@ export function collectTopicEvidence(input) {
         : '按产品/问题关键词匹配（层内为或，层与层为且；允许拆开、中间夹字）'
     ),
     total: matched.length,
-    // 阶段 C（12-05）：matched 全量 id 暴露——供报告生成链对匹配子集二次拉取
-    // full 语料（list 投影裁掉 rawText/handlingText 等原文，LLM 深读需要）。
-    matchedRecordIds: matched.map((record) => String(record.id || '')).filter(Boolean),
     countsBySource,
     products: [...products.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     problemTypes: [...problemTypes.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),

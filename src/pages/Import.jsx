@@ -1691,7 +1691,7 @@ export default function Import({ embedded = false }) {
               <Typography.Text type="secondary" className="mt-2 block text-xs">
                 任意月份均可导入；数据归属以上方「数据月份」为准，不会随工作台当前周期改变。
               </Typography.Text>
-              <Typography.Text type="secondary" className="mt-1 block text-xs">
+              <Typography.Text type="secondary" className="mt-1 block text-[10px]">
                 在工作台切换到对应月/季/年后即可查看该批数据的洞察（按数据时间匹配）。
               </Typography.Text>
             </div>
@@ -2147,7 +2147,7 @@ export default function Import({ embedded = false }) {
                     {required && <span className="text-red-500"> *</span>}
                   </Typography.Text>
                   {hint && (
-                    <Typography.Text type="secondary" className="mb-1 block text-xs leading-snug">
+                    <Typography.Text type="secondary" className="mb-1 block text-[11px] leading-snug">
                       {hint}
                     </Typography.Text>
                   )}

@@ -8,7 +8,7 @@ import {
   saveRecommendCache,
 } from '../src/lib/topicAnalysis/recommendCache.js'
 import { recommendTopics, topRecommendCards } from '../src/lib/topicAnalysis/recommendTopics.js'
-import { polishRecommendationsWithLlmAudit } from '../src/lib/topicAnalysis/llmRecommend.js'
+import { polishRecommendationsWithLlm } from '../src/lib/topicAnalysis/llmRecommend.js'
 import { buildRollingMonthPeriod, currentYearMonth, TOPIC_ROLLING_MONTHS } from '../src/lib/topicAnalysis/period.js'
 import { loadManagedProductCatalog } from '../src/storage/productCatalogStore.js'
 import { getCatalogProducts } from '../src/lib/productCatalogLoader.js'
@@ -147,8 +147,6 @@ export async function generateTopicRecommendations(options = {}) {
     })
     let polished = topRecommendCards(candidates)
     let didLlm = false
-    /** @type {{ id: string, title: string, reason: string }[]} 阶段 D：死专题审计 */
-    let killedAudit = []
     if (candidates.length && isLlmConfigured()) {
       try {
         const settings = await resolveSettingsForLlm({
@@ -158,12 +156,9 @@ export async function generateTopicRecommendations(options = {}) {
           llmServerConfigured: isLlmConfigured(),
         })
         setLlmTransport(createLlmTransport(), { llmServerConfigured: true })
-        // 阶段 D（12-05）：精选出口带 killedAudit——LLM 可杀死死专题（读引语辨真伪），
-        // 被杀 id+理由落缓存与审计日志供人工复核；数字/统计仍由规则锁定。
-        const next = await polishRecommendationsWithLlmAudit(candidates, settings)
-        if (Array.isArray(next?.cards) && next.cards.length) {
-          polished = topRecommendCards(next.cards)
-          killedAudit = next.killedAudit || []
+        const next = await polishRecommendationsWithLlm(candidates, settings)
+        if (Array.isArray(next) && next.length) {
+          polished = topRecommendCards(next)
           didLlm = true
         }
       } catch (err) {
@@ -175,7 +170,6 @@ export async function generateTopicRecommendations(options = {}) {
       toMonth,
       recordsRevision: 0,
       llmPolished: didLlm,
-      killedByLlm: killedAudit,
       cards: polished,
     })
     writeRecommendScheduleState({
@@ -194,8 +188,6 @@ export async function generateTopicRecommendations(options = {}) {
         recommendConsumed,
         cards: polished.length,
         llmPolished: didLlm,
-        killedByLlm: killedAudit.length,
-        killedDetail: killedAudit,
         tracedCodeKeys: tracedIndex.codeKeys.size,
         tracedNameProductKeys: tracedIndex.nameProductKeys.size,
       },

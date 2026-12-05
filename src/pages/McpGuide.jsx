@@ -394,7 +394,7 @@ export default function McpGuide() {
                 <Text strong className="text-sm">{tool.label}</Text>
                 <Tag
                   color={tool.phase === 'P0' ? 'green' : 'orange'}
-                  className="!m-0 !text-xs"
+                  className="!m-0 !text-[10px]"
                 >
                   {tool.phase}
                 </Tag>

@@ -49,13 +49,11 @@ export function recordMonthKey(record) {
 }
 
 export function recordProblemKey(record) {
-  // A-2（12-05 拍板）：砍 journeyL1 兜底——旅程一级（如「开通与配置」）冒充问题类型
-  // 会污染断裂点/问题分布/专题分组。problemType ‖ feedbackReasonPrimary ‖
-  // feedbackReasonTexts[0] 三段后如实为空，交由消费方显示「问题类型未标出」。
   const key = compactText(
     record?.problemType
     || record?.feedbackReasonPrimary
     || (Array.isArray(record?.feedbackReasonTexts) ? record.feedbackReasonTexts[0] : '')
+    || record?.journeyL1
     || '',
   )
   if (SKIP_PROBLEM_KEYS.has(key)) return ''

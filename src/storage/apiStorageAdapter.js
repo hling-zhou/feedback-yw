@@ -104,21 +104,6 @@ export function createApiStorageAdapter() {
       return data.records || []
     },
 
-    /**
-     * 按记录 id 批量取（阶段 C 12-05：报告生成链 matched 子集二次拉 full 语料；
-     * 服务端 /records/by-ids 既有，fields 透传投影参数）
-     * @param {string[]} ids
-     * @param {'list' | 'full'} [fields]
-     */
-    async listRecordsByIds(ids, fields = 'list') {
-      if (!ids?.length) return []
-      const data = await storageFetch('/records/by-ids', {
-        method: 'POST',
-        body: JSON.stringify({ ids, fields }),
-      })
-      return data.records || []
-    },
-
     async listImportMonthSummary() {
       const data = await storageFetch('/records/month-summary')
       return {

@@ -27,11 +27,6 @@ export function createRepositoryStorageAdapter() {
       return repo.listRecords(query)
     },
 
-    /** 阶段 C（12-05）：报告生成链 matched 子集二次拉 full 语料（repo 既有接口） */
-    async listRecordsByIds(ids, fields = 'list') {
-      return repo.listRecordsByIds(ids, fields)
-    },
-
     async getStorageStats() {
       return repo.getStats()
     },

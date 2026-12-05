@@ -4,8 +4,6 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ACTION_ITEM_STATUS_LABELS } from '../../domain/actionItem.js'
 import { resolveClusterFeedbacksNavigation } from '../../lib/feedbackTicketIdSet.js'
 import { ensureTopicAnalysis } from '../../lib/topicAnalysis/buildTopicAnalysisChapters.js'
-import { TOPIC_SOURCE_LABELS } from '../../lib/topicAnalysis/constants.js'
-import { DATA_SOURCE_LABELS } from '../../domain/enums.js'
 import { maskPhoneInText } from '../../lib/customerMask.js'
 import TopicFocusActions from './TopicFocusActions.jsx'
 import { Bar, BarChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -32,30 +30,29 @@ const REC_TYPE_LABELS = {
   observe: '观察',
   expectation_gap: '预期落差' }
 
-// 五段结构导航（12-05 拍板重写，docs/PLAN-专题分析报告优化-实现计划.md）：
-// ① 结论（T1 唯一强调卡，10 秒决策）→ ② 客户在说什么（原话主菜，2 分钟理解）
-// → ③ 为什么发生（机制主叙事+其他可能原因≤2）→ ④ 建议怎么办 → ⑤ 证据与数据（T3 按需备查）。
-// 「规模与结构」「哪里不一样」不再是独立章：对比信号就地归位
-// （基线占比→①严重度行、来源共振→②语境行、环比明细→⑤证据层）。
-// quantitative 章随撤（月度图挪①、维度切面挪⑤ dims 面板——dims 面板本就全量承载）。
+// 金字塔导航（P1 重构，见 docs/PLAN-专题分析报告优化-实现计划.md）：
+// L1 conclusion 决策层 → L2 qualitative/comparisons/why-happened/recommendations 洞察层 → L3 evidence 证据层。
+// quantitative「规模与结构」降为 L2 前置摘要，不进主导航。
+// comparisons（P2 哪里不一样）为条件章：brief.analysis.comparisons 存在才进导航与渲染。
 const CHAPTERS = [
   { id: 'conclusion', label: '结论' },
-  { id: 'qualitative', label: '客户在说什么' },
+  { id: 'qualitative', label: '发生了什么' },
+  { id: 'comparisons', label: '哪里不一样', when: 'comparisons' },
   { id: 'why-happened', label: '为什么发生' },
-  { id: 'recommendations', label: '建议怎么办' },
-  { id: 'evidence', label: '证据与数据' },
+  { id: 'recommendations', label: '建议' },
+  { id: 'evidence', label: '证据' },
 ]
 
 /**
+ * comparisons 为条件章：随 brief 数据存在与否裁剪（旧报告无此数据则导航与章都不出现）
  * @param {any} analysis
  */
 function visibleChapters(analysis) {
-  return CHAPTERS
+  return CHAPTERS.filter((item) => !item.when || analysis?.[item.when])
 }
 
 // 证据层面板 key 单源（label 写在 Collapse items 里；openEvidence / 全部展开均以 key 判定）
-// compare 面板（12-05）：环比明细从「哪里不一样」章归位至此。
-const EVIDENCE_PANEL_KEYS = ['dims', 'quotes', 'side', 'cross', 'compare', 'sources']
+const EVIDENCE_PANEL_KEYS = ['dims', 'quotes', 'side', 'cross', 'sources']
 
 function percent(share) {
   return `${Math.round((Number(share) || 0) * 100)}%`
@@ -91,6 +88,20 @@ function shareLine(item) {
 function counterLine(counter) {
   const text = String(counter || '').replace(/^反证：/, '').replace(/^同时，/, '')
   return text ? `同时还有${text}` : ''
+}
+
+function dominantStructure(structures = []) {
+  let best = null
+  for (const block of structures) {
+    const total = (block.rows || []).reduce((sum, row) => sum + row.count, 0)
+    const top = block.rows?.[0]
+    if (!top || !total) continue
+    const share = top.count / total
+    if (!best || share > best.share || (share === best.share && top.count > best.top.count)) {
+      best = { block, top, rest: total - top.count, total, share }
+    }
+  }
+  return best
 }
 
 function groupCrossRows(rows = []) {
@@ -202,7 +213,7 @@ function EvidenceLinks({ sourceIds = [], onTicketClick, onOpenEvidence }) {
 function QuoteRow({ quote, onTicketClick }) {
   return (
     <div className="border-b border-ink-50 py-3 last:border-0">
-      <div className="text-xs text-ink-400">{quote.sourceLabel || '记录'}</div>
+      <div className="text-[11px] text-ink-400">{quote.sourceLabel || '记录'}</div>
       <Typography.Paragraph ellipsis={{ rows: 2 }} className="!mb-1 !mt-1 !text-sm">{bodyText(quote.text)}</Typography.Paragraph>
       <div className="flex flex-wrap gap-3 text-xs">
         <Button type="link" size="small" className="!h-auto !px-0" onClick={() => onTicketClick?.(quote.recordId || quote.id || quote.ticketId)}>
@@ -259,7 +270,7 @@ function QuoteCluster({ group, onTicketClick, onOpenEvidence, qualitativeChapter
  * L2/L3 通用章头：page-card-header 体系（14px/600），替代 antd 五级标题当卡片标题的旧写法
  * （UI 规范 §3 卡片标题字号拍板，TopicBriefView 存量随本次重构清，§6 表同步）。
  */
-function Chapter({ id, title, aside = null, children }) {
+function Chapter({ id, title, aside, children }) {
   return (
     <section id={id} className="page-card scroll-mt-20 space-y-3">
       <div className="page-card-header">
@@ -333,9 +344,7 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
   const quantitative = analysis.quantitative || {}
   const qualitativeChapter = analysis.qualitative || {}
   const why = analysis.whyHappened || {}
-  // 对比信号（12-05 撤章归位）：优先 signalPack 原始数据；旧 brief 残留的
-  // analysis.comparisons 忽略——不再有章消费它，环比明细由 compare 面板展示。
-  const signalPackComparisons = resolved?.signalPack?.comparisons || null
+  const comparisons = analysis.comparisons || null
   const insight = analysis.insight || null
   // P3 LLM 判断层消费：conclusion 优先（AI 角标在 JSX），回退规则文案；
   // 假说按 hypothesisOrder 重排（LLM 只重排不增删，非法 id 已在 applyInsightResult 剔除）。
@@ -352,6 +361,7 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
     count }))
   const sourceMix = quantitative.sourceMix || Object.entries(resolved.scope?.countsBySource || {}).map(([name, count]) => ({ name, count }))
   const libraryCount = (resolved.sources || []).filter((row) => row.ticketId).length
+  const lead = dominantStructure(quantitative.structures)
   const crossTop = topCrossCell(why.crossTabs)
   const sampleTotal = quantitative.sentiment?.total || metrics.total || 0
   const quoteLead = insight?.happenedNarrative || analysis.narrative || qualitativeChapter.facts?.[0]?.text || qualitative.text
@@ -419,19 +429,6 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
           <span className={`rounded-md px-2 py-0.5 text-xs ${metrics.negativeRate >= 0.3 ? 'bg-red-50 text-red-600' : 'bg-ink-50 text-ink-600'}`}>负向 <b className="font-medium">{metrics.negative}（{Math.round((metrics.negativeRate || 0) * 100)}%）</b></span>
           <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">近期 vs 基线 <b className="font-medium">{metrics.recentAvg == null ? '—' : `${metrics.recentAvg.toFixed(1)} / ${metrics.baselineAvg.toFixed(1)}`}</b></span>
           <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600">开放举措 <b className="font-medium">{metrics.openActionCount}</b></span>
-          {/* 基线占比归位行（12-05 撤「哪里不一样」章）：同产品占比是严重度信号，属①决策层 */}
-          {(() => {
-            const cmp = signalPackComparisons
-            const baseline = cmp?.productBaseline
-            if (!baseline?.sampleSize) return null
-            const productTotal = baseline.sampleSize + (cmp.topicRecentCount || 0)
-            const share = productTotal > 0 ? (cmp.topicRecentCount || 0) / productTotal : null
-            return share != null ? (
-              <span className="rounded-md bg-ink-50 px-2 py-0.5 text-xs text-ink-600" title="本专题近期记录占同产品全部记录的比例（基线 = 同产品其他问题）">
-                占同产品 <b className="font-medium">{Math.round(share * 100)}%</b>{baseline.sparse ? <span className="text-amber-600">（基线样本不足）</span> : null}
-              </span>
-            ) : null
-          })()}
           {resolved.scope?.scopeExclusions?.excluded > 0 ? (
             <Tag
               className="!m-0"
@@ -451,32 +448,6 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
         </div>
 
         <TrendCompare recentAvg={metrics.recentAvg} baselineAvg={metrics.baselineAvg} />
-        {monthData.length ? (
-          <div>
-            <div className="h-28">
-              <ResponsiveContainer>
-                <BarChart data={monthData}>
-                  <XAxis dataKey="month" tickLine={false} axisLine={false} fontSize={12} />
-                  <YAxis hide />
-                  <Tooltip />
-                  <Bar dataKey="count" fill="#38bdf8" radius={[2, 2, 0, 0]} />
-                  {signalPackComparisons?.productBaseline && !signalPackComparisons.productBaseline.sparse
-                    && Number.isFinite(Number(signalPackComparisons.productBaseline.recentAvg)) && signalPackComparisons.productBaseline.recentAvg > 0 ? (
-                    <ReferenceLine
-                      y={signalPackComparisons.productBaseline.recentAvg}
-                      stroke="#94a3b8"
-                      strokeDasharray="4 3"
-                      label={{ value: `同产品其他问题月均 ${signalPackComparisons.productBaseline.recentAvg.toFixed(1)}`, position: 'insideTopRight', fontSize: 10, fill: '#64748b' }}
-                    />
-                  ) : null}
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-            {signalPackComparisons?.productBaseline && !signalPackComparisons.productBaseline.sparse && signalPackComparisons.productBaseline.recentAvg > 0 ? (
-              <div className="text-xs text-ink-400">虚线为同产品其他问题近期月均基线（样本 {signalPackComparisons.productBaseline.sampleSize} 条）</div>
-            ) : null}
-          </div>
-        ) : null}
       </section>
 
       <nav aria-label="报告章节" className="page-sticky-chrome flex flex-wrap gap-x-4 gap-y-1 text-sm">
@@ -493,16 +464,62 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
       </nav>
 
       <Chapter
-        id="qualitative"
-        title="客户在说什么"
+        id="quantitative"
+        title="规模与结构"
         aside={quantitative.splitSuggested ? <Tag color="orange">建议先拆专题</Tag> : null}
       >
-        {quoteLead ? <p className="text-sm text-ink-800">{bodyText(quoteLead)}</p> : null}
-        {(signalPackComparisons?.sourceResonance?.rows || []).length >= 2 ? (
-          <p className="text-xs text-ink-500">
-            多来源同时出现：{signalPackComparisons.sourceResonance.rows.map((row) => `${TOPIC_SOURCE_LABELS[row.sourceType] || DATA_SOURCE_LABELS[row.sourceType] || row.sourceType} ${row.count} 条（负向 ${Math.round(row.negativeRate * 100)}%）`).join('；')}。
-          </p>
+        <p className="text-sm text-ink-800">{quantitative.concentrationNote}</p>
+        <p className="text-xs text-ink-500">
+          趋势 {quantitative.trend || '—'}
+          {quantitative.sentiment ? ` · 期望落差 ${percent(quantitative.sentiment.expectationRate)}` : ''}
+          {quantitative.sentiment?.highSeverity ? ` · 强负向/加急 ${quantitative.sentiment.highSeverity} 条` : ''}
+          {quantitative.inventory ? ` · 举措库存 开放 ${quantitative.inventory.open} / 已完成 ${quantitative.inventory.done} / 已停止 ${quantitative.inventory.stopped}` : ''}
+        </p>
+        {monthData.length ? (
+          <div>
+            <div className="h-28">
+              <ResponsiveContainer>
+                <BarChart data={monthData}>
+                  <XAxis dataKey="month" tickLine={false} axisLine={false} fontSize={10} />
+                  <YAxis hide />
+                  <Tooltip />
+                  <Bar dataKey="count" fill="#38bdf8" radius={[2, 2, 0, 0]} />
+                  {comparisons?.productBaseline && !comparisons.productBaseline.sparse
+                    && Number.isFinite(Number(comparisons.productBaseline.recentAvg)) && comparisons.productBaseline.recentAvg > 0 ? (
+                    <ReferenceLine
+                      y={comparisons.productBaseline.recentAvg}
+                      stroke="#94a3b8"
+                      strokeDasharray="4 3"
+                      label={{ value: `同产品其他问题月均 ${comparisons.productBaseline.recentAvg.toFixed(1)}`, position: 'insideTopRight', fontSize: 10, fill: '#64748b' }}
+                    />
+                  ) : null}
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            {comparisons?.productBaseline && !comparisons.productBaseline.sparse && comparisons.productBaseline.recentAvg > 0 ? (
+              <div className="text-[11px] text-ink-400">虚线为同产品其他问题近期月均基线（样本 {comparisons.productBaseline.sampleSize} 条）</div>
+            ) : null}
+          </div>
         ) : null}
+        {lead ? (
+          <div>
+            <div className="mb-2 text-xs text-ink-500">主导切面 · {lead.block.title}</div>
+            <div className="text-sm font-medium">{lead.top.name} {lead.top.count} / {lead.total}</div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink-100">
+              <div className="h-full bg-sky-500" style={{ width: `${lead.share * 100}%` }} />
+            </div>
+            <div className="mt-1 text-xs text-ink-400">其余 {lead.rest}</div>
+          </div>
+        ) : null}
+        {(quantitative.structures || []).filter((block) => block.key !== lead?.block.key).length ? (
+          <Button type="link" size="small" className="!h-auto !px-0 text-xs" onClick={() => openEvidence('dims')}>
+            其余 {(quantitative.structures || []).length - (lead ? 1 : 0)} 个切面与全部明细在证据层
+          </Button>
+        ) : null}
+      </Chapter>
+
+      <Chapter id="qualitative" title="发生了什么">
+        {quoteLead ? <p className="text-sm text-ink-800">{bodyText(quoteLead)}</p> : null}
         <ol className="space-y-2">
           {(qualitativeChapter.facts || []).map((fact, index) => (
             <li key={fact.id} className="flex gap-3 text-sm">
@@ -549,7 +566,24 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
         ) : null}
       </Chapter>
 
-      <Chapter id="why-happened" title="为什么发生" aside={<span className="text-xs text-ink-400">{why.disclaimer || '本章是机制假设，不是已证实根因。'}</span>}>
+      {comparisons ? (
+        <Chapter id="comparisons" title="哪里不一样" aside={<span className="text-xs text-ink-400">对比参照系见文案内标注</span>}>
+          <p className="text-sm font-medium text-ink-900">{comparisons.headline}</p>
+          <div className="space-y-2">
+            {(comparisons.rows || []).map((row) => (
+              <div key={row.key} className="flex gap-3 text-sm">
+                <span className="w-24 shrink-0 text-ink-500">{row.label}</span>
+                <div className="min-w-0">
+                  <span className="text-ink-800">{row.text}</span>
+                  {row.sparse ? <span className="ml-2 text-xs text-amber-600">基线样本不足，仅作方向参考</span> : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Chapter>
+      ) : null}
+
+      <Chapter id="why-happened" title="为什么发生（假设）" aside={<span className="text-xs text-ink-400">{why.disclaimer || '本章是机制假设，不是已证实根因。'}</span>}>
         {insight?.whyHappenedNarrative ? <p className="text-sm">{bodyText(insight.whyHappenedNarrative)}</p> : why.narrative ? <p className="text-sm">{bodyText(why.narrative)}</p> : null}
         <div>
           <div className="mb-2 text-xs text-ink-500">机制链条</div>
@@ -567,7 +601,7 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
           </ol>
         </div>
         <div>
-          <div className="mb-1 text-xs text-ink-500">其他可能原因</div>
+          <div className="mb-1 text-xs text-ink-500">竞争假说</div>
           <p className="mb-3 text-xs text-ink-400">{why.hypotheses?.note}</p>
           {hypothesisItems.map((item, index) => (
             <div key={item.id} className="border-b border-ink-50 py-3 last:border-0">
@@ -587,7 +621,7 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
         ) : null}
       </Chapter>
 
-      <Chapter id="recommendations" title="建议怎么办">
+      <Chapter id="recommendations" title="建议">
         <div className="space-y-3">
           {recommendations.map((item, index) => (
             <div key={item.id} className="grid gap-x-6 gap-y-2 border-b border-ink-50 pb-3 last:border-0 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_auto] sm:items-center">
@@ -609,7 +643,7 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
 
       <section id="evidence" className="page-card scroll-mt-20">
         <div className="page-card-header">
-          <span className="page-card-title">证据与数据</span>
+          <span className="page-card-title">证据层</span>
           <Button
             type="link"
             size="small"
@@ -676,30 +710,6 @@ export default function TopicBriefView({ brief, onTicketClick, assignments = [],
                   {(why.crossTabs || []).map((table) => (
                     <GroupedCrossTable key={table.key} table={table} />
                   ))}
-                </div>
-              ) },
-            {
-              key: 'compare',
-              label: '环比与对比明细',
-              children: (
-                <div className="space-y-2 text-sm">
-                  {(signalPackComparisons?.monthOverMonth || []).map((row) => (
-                    <div key={`${row.month}-${row.prev}`} className="flex gap-3">
-                      <span className="w-20 shrink-0 text-ink-500">{row.month}</span>
-                      <div className="min-w-0">
-                        <span className="text-ink-800">{row.count} 条（较上月 {row.delta > 0 ? '+' : ''}{row.delta}）</span>
-                        {row.importBatchArtifact ? <span className="ml-2 text-xs text-amber-600">含批量导入影响，波动多为导入节奏，非业务变化</span> : null}
-                      </div>
-                    </div>
-                  ))}
-                  {signalPackComparisons?.productBaseline?.sampleSize ? (
-                    <div className="text-xs text-ink-500">
-                      同产品其他问题近期月均 {Number(signalPackComparisons.productBaseline.recentAvg || 0).toFixed(1)} 条（样本 {signalPackComparisons.productBaseline.sampleSize} 条{signalPackComparisons.productBaseline.sparse ? '，基线样本不足，仅作方向参考' : ''}）
-                    </div>
-                  ) : null}
-                  {!signalPackComparisons?.monthOverMonth?.length && !signalPackComparisons?.productBaseline?.sampleSize ? (
-                    <Typography.Text type="secondary">当前周期无可用对比数据。</Typography.Text>
-                  ) : null}
                 </div>
               ) },
             {

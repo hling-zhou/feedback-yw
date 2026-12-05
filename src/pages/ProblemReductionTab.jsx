@@ -209,7 +209,7 @@ export function ProblemDetail({ row }) {
               ))}
           </Space>
         </div>
-        <Typography.Text type="secondary" className="block !text-xs">
+        <Typography.Text type="secondary" className="block !text-[11px]">
           关联趋势，非因果
         </Typography.Text>
       </div>
@@ -264,7 +264,7 @@ function ActionTimelineRow({ action, ordinal = null, anchorMonth = '' }) {
               <span
                 data-badge-month={anchorMonth}
                 aria-label={`实施月 ${anchorMonth}`}
-                className="mr-1.5 inline-flex h-[18px] min-w-[24px] items-center justify-center rounded-full border border-amber-500 bg-amber-100 px-1 align-middle text-xs leading-none text-amber-700"
+                className="mr-1.5 inline-flex h-[18px] min-w-[24px] items-center justify-center rounded-full border border-amber-500 bg-amber-100 px-1 align-middle text-[10px] leading-none text-amber-700"
               >
                 {formatBadgeMonthLabel(anchorMonth)}
               </span>

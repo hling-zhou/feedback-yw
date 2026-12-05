@@ -57,26 +57,8 @@ function qualifier(pack, topic) {
     : (topic.product || topic.title || '该专题')
   const context = pack.dimensions?.journeyL2?.top?.name || pack.dimensions?.requestScene?.top?.name
   const issue = problem.top?.name || '相关体验问题'
-  // A-7 同词折叠（12-05 真库实锤：「退订/释放资源在退订/释放资源遇到退订与释放」
-  // 三段同源标签互为子串）：object/issue 互为子串时标题退化为单段标签（信息量大
-  // 的更长段），不再产出「X在X遇到X」病句；context 与主语同词时也省略。
-  const foldSameWords = (/** @type {string} */ a, /** @type {string} */ b) => {
-    const x = String(a || '').trim()
-    const y = String(b || '').trim()
-    if (!x || !y) return ''
-    if (x === y || x.includes(y) || y.includes(x)) return x.length >= y.length ? x : y
-    return ''
-  }
-  const folded = foldSameWords(object, issue)
-  if (folded) {
-    return {
-      text: (context && !foldSameWords(folded, context) ? `${folded}（${context}）` : folded).slice(0, 44),
-      confidence: problem.headShare >= 0.5 ? 'high' : 'medium',
-      basis: `${problem.top?.count || 0}/${problem.total || sample.total} 条集中于「${issue}」`,
-    }
-  }
   return {
-    text: `${object}${context && !foldSameWords(object, context) ? `在${context}` : ''}遇到${issue}`.slice(0, 44),
+    text: `${object}${context ? `在${context}` : ''}遇到${issue}`.slice(0, 44),
     confidence: problem.headShare >= 0.5 ? 'high' : 'medium',
     basis: `${problem.top?.count || 0}/${problem.total || sample.total} 条集中于「${issue}」`,
   }

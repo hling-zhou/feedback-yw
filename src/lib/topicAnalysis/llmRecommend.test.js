@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyLlmRecommendResult, killedCardsAudit } from './llmRecommend.js'
+import { applyLlmRecommendResult } from './llmRecommend.js'
 import { recommendTopics } from './recommendTopics.js'
 
 function ticket(overrides = {}) {
@@ -65,69 +65,5 @@ describe('llmRecommend', () => {
     })
     const result = applyLlmRecommendResult(candidates, { cards: [{ id: 'nope' }] })
     expect(result.map((card) => card.id)).toEqual(candidates.slice(0, 20).map((card) => card.id))
-  })
-
-  it('阶段 D：killedIds 杀死死专题——被杀卡移出推荐，审计落 id+理由', () => {
-    const candidates = recommendTopics({
-      toMonth: '2026-08',
-      records: [
-        ticket(),
-        ticket({ id: 'r2', ticketId: 'T-2', product: '云主机', problemType: '带宽限速' }),
-        ticket({ id: 'r3', ticketId: 'T-3', product: '云主机', problemType: '带宽限速' }),
-      ],
-    })
-    const productCard = candidates.find((card) => card.type === 'product_issue')
-    const commonCard = candidates.find((card) => card.type === 'common_issue')
-    const parsed = {
-      cards: [{ id: commonCard.id, intro: '保留卡', whyNow: '理由' }],
-      killedIds: [
-        { id: productCard.id, reason: '引语显示多为正常业务操作，无投诉实质' },
-        { id: 'invented-id', reason: '非法 id 应被过滤' },
-      ],
-    }
-    const result = applyLlmRecommendResult(candidates, parsed)
-    // 被杀卡不在推荐列表
-    expect(result.some((card) => card.id === productCard.id)).toBe(false)
-    expect(result[0].id).toBe(commonCard.id)
-
-    // 审计：合法被杀 id 落 id+title+reason；非法 id 不落
-    const audit = killedCardsAudit(candidates, parsed)
-    expect(audit).toHaveLength(1)
-    expect(audit[0].id).toBe(productCard.id)
-    expect(audit[0].reason).toContain('无投诉实质')
-    expect(audit[0].title).toBe(productCard.title)
-  })
-
-  it('阶段 D：title 改写（定题命名）——「共性问题 · X」标签直拼 → 人话标题', () => {
-    const candidates = recommendTopics({
-      toMonth: '2026-08',
-      records: [
-        ticket(),
-        ticket({ id: 'r2', ticketId: 'T-2', product: '云主机', problemType: '带宽限速' }),
-        ticket({ id: 'r3', ticketId: 'T-3', product: '云主机', problemType: '带宽限速' }),
-      ],
-    })
-    const commonCard = candidates.find((card) => card.type === 'common_issue')
-    const result = applyLlmRecommendResult(candidates, {
-      cards: [{ id: commonCard.id, title: '多产品带宽限速问题', intro: '简介', whyNow: '理由' }],
-    })
-    expect(result[0].title).toBe('多产品带宽限速问题')
-    expect(result[0].titlePolishedByLlm).toBe(true)
-  })
-
-  it('阶段 D 兜底：LLM 全杀清场 → 规则序保底（杀死是收缩不是清空）', () => {
-    const candidates = recommendTopics({
-      toMonth: '2026-08',
-      records: [
-        ticket(),
-        ticket({ id: 'r2', product: '云主机', problemType: '带宽限速' }),
-      ],
-    })
-    const result = applyLlmRecommendResult(candidates, {
-      cards: [],
-      killedIds: candidates.map((card) => ({ id: card.id, reason: '全杀' })),
-    })
-    expect(result.length).toBeGreaterThan(0)
-    expect(result[0].id).toBe(candidates[0].id)
   })
 })

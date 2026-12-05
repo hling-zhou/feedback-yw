@@ -1228,7 +1228,7 @@ function ProductActionsTab() {
           hint={LINKED_FEEDBACK_HEADER_HINTS[actionSource]}
           extra={
             periodFilterActive ? (
-              <Typography.Text type="secondary" className="text-xs font-normal">
+              <Typography.Text type="secondary" className="text-[10px] font-normal">
                 (本周期)
               </Typography.Text>
             ) : null
@@ -1288,7 +1288,7 @@ function ProductActionsTab() {
               {scheduleText}
             </span>
             {!linked && record.scheduleChanged ? (
-              <Tag color="orange" className="!m-0 !text-xs">
+              <Tag color="orange" className="!m-0 !text-[10px]">
                 变更
               </Tag>
             ) : null}
