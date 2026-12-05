@@ -334,13 +334,13 @@ function decorateCard(card, rows, analysis, periodLabel) {
     typeLabel: TOPIC_TYPE_LABELS[card.type] || card.type,
     intro: card.intro,
     whyNow: ruleWhyNow(analysis, rows),
-    sourceHint: periodLabel || '近9个月系统数据',
+    sourceHint: periodLabel || '近6个月系统数据',
     sampleSize: count,
     sourceTypes: analysis.sourceTypes,
     sourceTypeLabels: analysis.sourceTypes.map((type) => TOPIC_SOURCE_LABELS[type] || DATA_SOURCE_LABELS[type] || type),
     countsBySource,
     evidenceQuotes: quotes,
-    periodLabel: periodLabel || '近9个月',
+    periodLabel: periodLabel || '近6个月',
     scenarios: analysis.scenarios,
     scenarioLabels: analysis.scenarios.map((key) => TOPIC_SCENARIO_LABELS[key] || key),
     score: analysis.score,
@@ -437,7 +437,7 @@ function buildCustomerCard(group, window, periodLabel, actionItems) {
   if (!(count >= 2 || (analysis.negative >= 1 && keyCustomer))) return null
   return decorateCard({
     ...topic,
-    intro: `${periodLabel || '近9个月'}该客户相关反馈 ${count} 条${products ? `，涉及 ${products}` : ''}。`,
+    intro: `${periodLabel || '近6个月'}该客户相关反馈 ${count} 条${products ? `，涉及 ${products}` : ''}。`,
   }, group.rows, analysis, periodLabel)
 }
 
@@ -455,7 +455,7 @@ function buildProductIssueCard(group, window, periodLabel, actionItems) {
   const analysis = analyzeTopicGroup(group.rows, window, topic, actionItems)
   return decorateCard({
     ...topic,
-    intro: `${periodLabel || '近9个月'}「${group.product}」上「${group.problem}」出现 ${group.rows.length} 条。`,
+    intro: `${periodLabel || '近6个月'}「${group.product}」上「${group.problem}」出现 ${group.rows.length} 条。`,
   }, group.rows, analysis, periodLabel)
 }
 
@@ -473,7 +473,7 @@ function buildCommonIssueCard(group, window, periodLabel, actionItems) {
   const analysis = analyzeTopicGroup(group.rows, window, topic, actionItems)
   return decorateCard({
     ...topic,
-    intro: `${periodLabel || '近9个月'}「${group.problem}」跨 ${products.size} 个产品出现 ${group.rows.length} 条。`,
+    intro: `${periodLabel || '近6个月'}「${group.problem}」跨 ${products.size} 个产品出现 ${group.rows.length} 条。`,
   }, group.rows, analysis, periodLabel)
 }
 
@@ -518,7 +518,7 @@ export function recommendTopics(input = {}) {
     Array.isArray(input.records) ? input.records : [],
     input.tracedIndex,
   )
-  const periodLabel = input.periodLabel || '近9个月'
+  const periodLabel = input.periodLabel || '近6个月'
   const toMonth = input.toMonth || currentYearMonth()
   const actionItems = Array.isArray(input.actionItems) ? input.actionItems : []
   const candidateLimit = input.candidateLimit ?? MAX_TOPIC_RECOMMEND_CANDIDATES

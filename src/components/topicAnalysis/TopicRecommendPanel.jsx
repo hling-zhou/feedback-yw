@@ -36,7 +36,7 @@ export default function TopicRecommendPanel({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Typography.Text type="secondary">
-          近 9 个月投诉/咨询/用后即评综合推荐，无需选择周期。
+          近 6 个月投诉/咨询/用后即评综合推荐，无需选择周期。
           {refreshing ? ' 正在刷新推荐…' : null}
           {llmPolishing ? ' 正在用 AI 精炼理由…' : null}
           {llmPolished && !llmPolishing && !refreshing ? ' 理由已经 AI 精炼。' : null}
@@ -63,7 +63,7 @@ export default function TopicRecommendPanel({
       {loading ? (
         <Spin />
       ) : visible.length === 0 ? (
-        <Empty description="近 9 个月暂无足够信号可推荐。可到「专题报告」新建专题。" />
+        <Empty description="近 6 个月暂无足够信号可推荐。可到「专题报告」新建专题。" />
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {visible.map((card) => {
@@ -88,7 +88,7 @@ export default function TopicRecommendPanel({
                 <p className="text-sm text-ink-800">{card.intro || card.title}</p>
                 <p className="mt-2 text-sm"><Typography.Text type="secondary">推荐理由：</Typography.Text>{card.whyNow}</p>
                 <p className="mt-2 text-xs text-ink-500">
-                  {card.periodLabel || '近9个月'} · {card.sampleSize || 0} 条
+                  {card.periodLabel || '近6个月'} · {card.sampleSize || 0} 条
                   {Object.entries(card.countsBySource || {}).map(([type, count]) => (
                     ` · ${DATA_SOURCE_LABELS[type] || type} ${count}`
                   )).join('')}

@@ -92,13 +92,14 @@ describe.skipIf(!sqliteAvailable)('topicRecommendScheduler 月度调度守卫', 
     expect(detail.result).toBe('ok')
     expect(detail.trigger).toBe('manual')
     // 缓存落库（同 meta 键前端可直接读）——meta 主键 = META_KEY_TOPIC_ANALYSIS_RECOMMEND_CACHE，
-    // 语义 key（'3:2026-12' 形态）存在值对象 .key 字段（recommendCacheMatches 判据）
+    // 语义 key（'4:2026-12' 形态）存在值对象 .key 字段（recommendCacheMatches 判据）
     const { loadRecommendCache } = await import('../src/lib/topicAnalysis/recommendCache.js')
     const { currentYearMonth } = await import('../src/lib/topicAnalysis/period.js')
+    const { TOPIC_RECOMMEND_CACHE_VERSION } = await import('../src/lib/topicAnalysis/constants.js')
     const cached = await loadRecommendCache(storageRepo)
     expect(cached).toBeTruthy()
     expect(Array.isArray(cached?.cards)).toBe(true)
-    expect(cached.key).toBe(`3:${currentYearMonth(new Date())}`)
+    expect(cached.key).toBe(`${TOPIC_RECOMMEND_CACHE_VERSION}:${currentYearMonth(new Date())}`)
   })
 
   it('⑤ 目录过滤守卫（12-06 拍板③）：目录外/无产品字段记录不进推荐；审计 records 数 = 过滤后', async () => {

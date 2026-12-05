@@ -9,7 +9,7 @@ import {
 } from '../src/lib/topicAnalysis/recommendCache.js'
 import { recommendTopics, topRecommendCards } from '../src/lib/topicAnalysis/recommendTopics.js'
 import { polishRecommendationsWithLlm } from '../src/lib/topicAnalysis/llmRecommend.js'
-import { buildRollingMonthPeriod, currentYearMonth } from '../src/lib/topicAnalysis/period.js'
+import { buildRollingMonthPeriod, currentYearMonth, TOPIC_ROLLING_MONTHS } from '../src/lib/topicAnalysis/period.js'
 import { loadManagedProductCatalog } from '../src/storage/productCatalogStore.js'
 import { getCatalogProducts } from '../src/lib/productCatalogLoader.js'
 import { scopeTopicAnalysisRecords } from '../src/lib/productCatalog/analysisScope.js'
@@ -115,7 +115,7 @@ export async function generateTopicRecommendations(options = {}) {
   const runMonth = currentYearMonth(now)
   const toMonth = runMonth
   try {
-    const period = buildRollingMonthPeriod(9, now)
+    const period = buildRollingMonthPeriod(TOPIC_ROLLING_MONTHS, now)
     // 服务端走同步 storageRepository 协议：listRecords 分页协议与前端 adapter 等价（listAllFeedbacks 同源）
     const { listAllFeedbacks } = await import('../src/storage/feedbackStore.js')
     const fromMonth = period?.customFromMonth || ''

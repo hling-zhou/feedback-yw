@@ -35,7 +35,7 @@ export async function generateTopicReportBrief(input) {
   const topic = input.topic
   const records = Array.isArray(input.records) ? input.records : []
   const supplements = Array.isArray(input.supplements) ? input.supplements : []
-  const periodLabel = input.periodLabel || '近9个月'
+  const periodLabel = input.periodLabel || '近6个月'
 
   let visits = []
   try {

@@ -110,13 +110,13 @@ describe('topicAnalysis', () => {
     expect(customer?.evidenceQuotes?.some((quote) => quote.text?.includes('用着很稳定'))).toBeFalsy()
   })
 
-  it('builds a rolling 9-month period without touching global periods', () => {
+  it('builds a rolling 6-month period without touching global periods（12-06 窗口收缩后默认值）', () => {
     const period = buildRollingMonthPeriod(undefined, new Date('2026-08-14T00:00:00'))
     const snap = snapshotPeriod(period)
-    expect(snap.fromMonth).toBe('2025-12')
+    expect(snap.fromMonth).toBe('2026-03')
     expect(snap.toMonth).toBe('2026-08')
-    expect(period.label).toContain('2025年')
-    expect(periodFromSnapshot(snap).customFromMonth).toBe('2025-12')
+    expect(period.label).toContain('2026年')
+    expect(periodFromSnapshot(snap).customFromMonth).toBe('2026-03')
   })
 
   it('builds a rolling 6-month period when monthCount is explicit', () => {
@@ -255,7 +255,8 @@ describe('topicAnalysis', () => {
   })
 
   it('lists only the rolling month range with list projection', async () => {
-    const period = buildRollingMonthPeriod(9, new Date('2026-10-10T00:00:00'))
+    // 12-06 拍板：推荐窗口收缩到近 6 个月（TOPIC_ROLLING_MONTHS 单源；2026-10 往前 6 个月 = 2026-05）
+    const period = buildRollingMonthPeriod(6, new Date('2026-10-10T00:00:00'))
     /** @type {object[]} */
     const queries = []
     const adapter = {
@@ -267,7 +268,7 @@ describe('topicAnalysis', () => {
     }
     await loadRecordsForTopicPeriod(adapter, period, { products: [] })
     expect(queries[0].fields).toBe('list')
-    expect(queries[0].importMonthFrom).toBe('2026-02')
+    expect(queries[0].importMonthFrom).toBe('2026-05')
     expect(queries[0].importMonthTo).toBe('2026-10')
   })
 
@@ -321,11 +322,14 @@ describe('topicAnalysis', () => {
   })
 
   it('tags chronic, worsening, cross-product and persistent customer scenarios', () => {
+    // 12-06 窗口收缩：近期 3 个月（06-08）vs 基线 3 个月（03-05）。
+    // worsening 布局：基线 1 条（05）+ 近期 3 条（07×2/08），近期明显加重。
+    // chronic 用 EIP 带宽限速既有 fixture（基线+近期都有 → 长期持续）。
     const records = [
-      ticket({ id: 'c1', importMonth: '2026-01', sentiment: 'negative' }),
-      ticket({ id: 'c2', importMonth: '2026-03', sentiment: 'negative' }),
+      ticket({ id: 'c1', importMonth: '2026-03', sentiment: 'negative' }),
+      ticket({ id: 'c2', importMonth: '2026-05', sentiment: 'negative' }),
       ticket({ id: 'c3', importMonth: '2026-07', sentiment: 'negative' }),
-      ticket({ id: 'w1', importMonth: '2026-01', product: '云主机', problemType: '控制台卡顿' }),
+      ticket({ id: 'w1', importMonth: '2026-05', product: '云主机', problemType: '控制台卡顿' }),
       ticket({ id: 'w2', importMonth: '2026-07', product: '云主机', problemType: '控制台卡顿', sentiment: 'negative' }),
       ticket({ id: 'w3', importMonth: '2026-07', product: '云主机', problemType: '控制台卡顿', sentiment: 'negative' }),
       ticket({ id: 'w4', importMonth: '2026-08', product: '云主机', problemType: '控制台卡顿', sentiment: 'strong_negative' }),
@@ -333,7 +337,7 @@ describe('topicAnalysis', () => {
       ticket({ id: 'w6', importMonth: '2026-08', product: '云主机', problemType: '控制台卡顿' }),
       ticket({ id: 'p1', importMonth: '2026-06', product: '弹性公网IP', problemType: '控制台卡顿' }),
     ]
-    const cards = recommendTopics({ records, toMonth: '2026-08', periodLabel: '近9个月' })
+    const cards = recommendTopics({ records, toMonth: '2026-08', periodLabel: '近6个月' })
     const eipLimit = cards.find((card) => card.id === 'product:弹性公网IP:带宽限速')
     const hostLag = cards.find((card) => card.id === 'product:云主机:控制台卡顿')
     const commonLag = cards.find((card) => card.id === 'common:控制台卡顿')

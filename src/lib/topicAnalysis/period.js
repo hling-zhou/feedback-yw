@@ -9,9 +9,9 @@ import { getCatalogProducts } from '../productCatalogLoader.js'
 import { filterRecordsForScope } from '../../snapshots/recordScope.js'
 import { listAllFeedbacks } from '../../storage/feedbackStore.js'
 
-export const TOPIC_ROLLING_MONTHS = 9
-export const TOPIC_RECENT_MONTHS = 4
-export const TOPIC_BASELINE_MONTHS = 5
+export const TOPIC_ROLLING_MONTHS = 6
+export const TOPIC_RECENT_MONTHS = 3
+export const TOPIC_BASELINE_MONTHS = 3
 
 /**
  * 近 rolling 个月拆成近期 / 基线月列表（含 toMonth）。
