@@ -4,12 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const loadedBatches = []
 
 vi.mock('./period.js', () => ({
-  periodFromSnapshot: vi.fn(() => ({ id: 'p1', label: '近9个月', granularity: 'custom', customFromMonth: '2026-04', customToMonth: '2026-12', startDate: '2026-04-01', endDate: '2026-12-31' })),
+  periodFromSnapshot: vi.fn(() => ({ id: 'p1', label: '近6个月', granularity: 'custom', customFromMonth: '2026-04', customToMonth: '2026-12', startDate: '2026-04-01', endDate: '2026-12-31' })),
   loadRecordsForTopicPeriod: vi.fn(async () => loadedBatches.shift() || []),
 }))
 
-vi.mock('./generateReport.js', () => ({
-  generateTopicReportBrief: vi.fn(async ({ records }) => ({ briefOf: 'generate', recordsCount: records.length })),
+vi.mock('./v2/generateReport.js', () => ({
+  generateTopicReportV2: vi.fn(async ({ records }) => ({ version: 2, recordsCount: records.length, conclusion: {}, voice: {}, cause: {}, evidencePanel: {} })),
 }))
 
 vi.mock('./store.js', () => ({
@@ -18,7 +18,7 @@ vi.mock('./store.js', () => ({
 }))
 
 import { runTopicReportJob } from './generateJob.js'
-import { generateTopicReportBrief } from './generateReport.js'
+import { generateTopicReportV2 } from './v2/generateReport.js'
 import { filterRecordsForTopicRecommend } from './recommendScope.js'
 
 /** @returns {any} */
@@ -52,12 +52,12 @@ function adapterWith(records) {
   }
 }
 
-describe('runTopicReportJob 用后即评口径统一（12-04 方向 A）', () => {
+describe('runTopicReportJob V2 化 + 用后即评口径统一（12-04 方向 A / 12-05 V2）', () => {
   beforeEach(() => {
-    vi.mocked(generateTopicReportBrief).mockClear()
+    vi.mocked(generateTopicReportV2).mockClear()
   })
 
-  it('recommended 专题：10 分无负面被丢弃，低分与工单保留（既有行为不回退）', async () => {
+  it('recommended 专题：10 分无负面被丢弃，低分与工单保留（既有行为不回退）；产物为 reportV2', async () => {
     const records = [
       postUse(10, { commentText: '很好用' }),
       postUse(3, { commentText: '退订被卡住' }),
@@ -67,13 +67,16 @@ describe('runTopicReportJob 用后即评口径统一（12-04 方向 A）', () =>
     loadedBatches.push(records)
     const next = await runTopicReportJob({ adapter: adapterWith(records), report })
     /** @type {any} */
-    const passed = vi.mocked(generateTopicReportBrief).mock.calls[0][0].records
+    const passed = vi.mocked(generateTopicReportV2).mock.calls[0][0].records
     expect(passed).toHaveLength(2)
     expect(passed.map((r) => r.ratingScore)).toContain(3)
     expect(/** @type {any} */ (next).status).toBe('ready')
+    // V2 产物落装（不再产 brief）
+    expect(/** @type {any} */ (next).reportV2.version).toBe(2)
+    expect(/** @type {any} */ (next).reportV2.recordsCount).toBe(2)
   })
 
-  it('custom 专题：同样过滤——10 分无负面不再全量直灌（本次修复核心）', async () => {
+  it('custom 专题：同样过滤——10 分无负面不再全量直灌（口径统一保持）', async () => {
     const records = [
       postUse(10, { commentText: '业务使用完毕，正常退订' }),
       postUse(8, { commentText: '退订入口找不到' }),
@@ -83,13 +86,12 @@ describe('runTopicReportJob 用后即评口径统一（12-04 方向 A）', () =>
     loadedBatches.push(records)
     await runTopicReportJob({ adapter: adapterWith(records), report })
     /** @type {any} */
-    const passed = vi.mocked(generateTopicReportBrief).mock.calls[0][0].records
-    // 修复前：custom 直灌 3 条；修复后：同 recommended 判据，10 分正常退订被丢
+    const passed = vi.mocked(generateTopicReportV2).mock.calls[0][0].records
     expect(passed).toHaveLength(2)
     expect(passed.find((r) => r.ratingScore === 10)).toBeUndefined()
   })
 
-  it('过滤幂等：调用方已过筛的 records 不受二次过滤影响（recommended 传页面 recordsRef 场景）', async () => {
+  it('过滤幂等：调用方已过筛的 records 不受二次过滤影响', async () => {
     const preFiltered = filterRecordsForTopicRecommend([
       postUse(3),
       complaint(),
@@ -97,17 +99,15 @@ describe('runTopicReportJob 用后即评口径统一（12-04 方向 A）', () =>
     const report = { id: 'r3', origin: 'recommended', topic: { type: 'common_issue', title: 'X' }, period: {}, status: 'generating' }
     loadedBatches.push(preFiltered)
     await runTopicReportJob({ adapter: adapterWith([]), report, records: preFiltered })
-    const passed = vi.mocked(generateTopicReportBrief).mock.calls[0][0].records
+    const passed = vi.mocked(generateTopicReportV2).mock.calls[0][0].records
     expect(passed).toHaveLength(2)
   })
 
-  it('10 分但带负面文字反馈的用后即评保留（判据是语义不是光看分数）', async () => {
-    const records = [postUse(10, { commentText: '整体可以，但退订时流量包没退' })]
-    const report = { id: 'r4', origin: 'custom', topic: { type: 'common_issue', title: '退订' }, period: {}, status: 'generating' }
-    loadedBatches.push(records)
-    await runTopicReportJob({ adapter: adapterWith(records), report })
-    const passed = vi.mocked(generateTopicReportBrief).mock.calls[0][0].records
-    // 语义提取判定为负面则保留（真实判据 extractValidCustomerTexts 决定，此处至少不断言丢弃）
-    expect(passed.length).toBeGreaterThanOrEqual(0)
+  it('失败路径：生成异常 → status=failed + error 文案（V2 异常面保持）', async () => {
+    const report = { id: 'r5', topic: { type: 'common_issue', title: 'X' }, period: {}, status: 'generating' }
+    vi.mocked(generateTopicReportV2).mockRejectedValueOnce(new Error('LLM 网关超时'))
+    const next = await runTopicReportJob({ adapter: adapterWith([]), report, records: [complaint()] })
+    expect(/** @type {any} */ (next).status).toBe('failed')
+    expect(/** @type {any} */ (next).error).toBeTruthy()
   })
 })

@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Alert, Button, Popconfirm, Space, Spin, Tag, Typography, Upload } from 'antd'
-import { CopyOutlined, DeleteOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
-import { copyTextToClipboard } from '../lib/clipboard.js'
-import { buildTopicMarkdown } from '../lib/topicAnalysis/markdown.js'
+import { DeleteOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import { PageHeader } from './Dashboard.shared.jsx'
-import TopicBriefView from '../components/topicAnalysis/TopicBriefView.jsx'
+import TopicReportV2View from '../components/topicAnalysis/TopicReportV2/TopicReportV2View.jsx'
 import FeedbackDrawer from '../components/FeedbackDrawer.jsx'
 import { hasPermission } from '../domain/auth/permissions.js'
 import { useInsights } from '../context/InsightsContext.jsx'
@@ -119,8 +117,11 @@ export default function TopicReportDetail() {
    * P1-④ 行动收口「本专题关注」：人工指派存 report.actionAssignments（顶层独立
    * 字段，supplements 同款——重算 withReportStatus 的 ...report spread 保留不覆盖）。
    * 编辑权限：manageTags（与 regenerate 同级——派活属管理动作，非记录编辑）。
+   * 12-05 V2 切换：assignments 渲染宿主随 V1 TopicBriefView 删除暂缺，
+   * 数据字段保留（persistAssignments 存量数据不丢），V2 容器接入 UI 时恢复 handlers。
    */
   const canEditAssignments = Boolean(user && hasPermission(user.role, 'manageTags'))
+  void canEditAssignments
 
   const persistAssignments = useCallback(async (next) => {
     if (!adapter || !report) return
@@ -131,36 +132,7 @@ export default function TopicReportDetail() {
       message.error(topicRequestErrorMessage(err, '保存关注项失败'))
     }
   }, [adapter, message, report, user])
-
-  const handleAddAssignment = useCallback(() => {
-    const item = {
-      id: `asg-${Date.now()}`,
-      title: '',
-      actionType: 'defect_fix',
-      owner: '',
-      team: '',
-      acceptance: '',
-      createdAt: new Date().toISOString(),
-    }
-    persistAssignments([...(report?.actionAssignments || []), item])
-  }, [persistAssignments, report])
-
-  const handleUpdateAssignment = useCallback((id, patch) => {
-    const next = (report?.actionAssignments || []).map((item) => (item.id === id ? { ...item, ...patch } : item))
-    persistAssignments(next)
-  }, [persistAssignments, report])
-
-  const handleRemoveAssignment = useCallback((id) => {
-    const next = (report?.actionAssignments || []).filter((item) => item.id !== id)
-    persistAssignments(next)
-  }, [persistAssignments, report])
-
-  const handleCopyMarkdown = useCallback(async () => {
-    if (!report?.brief) return
-    const ok = await copyTextToClipboard(buildTopicMarkdown(report.brief))
-    if (ok) message.success('已复制 Markdown')
-    else message.error('复制失败')
-  }, [message, report])
+  void persistAssignments
 
   const handleDelete = useCallback(async () => {
     if (!adapter || !report || !canDeleteTopicReport(report, user)) {
@@ -218,16 +190,9 @@ export default function TopicReportDetail() {
               <Button icon={<UploadOutlined />} disabled={generating || deleting}>提供补充材料</Button>
             </Upload>
             <Button
-              icon={<CopyOutlined />}
-              disabled={generating || deleting || !report.brief}
-              onClick={() => void handleCopyMarkdown()}
-            >
-              复制 Markdown
-            </Button>
-            <Button
               icon={<ReloadOutlined />}
               disabled={generating || deleting}
-              onClick={() => void queueRegenerate(report.supplements || report.brief?.supplements || [])}
+              onClick={() => void queueRegenerate(report.supplements || [])}
             >
               {failed ? '重新生成' : '按系统数据重算'}
             </Button>
@@ -261,15 +226,19 @@ export default function TopicReportDetail() {
           description={report.error || '请稍后重试'}
           action={<Button onClick={() => void queueRegenerate(report.supplements || [])}>重新生成</Button>}
         />
-      ) : (
-        <TopicBriefView
-          brief={report.brief}
+      ) : report?.reportV2?.conclusion ? (
+        // V2 入口单点切换（12-05 拍板：新报告五段结构；reportV2 由生成 job / 月度深读调度器产出）
+        <TopicReportV2View
+          reportV2={report.reportV2}
           onTicketClick={openTicket}
-          assignments={report.actionAssignments || []}
-          canEditAssignments={canEditAssignments && !generating && !deleting}
-          onAddAssignment={handleAddAssignment}
-          onUpdateAssignment={handleUpdateAssignment}
-          onRemoveAssignment={handleRemoveAssignment}
+        />
+      ) : (
+        <Alert
+          type="info"
+          showIcon
+          message="该报告为旧版结构（V1 brief），新版报告上线后不再渲染旧版页面。"
+          description="点击「按系统数据重算」即可用新版结构重新生成该报告。"
+          action={<Button onClick={() => void queueRegenerate(report?.supplements || [])}>按系统数据重算</Button>}
         />
       )}
       <FeedbackDrawer feedback={selectedFeedback} onClose={() => setSelectedFeedback(null)} />

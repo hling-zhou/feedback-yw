@@ -41,7 +41,7 @@ function listJsxFiles(dir) {
   return out
 }
 
-/** API 巡检前端全域文件收集 */
+/** API 巡检前端全域文件收集（12-05 扩展：+ V2 专题报告组件域——三轴规范新写文件必须守规） */
 function collectPatrolFrontendFiles() {
   /** @type {Array<{file: string, rel: string}>} */
   const out = []
@@ -51,6 +51,7 @@ function collectPatrolFrontendFiles() {
       /^src\/pages\/ApiPatrol(About)?[\w-]*\.jsx$/.test(rel)
       || /^src\/components\/apiPatrol\//.test(rel)
       || /^src\/components\/tagManagement\/ApiPatrol[\w-]*\.jsx$/.test(rel)
+      || /^src\/components\/topicAnalysis\/TopicReportV2\//.test(rel)
     ) {
       out.push({ file, rel })
     }

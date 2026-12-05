@@ -1,5 +1,5 @@
 import { topicRequestErrorMessage } from './customTopic.js'
-import { generateTopicReportBrief } from './generateReport.js'
+import { generateTopicReportV2 } from './v2/generateReport.js'
 import { loadRecordsForTopicPeriod, periodFromSnapshot } from './period.js'
 import { countTopicRecommendExclusions, filterRecordsForTopicRecommend } from './recommendScope.js'
 import { saveTopicReport } from './store.js'
@@ -24,7 +24,10 @@ export function withReportStatus(report, patch = {}) {
 }
 
 /**
- * 后台生成简报并回写报告。同一 id 不会并行跑两次。
+ * 后台生成 V2 报告并回写。同一 id 不会并行跑两次。
+ * 12-05 V2 改造：产物从 brief 改为 reportV2（五段结构），第三步 LLM 深读
+ * 由月度调度器补齐（job 内不调 LLM——保持快路径，标题/结论句由调度式深读
+ * 或后续手动触发落装）。
  * @param {{
  *   adapter: object,
  *   settings?: object,
@@ -44,24 +47,19 @@ export async function runTopicReportJob(input) {
       ? input.records
       : await loadRecordsForTopicPeriod(input.adapter, period)
     // 12-04 口径统一（用户拍板方向 A）：custom 与 recommended 同判据——
-    // 用后即评丢「10 分且无负面反馈」，投诉/咨询保留。此前 custom 分支全量直灌，
-    // 正常业务退订（满分好评）污染问题分析（先例：退订专题 4299 条里 95% 是
-    // 10 分正常退订，top1 问题类型被 666 条工单的小样本打标冒充）。
+    // 用后即评丢「10 分且无负面反馈」，投诉/咨询保留。
     const records = filterRecordsForTopicRecommend(loaded)
-    // P0-① 样本口径卡：过滤前后差值随 brief 落库（报告头透明呈现，判据单源 keepRecordForTopicRecommend）
     const scopeExclusions = countTopicRecommendExclusions(loaded)
-    const brief = await generateTopicReportBrief({
+    const reportV2 = await generateTopicReportV2({
       adapter: input.adapter,
-      settings: input.settings,
       topic: report.topic,
       records,
       period,
       periodLabel: report.period?.label || period.label,
-      supplements: report.supplements || report.brief?.supplements || [],
-      scopeExclusions,
     })
+    reportV2.scopeExclusions = scopeExclusions
     const next = withReportStatus(report, {
-      brief,
+      reportV2,
       status: 'ready',
       error: '',
     })
