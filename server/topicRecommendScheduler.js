@@ -7,8 +7,9 @@ import {
   buildRecommendCacheKey,
   saveRecommendCache,
 } from '../src/lib/topicAnalysis/recommendCache.js'
-import { recommendTopics, topRecommendCards } from '../src/lib/topicAnalysis/recommendTopics.js'
-import { polishRecommendationsWithLlm } from '../src/lib/topicAnalysis/llmRecommend.js'
+import { recommendTopics, topRecommendCards, buildClusterRepresentatives, buildLlmTopicCard, assembleRecommendCards } from '../src/lib/topicAnalysis/recommendTopics.js'
+import { clusterTopicsWithLlm } from '../src/lib/topicAnalysis/llmTopicCluster.js'
+import { splitTopicRecommendWindow } from '../src/lib/topicAnalysis/period.js'
 import { buildRollingMonthPeriod, currentYearMonth, TOPIC_ROLLING_MONTHS } from '../src/lib/topicAnalysis/period.js'
 import { loadManagedProductCatalog } from '../src/storage/productCatalogStore.js'
 import { getCatalogProducts } from '../src/lib/productCatalogLoader.js'
@@ -147,11 +148,13 @@ export async function generateTopicRecommendations(options = {}) {
     })
     let polished = topRecommendCards(candidates)
     let didLlm = false
+    // 12-05 重设计 Phase 2：LLM 语义聚题——专题定义权移交（数字禁区/id 白名单/规则复算三件套）
+    let llmTopicCount = 0
+    let representativeCount = 0
     if (candidates.length && isLlmConfigured()) {
       try {
         // 顺序铁律（12-05 时序缺口修复）：setLlmTransport 必须先于 resolveSettingsForLlm——
-        // 注入晚于解析时 llmSettingsOverride 判「服务端已配置」走 apiFetch → Node 进程
-        // 无 localStorage → 静默 false → LLM 增强静默跳过且零报错（部署端实证）。
+        // 注入晚于解析会走 apiFetch → Node 进程无 localStorage → 静默 false → 深读静默跳过。
         setLlmTransport(createLlmTransport(), { llmServerConfigured: true })
         const settings = await resolveSettingsForLlm({
           llmApiKey: resolveLlmApiKey(),
@@ -159,13 +162,26 @@ export async function generateTopicRecommendations(options = {}) {
           llmModel: resolveLlmModel(),
           llmServerConfigured: isLlmConfigured(),
         })
-        const next = await polishRecommendationsWithLlm(candidates, settings)
-        if (Array.isArray(next) && next.length) {
-          polished = topRecommendCards(next)
-          didLlm = true
+        // Phase 1 召回池 + Phase 2 聚题
+        const representatives = buildClusterRepresentatives(candidates, scoped)
+        representativeCount = representatives.length
+        if (representatives.length >= 3) {
+          const topics = await clusterTopicsWithLlm(representatives, settings)
+          if (Array.isArray(topics) && topics.length) {
+            const window = splitTopicRecommendWindow(toMonth)
+            const llmCards = topics
+              .map((topic) => buildLlmTopicCard(topic, scoped, window, period.label, []))
+              .filter(Boolean)
+            if (llmCards.length) {
+              llmTopicCount = llmCards.length
+              // Phase 3 组装：LLM 卡在前 + 规则卡重叠 ≥50% 过滤补位
+              polished = assembleRecommendCards(llmCards, candidates)
+              didLlm = true
+            }
+          }
         }
       } catch (err) {
-        console.error('[topic-recommend-scheduler] LLM polish 失败，保留规则卡:', err?.message || err)
+        console.error('[topic-recommend-scheduler] LLM 聚题失败，保留规则卡:', err?.message || err)
       }
     }
     await saveRecommendCache(storageRepository, {
@@ -191,6 +207,9 @@ export async function generateTopicRecommendations(options = {}) {
         recommendConsumed,
         cards: polished.length,
         llmPolished: didLlm,
+        // 12-05 重设计审计：LLM 语义聚题产出规模（llmTopics=0 表示降级规则卡）
+        llmTopics: llmTopicCount,
+        representativeCount,
         tracedCodeKeys: tracedIndex.codeKeys.size,
         tracedNameProductKeys: tracedIndex.nameProductKeys.size,
       },

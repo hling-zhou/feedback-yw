@@ -3,6 +3,7 @@ import { generateTopicReportV2 } from './v2/generateReport.js'
 import { loadRecordsForTopicPeriod, periodFromSnapshot } from './period.js'
 import { countTopicRecommendExclusions, filterRecordsForTopicRecommend } from './recommendScope.js'
 import { saveTopicReport } from './store.js'
+import { loadRecommendCache } from './recommendCache.js'
 
 /** @type {Set<string>} */
 const inflightIds = new Set()
@@ -36,7 +37,9 @@ export function withReportStatus(report, patch = {}) {
  * }} input
  */
 export async function runTopicReportJob(input) {
-  const report = input?.report
+  // report 是自由形态业务对象（topic/period/sourceRecommendationId 等动态字段）——
+  // any 注解放行属性访问（库内惯例，同 llmDeepRead settings 先例）
+  const report = /** @type {any} */ (input?.report)
   const id = String(report?.id || '')
   if (!id || !input.adapter) return report
   if (inflightIds.has(id)) return report
@@ -50,13 +53,30 @@ export async function runTopicReportJob(input) {
     // 用后即评丢「10 分且无负面反馈」，投诉/咨询保留。
     const records = filterRecordsForTopicRecommend(loaded)
     const scopeExclusions = countTopicRecommendExclusions(loaded)
-    const reportV2 = await generateTopicReportV2({
+    // 12-05 重设计接线：LLM 聚题卡（sourceRecommendationId 溯源）带 recordIds 时
+    // 指派集直进报告——不走关键词重匹配（契合度从聚题端保真到报告端）
+    let explicitRecordIds = null
+    if (report.sourceRecommendationId) {
+      try {
+        // 推荐缓存是自由形态对象（cards/version 等动态字段）——any 注解访问
+        const cache = /** @type {any} */ (await loadRecommendCache(input.adapter))
+        const sourceCard = (cache?.cards || []).find((card) => card.id === report.sourceRecommendationId)
+        if (Array.isArray(sourceCard?.recordIds) && sourceCard.recordIds.length) {
+          explicitRecordIds = sourceCard.recordIds.map(String)
+        }
+      } catch {
+        // 缓存读取失败 → 回退关键词匹配（报告不断供）
+      }
+    }
+    // reportV2 是动态拼装对象（scopeExclusions 为本函数附加字段）——any 注解放行
+    const reportV2 = /** @type {any} */ (await generateTopicReportV2({
       adapter: input.adapter,
       topic: report.topic,
       records,
       period,
       periodLabel: report.period?.label || period.label,
-    })
+      ...(explicitRecordIds ? { explicitRecordIds } : {}),
+    }))
     reportV2.scopeExclusions = scopeExclusions
     const next = withReportStatus(report, {
       reportV2,

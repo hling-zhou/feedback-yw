@@ -6,8 +6,8 @@ export const TOPIC_ANALYSIS_DEMO_NOTE =
 export const META_KEY_TOPIC_ANALYSIS_RUNS = 'topic_analysis_runs_v1'
 export const META_KEY_TOPIC_ANALYSIS_REPORTS = 'topic_analysis_reports_v1'
 export const META_KEY_TOPIC_ANALYSIS_RECOMMEND_CACHE = 'topic_analysis_recommend_cache_v1'
-/** 打分 / 占位 / 二级旅程 / Top20 / 满分过滤改版后 bump；3 起缓存键只含截止月，不再跟 recordsRevision */
-export const TOPIC_RECOMMEND_CACHE_VERSION = 4
+/** 打分 / 占位 / 二级旅程 / Top20 / 满分过滤改版后 bump；3 起缓存键只含截止月，不再跟 recordsRevision；5 = 12-05 语义聚题重设计（LLM 专题定义权 + 召回池/复算/组装三段） */
+export const TOPIC_RECOMMEND_CACHE_VERSION = 5
 
 /** @typedef {'customer' | 'product_issue' | 'common_issue'} TopicType */
 

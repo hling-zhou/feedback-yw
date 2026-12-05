@@ -318,12 +318,15 @@ describe('topicAnalysis', () => {
 
   it('tags chronic, worsening, cross-product and persistent customer scenarios', () => {
     // 12-06 窗口收缩：近期 3 个月（06-08）vs 基线 3 个月（03-05）。
-    // worsening 布局：基线 1 条（05）+ 近期 3 条（07×2/08），近期明显加重。
+    // worsening 布局：基线 3 条（03/04/05 各 1，月均 1——12-05 基线下限拍板后
+    // 月均 <1 不判加重，旧种子「基线 1 条」归 emerging）+ 近期 3 条（07×2/08）。
     // chronic 用 EIP 带宽限速既有 fixture（基线+近期都有 → 长期持续）。
     const records = [
       ticket({ id: 'c1', importMonth: '2026-03', sentiment: 'negative' }),
       ticket({ id: 'c2', importMonth: '2026-05', sentiment: 'negative' }),
       ticket({ id: 'c3', importMonth: '2026-07', sentiment: 'negative' }),
+      ticket({ id: 'w0', importMonth: '2026-03', product: '云主机', problemType: '控制台卡顿' }),
+      ticket({ id: 'w0b', importMonth: '2026-04', product: '云主机', problemType: '控制台卡顿' }),
       ticket({ id: 'w1', importMonth: '2026-05', product: '云主机', problemType: '控制台卡顿' }),
       ticket({ id: 'w2', importMonth: '2026-07', product: '云主机', problemType: '控制台卡顿', sentiment: 'negative' }),
       ticket({ id: 'w3', importMonth: '2026-07', product: '云主机', problemType: '控制台卡顿', sentiment: 'negative' }),

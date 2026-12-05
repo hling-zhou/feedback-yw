@@ -110,4 +110,38 @@ describe('runTopicReportJob V2 化 + 用后即评口径统一（12-04 方向 A /
     expect(/** @type {any} */ (next).status).toBe('failed')
     expect(/** @type {any} */ (next).error).toBeTruthy()
   })
+
+  it('12-05 重设计接线：推荐卡带 recordIds → explicitRecordIds 传入报告生成（不重匹配）', async () => {
+    // 推荐缓存里有带 recordIds 的 LLM 聚题卡
+    const cacheAdapter = {
+      ...adapterWith([]),
+      getMeta: async (key) => key?.includes?.('recommend_cache')
+        ? { cards: [{ id: 'llm-topic-1', recordIds: ['rec-a', 'rec-b', 'rec-c'] }] }
+        : { version: 1, reports: [] },
+    }
+    const report = {
+      id: 'r6',
+      origin: 'recommended',
+      sourceRecommendationId: 'llm-topic-1',
+      topic: { type: 'common_issue', title: 'X' },
+      period: {},
+      status: 'generating',
+    }
+    await runTopicReportJob({ adapter: cacheAdapter, report, records: [complaint()] })
+    const call = vi.mocked(generateTopicReportV2).mock.calls[0][0]
+    expect(call.explicitRecordIds).toEqual(['rec-a', 'rec-b', 'rec-c'])
+  })
+
+  it('12-05 接线：无 sourceRecommendationId 或缓存无该卡 → 不传 explicitRecordIds（关键词匹配保持）', async () => {
+    const report = {
+      id: 'r7',
+      origin: 'custom',
+      topic: { type: 'common_issue', title: 'X' },
+      period: {},
+      status: 'generating',
+    }
+    await runTopicReportJob({ adapter: adapterWith([]), report, records: [complaint()] })
+    const call = vi.mocked(generateTopicReportV2).mock.calls[0][0]
+    expect(call.explicitRecordIds).toBeUndefined()
+  })
 })

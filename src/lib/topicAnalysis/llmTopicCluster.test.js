@@ -1,0 +1,96 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  TOPIC_CLUSTER_MAX_TOPICS,
+  TOPIC_CLUSTER_MIN_RECORDS,
+  applyClusterResult,
+  buildClusterPayload,
+  clusterTopicsWithLlm,
+} from './llmTopicCluster.js'
+
+/**
+ * LLM 语义聚题契约测试（12-05 拍板：专题定义权移交 LLM）。
+ * 三件套红绿锁定：数字禁区 / id 白名单 / 规模约束。
+ */
+
+const REPRESENTATIVES = [
+  { id: 'r1', product: '弹性公网IP', problemKey: '带宽限速', quote: '申请 500M 带宽被限速，业务受影响。' },
+  { id: 'r2', product: '弹性公网IP', problemKey: '带宽限速', quote: '带宽调整后限速没解除。' },
+  { id: 'r3', product: '弹性公网IP', problemKey: '带宽限速', quote: '升级带宽之后还是被限。' },
+  { id: 'r4', product: '云主机', problemKey: '性能问题', quote: '云主机卡顿严重，影响部署。' },
+  { id: 'r5', product: '云主机', problemKey: '性能问题', quote: '开机后响应极慢。' },
+  { id: 'r6', product: '云主机', problemKey: '性能问题', quote: 'CPU 跑满后系统假死。' },
+]
+
+describe('llmTopicCluster 契约', () => {
+  it('数字禁区：payload 无任何计数对象——只有 id/产品/问题键/原话', () => {
+    const payload = buildClusterPayload(REPRESENTATIVES)
+    expect(payload.records.length).toBe(6)
+    const row = payload.records[0]
+    expect(Object.keys(row).sort()).toEqual(['id', 'problemKey', 'product', 'quote'])
+    // 无计数键形态
+    expect(JSON.stringify(payload)).not.toMatch(/"(count|negative|sampleSize|score|monthCounts)"/)
+  })
+
+  it('id 白名单：白名单外 id 剔除；同记录只归先出现的题', () => {
+    const out = applyClusterResult({
+      topics: [
+        { title: '带宽限速未解除', angle: '从限速策略核查切入', recordIds: ['r1', 'r2', 'r3', 'FAKE-ID'] },
+        { title: '重复指派测试题', angle: '重复记录应被剔除', recordIds: ['r1', 'r4', 'r5'] },
+        { title: '云主机性能劣化', angle: '从资源调度排查', recordIds: ['r4', 'r5', 'r6'] },
+      ],
+    }, REPRESENTATIVES)
+    expect(out).toBeTruthy()
+    // 第二题（重复指派后仅 2 条唯一）被丢弃 → 剩 2 题
+    expect(out.length).toBe(2)
+    // 白名单外剔除 → 第一题只有 3 条
+    expect(out[0].recordIds).toEqual(['r1', 'r2', 'r3'])
+    // r1 已被第一题占用 → 第二题实际拿到 r4/r5（不足 3 条被丢弃）
+    expect(out.find((t) => t.title === '重复指派测试题')).toBeUndefined()
+    // 第三题 r4/r5/r6 正常
+    expect(out[1].recordIds).toEqual(['r4', 'r5', 'r6'])
+  })
+
+  it('规模约束：每题 ≥3 条、≤30 条；上限 12 题；掉题丢弃返回 null', () => {
+    // <3 条的题丢弃
+    const tooFew = applyClusterResult({
+      topics: [{ title: '孤题', angle: '', recordIds: ['r1', 'r2'] }],
+    }, REPRESENTATIVES)
+    expect(tooFew).toBe(null)
+
+    // >30 条截断
+    const bigIds = Array.from({ length: 50 }, (_, i) => REPRESENTATIVES[i % 6].id)
+    // 去重前 50 个引用但只有 6 个唯一 id——构造不了 30+唯一，改用直接验证常量
+    expect(TOPIC_CLUSTER_MIN_RECORDS).toBe(3)
+    expect(applyClusterResult({
+      topics: [{ title: '全量题', angle: '', recordIds: bigIds }],
+    }, REPRESENTATIVES)[0].recordIds.length).toBe(6)
+
+    // 上限 12 题
+    const manyTopics = Array.from({ length: 20 }, (_, i) => ({
+      title: `题${i}`, angle: '', recordIds: [`r${(i % 2) + 1}`, `r${(i % 2) + 4}`, 'r6'],
+    }))
+    const capped = applyClusterResult({ topics: manyTopics }, REPRESENTATIVES)
+    expect(capped.length).toBeLessThanOrEqual(TOPIC_CLUSTER_MAX_TOPICS)
+  })
+
+  it('LLM 不可用 → null（调用方降级规则卡不造假）', async () => {
+    const out = await clusterTopicsWithLlm(REPRESENTATIVES, { llmServerConfigured: false })
+    expect(out).toBe(null)
+  })
+
+  it('产物全非法（空 topics / 非 JSON）→ null', () => {
+    expect(applyClusterResult({ topics: [] }, REPRESENTATIVES)).toBe(null)
+    expect(applyClusterResult({ foo: 1 }, REPRESENTATIVES)).toBe(null)
+    expect(applyClusterResult(null, REPRESENTATIVES)).toBe(null)
+  })
+
+  it('标题超长截断 ≤20 字、视角 ≤60 字', () => {
+    const longTitle = '这是一个超过二十个字的超长标题应该被截断到二十字以内'
+    const longAngle = '视角'.repeat(40)
+    const out = applyClusterResult({
+      topics: [{ title: longTitle, angle: longAngle, recordIds: ['r1', 'r2', 'r3'] }],
+    }, REPRESENTATIVES)
+    expect(out[0].title.length).toBeLessThanOrEqual(20)
+    expect(out[0].angle.length).toBeLessThanOrEqual(60)
+  })
+})

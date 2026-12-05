@@ -120,3 +120,43 @@ describe('generateTopicReportV2 二次拉取（保护三则）', () => {
     expect(called).toBe(false)
   })
 })
+
+describe('generateTopicReportV2 explicitRecordIds（12-05 聚题指派集直进）', () => {
+  it('指派集外的记录不进报告——id 交集过滤取代关键词匹配', async () => {
+    const records = [
+      makeRecord('in-1', { importMonth: '2026-10', problemType: '带宽限速' }),
+      makeRecord('in-2', { importMonth: '2026-11', problemType: '带宽限速' }),
+      makeRecord('in-3', { importMonth: '2026-11', problemType: '带宽限速' }),
+      // 交集外：id 不在指派集——即使关键词完全匹配也被排除（聚题指派保真）
+      makeRecord('out-1', { importMonth: '2026-10', problemType: '带宽限速' }),
+    ]
+    const report = await generateTopicReportV2({
+      topic,
+      records,
+      explicitRecordIds: ['in-1', 'in-2', 'in-3'],
+    })
+    expect(report.voice.total).toBe(3)
+    expect(report.voice.matchedRecordIds).toEqual(['in-1', 'in-2', 'in-3'])
+  })
+
+  it('full 二次拉取形态下同样不打回关键词匹配（explicit 时 reMatched 跳过）', async () => {
+    const fullRecords = [
+      makeRecord('in-1', { importMonth: '2026-10', rawText: '指派集内原文' }),
+      makeRecord('in-2', { importMonth: '2026-11', rawText: '指派集内原文2' }),
+      makeRecord('in-3', { importMonth: '2026-11', rawText: '指派集内原文3' }),
+    ]
+    const adapter = {
+      async listRecordsByIds(ids) {
+        return fullRecords.filter((r) => ids.includes(String(r.id)))
+      },
+    }
+    const report = await generateTopicReportV2({
+      adapter,
+      topic,
+      records: fullRecords,
+      explicitRecordIds: ['in-1', 'in-2', 'in-3'],
+    })
+    expect(report.corpus).toBe('full')
+    expect(report.fullRecordCount).toBe(3)
+  })
+})

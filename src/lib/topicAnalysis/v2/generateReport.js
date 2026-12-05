@@ -43,6 +43,7 @@ export async function loadFullRecordsForEvidence(adapter, ids) {
  *   period?: object | null,
  *   periodLabel?: string,
  *   actionItems?: object[],
+ *   explicitRecordIds?: string[],
  * }} input
  * @returns {Promise<{
  *   version: 2,
@@ -58,8 +59,18 @@ export async function loadFullRecordsForEvidence(adapter, ids) {
  */
 export async function generateTopicReportV2(input) {
   const topic = input.topic
-  const records = Array.isArray(input.records) ? input.records : []
   const periodLabel = input.periodLabel || '近6个月'
+
+  // 12-05 重设计接线：LLM 聚题卡带 explicitRecordIds 时按 id 直取——不走
+  // recordMatchesTopic 关键词重匹配（重匹配会按规则键重新圈记录，把「语义聚题」
+  // 的指派结果打回运营分类形态，契合度问题从后门回来）。id 交集外的记录忽略。
+  const explicitIds = Array.isArray(input.explicitRecordIds)
+    ? new Set(input.explicitRecordIds.map(String).filter(Boolean))
+    : null
+  const allRecords = Array.isArray(input.records) ? input.records : []
+  const records = explicitIds
+    ? allRecords.filter((row) => explicitIds.has(String((/** @type {any} */ (row))?.id || '')))
+    : allRecords
 
   let voice = collectVoiceEvidence({
     topic,
@@ -67,14 +78,17 @@ export async function generateTopicReportV2(input) {
     period: input.period,
   })
 
-  // matched 子集二次拉 full 语料（保护三则内静默降级）
+  // matched 子集二次拉 full 语料（保护三则内静默降级）——explicitRecordIds 形态下
+  // matched 即指派集，reMatched 过滤跳过（同上：不打回关键词匹配）
   /** @type {'full' | 'list'} */
   let corpus = 'list'
   let fullRecordCount = 0
   const fullRecords = await loadFullRecordsForEvidence(input.adapter, voice.matchedRecordIds)
   if (fullRecords.length) {
     // full 投影重建引语与月计数——匹配判据不变（同一批 id），语料升级零匹配漂移
-    const reMatched = fullRecords.filter((record) => recordMatchesTopic(record, topic))
+    const reMatched = explicitIds
+      ? fullRecords
+      : fullRecords.filter((record) => recordMatchesTopic(record, topic))
     if (reMatched.length) {
       voice = collectVoiceEvidence({
         topic,

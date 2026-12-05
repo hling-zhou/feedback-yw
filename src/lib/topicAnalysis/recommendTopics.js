@@ -23,6 +23,7 @@ import {
   normalizeIdentityText,
 } from './customerIdentity.js'
 import { filterRecordsForTopicRecommend } from './recommendScope.js'
+import { TOPIC_CLUSTER_MIN_RECORDS } from './llmTopicCluster.js'
 import { FEEDBACK_REASON_PLACEHOLDERS } from '../postUseRating/reasonTaxonomy.js'
 import { buildFeedbacksTicketFilterHref } from '../feedbackFilters.js'
 
@@ -33,6 +34,13 @@ const SKIP_PROBLEM_KEYS = new Set([
   '未识别环节',
   '未识别子环节',
   '未知环节',
+  // 12-05 生产实证：SKIP 白名单缺「无法识别」变体 → 242 条占位记录聚成
+  // 「共性问题 · 无法识别」假专题（problemType 列的占位输出形态）
+  '无法识别',
+  '未提供',
+  // 同日生产实证：customerName 列占位「客户未提供」→ 194 条聚成
+  // 「客户 · 客户未提供」假客户专题（isDirtyCustomerName 整词匹配走本表）
+  '客户未提供',
   ...FEEDBACK_REASON_PLACEHOLDERS,
 ])
 const OPEN_ACTION_STATUSES = new Set(['pending_evaluation', 'in_progress', 'suspended'])
@@ -249,7 +257,10 @@ export function analyzeTopicGroup(rows, window, topic, actionItems = []) {
   /** @type {string[]} */
   const scenarios = []
   if (monthCount >= 3 && recentCount > 0) scenarios.push('chronic')
-  if (recentCount >= 3 && baselineAvg > 0 && recentAvg >= baselineAvg * 1.5) scenarios.push('worsening')
+  // worsening 基线下限（12-05 拍板 Phase 0）：基线月均 < 1 条时倍数无意义
+  //（生产实据：「近期月均约为基线的 221.3 倍」来自基线 0.45 条/月）——
+  // 基线过低不算「加重」，该场景归 emerging 承接
+  if (recentCount >= 3 && baselineAvg >= 1 && recentAvg >= baselineAvg * 1.5) scenarios.push('worsening')
   if (baselineCount <= 1 && recentCount >= 3) scenarios.push('emerging')
   if (products.size >= 2 && rows.length >= 3) scenarios.push('cross_product')
   if (topic.type === 'customer' && (negative >= 3 || negativeMonths.size >= 2)) scenarios.push('customer_persistent')
@@ -500,6 +511,114 @@ export function mergeRecommendCards(cards) {
     mergeIds: list.slice(1).map((card) => card.id),
     intro: primary.intro,
   }, rows, analysis, primary.periodLabel)
+}
+
+/**
+ * ============ 12-05 重设计：LLM 语义聚题三段（召回池 → 聚题 → 复算落卡）============
+ * 设计背景：规则分组键（problemType 运营分类）与语义主题错位——专题名与引语两张皮
+ * （生产实证）。专题定义权移交 LLM，但数字永不经过 LLM 之手：
+ * 召回池选记录、LLM 只做语义聚题、落卡统计全部规则层复算。
+ */
+
+const CLUSTER_POOL_LIMIT = 15
+const CLUSTER_POOL_REPRESENTATIVES = 30
+const CLUSTER_TOTAL_REPRESENTATIVES = 300
+
+/**
+ * Phase 1 召回池：从规则卡取前 N 池的代表记录（负向/加急/跨月优先），池间去重。
+ * @param {object[]} cards 规则候选卡（含 records）
+ * @param {object[]} allRecords 全量过滤后记录（id 索引用）
+ * @returns {Array<{ id: string, product: string, problemKey: string, quote: string }>}
+ */
+export function buildClusterRepresentatives(cards, allRecords) {
+  // allRecords 是自由形态反馈记录（id/product 等动态字段）——any 注解放行
+  const byId = new Map((/** @type {any[]} */ (allRecords || [])).map((row) => [String(row?.id || ''), row]))
+  const seen = new Set()
+  /** @type {Array<{ id: string, product: string, problemKey: string, quote: string }>} */
+  const out = []
+  // cards 是自由形态推荐卡（score/sampleSize/records 动态字段）——any 注解放行比较访问
+  const poolCards = /** @type {any[]} */ (cards || [])
+    .sort((a, b) => (b.score - a.score) || (b.sampleSize - a.sampleSize))
+    .slice(0, CLUSTER_POOL_LIMIT)
+  for (const card of poolCards) {
+    if (out.length >= CLUSTER_TOTAL_REPRESENTATIVES) break
+    // 池内代表选择：负向/加急优先，其次跨月分布
+    const rows = [...(card.records || [])]
+    const cardMonths = new Set(rows.map((r) => recordMonthKey(r)))
+    const scored = rows.map((row) => {
+      let weight = 0
+      if (isNegativeRecord(row)) weight += 2
+      if (isHighSeverityRecord(row)) weight += 3
+      if (cardMonths.size > 1 && recordMonthKey(row)) weight += 1
+      return { row, weight }
+    }).sort((a, b) => b.weight - a.weight)
+    let takenForCard = 0
+    for (const { row } of scored) {
+      if (out.length >= CLUSTER_TOTAL_REPRESENTATIVES || takenForCard >= CLUSTER_POOL_REPRESENTATIVES) break
+      const id = String(row?.id || '')
+      if (!id || seen.has(id) || !byId.has(id)) continue
+      seen.add(id)
+      takenForCard += 1
+      out.push({
+        id,
+        product: recordProductName(row),
+        problemKey: recordProblemKey(row),
+        quote: compactText(row.customerQuote || row.painPoint || row.problemSummary || row.commentText || row.lowScoreReason || row.rawText || row.customerRequest || '').slice(0, 200),
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * Phase 3 复算落卡：按 LLM 指派的记录集全量重算统计（数字不经过 LLM）。
+ * @param {{ title: string, angle: string, recordIds: string[] }} topic LLM 聚题产物
+ * @param {object[]} allRecords 全量过滤后记录
+ * @param {{ recent: string[], baseline: string[] }} window
+ * @param {string} periodLabel
+ * @param {object[]} actionItems
+ */
+export function buildLlmTopicCard(topic, allRecords, window, periodLabel, actionItems) {
+  // allRecords 是自由形态反馈记录（id 为聚题指派引用键）——any 注解放行
+  const byId = new Map((/** @type {any[]} */ (allRecords || [])).map((row) => [String(row?.id || ''), row]))
+  const rows = (topic.recordIds || []).map((id) => byId.get(String(id))).filter(Boolean)
+  if (rows.length < TOPIC_CLUSTER_MIN_RECORDS) return null
+  const products = new Set(rows.map(recordProductName).filter(Boolean))
+  const type = products.size <= 1 ? 'product_issue' : 'common_issue'
+  const product = products.size === 1 ? [...products][0] : ''
+  const card = {
+    id: `llm:${topic.title}`,
+    type,
+    title: topic.title,
+    product,
+    problemKey: '',
+    query: topic.title,
+    llmGenerated: true,
+    angle: topic.angle || '',
+  }
+  const analysis = analyzeTopicGroup(rows, window, card, actionItems)
+  const intro = topic.angle
+    ? `${periodLabel || '近6个月'}${product ? `「${product}」` : ''}「${topic.title}」相关反馈 ${rows.length} 条。`
+    : `${periodLabel || '近6个月'}「${topic.title}」相关反馈 ${rows.length} 条。`
+  return decorateCard({ ...card, intro }, rows, analysis, periodLabel)
+}
+
+/**
+ * 组装最终推荐列表：LLM 卡在前（llmGenerated 徽标）+ 规则卡记录重叠 ≥50% 过滤后补位。
+ * @param {object[]} llmCards
+ * @param {object[]} ruleCards
+ * @param {number} limit
+ */
+export function assembleRecommendCards(llmCards, ruleCards, limit = MAX_TOPIC_RECOMMENDATIONS) {
+  // 推荐卡是自由形态对象（recordIds 为聚题指派产物）——any 注解放行
+  const llmIds = new Set((llmCards || []).flatMap((card) => ((/** @type {any} */ (card)).recordIds || []).map(String)))
+  const fillers = (ruleCards || []).filter((card) => {
+    const ids = ((/** @type {any} */ (card)).recordIds || []).map(String)
+    if (!ids.length) return true
+    const overlap = ids.filter((id) => llmIds.has(id)).length
+    return overlap / ids.length < 0.5
+  })
+  return [...(llmCards || []), ...fillers].slice(0, limit)
 }
 
 /**

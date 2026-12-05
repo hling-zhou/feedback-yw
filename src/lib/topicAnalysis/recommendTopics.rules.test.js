@@ -335,4 +335,77 @@ describe('recommendTopics rules', () => {
     expect(compact.every((card) => card.records == null)).toBe(true)
     expect(compact.some((card) => (card.recordIds || []).includes('a1'))).toBe(true)
   })
+
+  // 12-05 Phase 0 数据卫生：生产实据——「共性问题 · 无法识别」242 条假专题
+  //（problemType 占位变体漏网 SKIP_PROBLEM_KEYS）
+  it('skips「无法识别」problemType placeholder variant (12-05 生产实证)', () => {
+    const cards = recommendTopics({
+      toMonth: '2026-08',
+      records: [
+        ticket({ id: 'u1', problemType: '无法识别' }),
+        ticket({ id: 'u2', problemType: '无法识别' }),
+        ticket({ id: 'u3', product: '云主机', problemType: '无法识别' }),
+      ],
+    })
+    expect(cards.some((card) => card.title.includes('无法识别'))).toBe(false)
+  })
+
+  // 12-05 Phase 0 数据卫生：生产实据——「客户 · 客户未提供」194 条假客户专题
+  //（customerName 占位值漏网 isDirtyCustomerName）
+  it('skips「客户未提供」customer name placeholder (12-05 生产实证)', () => {
+    const cards = recommendTopics({
+      toMonth: '2026-08',
+      records: [
+        ticket({
+          id: 'c1',
+          customerName: '客户未提供',
+          customerCode: '',
+          sourceColumns: { 集团名称: '客户未提供' },
+          importMonth: '2026-08',
+        }),
+        ticket({
+          id: 'c2',
+          customerName: '客户未提供',
+          customerCode: '',
+          sourceColumns: { 集团名称: '客户未提供' },
+          importMonth: '2026-07',
+        }),
+      ],
+    })
+    expect(cards.some((card) => card.type === 'customer' && card.title.includes('客户未提供'))).toBe(false)
+  })
+
+  // 12-05 Phase 0：worsening 基线下限——基线月均 < 1 条时倍数无意义
+  //（生产实据：「基线的 221.3 倍」来自基线 0.45 条/月），不判加重
+  it('worsening requires baseline monthly avg >= 1 (221 倍无意义数字消灭)', () => {
+    // 近期 3 条 + 基线仅 1 条（月均 0.33）→ 不是 worsening（低基线归 emerging 承接）
+    const lowBaseline = recommendTopics({
+      toMonth: '2026-08',
+      records: [
+        ticket({ id: 'w1', problemType: '时延问题' }),
+        ticket({ id: 'w2', problemType: '时延问题' }),
+        ticket({ id: 'w3', problemType: '时延问题', importMonth: '2026-07' }),
+        ticket({ id: 'w4', problemType: '时延问题', importMonth: '2026-06' }),
+      ],
+    })
+    const lowCard = lowBaseline.find((card) => card.title.includes('时延问题'))
+    expect(lowCard.scenarios).not.toContain('worsening')
+    // 基线月均 2 条 → worsening 正常判定
+    const solidBaseline = recommendTopics({
+      toMonth: '2026-08',
+      records: [
+        ticket({ id: 's1', problemType: '时延问题' }),
+        ticket({ id: 's2', problemType: '时延问题' }),
+        ticket({ id: 's3', problemType: '时延问题' }),
+        ticket({ id: 's4', problemType: '时延问题', importMonth: '2026-05' }),
+        ticket({ id: 's5', problemType: '时延问题', importMonth: '2026-05' }),
+        ticket({ id: 's6', problemType: '时延问题', importMonth: '2026-05' }),
+        ticket({ id: 's7', problemType: '时延问题', importMonth: '2026-06' }),
+        ticket({ id: 's8', problemType: '时延问题', importMonth: '2026-06' }),
+        ticket({ id: 's9', problemType: '时延问题', importMonth: '2026-06' }),
+      ],
+    })
+    const solidCard = solidBaseline.find((card) => card.title.includes('时延问题'))
+    expect(solidCard.scenarios).toContain('worsening')
+  })
 })
