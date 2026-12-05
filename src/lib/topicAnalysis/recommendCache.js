@@ -45,6 +45,7 @@ export async function loadRecommendCache(adapter) {
  *   toMonth?: string,
  *   llmPolished?: boolean,
  *   cards: object[],
+ *   killedByLlm?: { id: string, title: string, reason: string }[],
  * }} payload
  */
 export async function saveRecommendCache(adapter, payload) {
@@ -56,6 +57,8 @@ export async function saveRecommendCache(adapter, payload) {
     toMonth: payload.toMonth || '',
     llmPolished: Boolean(payload.llmPolished),
     cards: compactRecommendCardsForCache(payload.cards || []),
+    // 阶段 D：LLM 杀死专题的审计明细（人工复核通道），与 cards 同缓存持久化
+    killedByLlm: Array.isArray(payload.killedByLlm) ? payload.killedByLlm : [],
     savedAt: new Date().toISOString(),
   })
 }

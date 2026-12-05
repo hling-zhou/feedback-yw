@@ -2152,7 +2152,7 @@ function CardGrid({ items, onSelect, postUseMode = false }) {
               <Typography.Paragraph type="secondary" className="!mb-0 !mt-2 line-clamp-3 !text-xs">
                 {snippet}
               </Typography.Paragraph>
-              <Typography.Text type="secondary" className="mt-3 block text-[10px]">
+              <Typography.Text type="secondary" className="mt-3 block text-xs">
                 {fb.importMonth || '未知月份'} · {fb.customerName || fb.customerCode || '—'}
               </Typography.Text>
             </div>
@@ -2196,7 +2196,7 @@ function CardGrid({ items, onSelect, postUseMode = false }) {
               确立举措：{getEstablishedActionDisplay(fb)}
             </Typography.Paragraph>
           )}
-          <Typography.Text type="secondary" className="mt-3 block text-[10px]">
+          <Typography.Text type="secondary" className="mt-3 block text-xs">
             {fb.ticketId || '—'} · {fb.importMonth || '未知月份'} · {fb.product || '—'}
             {fb.productSpec && fb.productSpec !== fb.product ? ` / ${fb.productSpec}` : ''} ·{' '}
             {fb.resourcePool || '—'}

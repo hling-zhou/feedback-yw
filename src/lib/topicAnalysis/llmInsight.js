@@ -54,9 +54,26 @@ function buildInsightPayload(brief) {
     ruleAttribution: brief.decision?.attribution?.text,
     trend: analysis.quantitative?.trend,
     concentrationNote: analysis.quantitative?.concentrationNote,
-    comparisons: analysis.comparisons
-      ? (analysis.comparisons.rows || []).map((row) => row.text)
-      : [],
+    // 对比信号（撤章后直取 signalPack 原始数据，12-05）：不再依赖已删的
+    // analysis.comparisons 章产物——LLM 只拿句柄级摘要，不碰数字复述。
+    comparisons: (() => {
+      const cmp = pack.comparisons
+      if (!cmp) return []
+      const parts = []
+      if (cmp.productBaseline?.sampleSize) {
+        parts.push(`同产品其他问题近期月均 ${Number(cmp.productBaseline.recentAvg || 0).toFixed(1)} 条（样本 ${cmp.productBaseline.sampleSize}）`)
+      }
+      if (cmp.monthOverMonth?.length) {
+        parts.push(`月环比最近 ${cmp.monthOverMonth.length} 个月明细可用`)
+      }
+      if (cmp.customerMix?.distinctCustomerCount) {
+        parts.push(`涉及 ${cmp.customerMix.distinctCustomerCount} 个不同客户${cmp.customerMix.highValueCount ? `，其中高价值 ${cmp.customerMix.highValueCount} 条` : ''}`)
+      }
+      if (cmp.sourceResonance?.rows?.length) {
+        parts.push(`来源共振 ${cmp.sourceResonance.rows.length} 个渠道`)
+      }
+      return parts
+    })(),
     scenarioLabels: brief.topic?.scenarioLabels || [],
     hypotheses: (why.hypotheses?.items || []).map((item) => ({
       id: item.id,

@@ -142,4 +142,20 @@ describe('UI 规范守卫（apiPatrol 前端全域 · 11-07 复盘产物）', ()
     }
     expect(violations).toEqual([])
   })
+
+  // ④ 字号下限（12-05 三轴规范 · 信息层级拍板）：正文/标签最小 12px——
+  // text-[11px]/text-[10px] 任意字号与 recharts fontSize={10}/{11} 均违规
+  // （先例：TopicBriefView QuoteRow text-[11px] 与 XAxis fontSize={10} 随五段重写清零）。
+  const FONT_SIZE_FLOOR_PATTERN = /text-\[1[01]px\]|fontSize=\{1[01]\}/
+  it('④ 字号硬下限：前端源码不得出现 text-[11px]/[10px] 与 recharts fontSize={10}/{11}', () => {
+    /** @type {Array<{ file: string, line: number, line2: string }>} */
+    const violations = []
+    for (const { file, rel } of [...files, ...pageFiles]) {
+      const lines = readFileSync(file, 'utf8').split('\n')
+      lines.forEach((line, i) => {
+        if (FONT_SIZE_FLOOR_PATTERN.test(line)) violations.push({ file: rel, line: i + 1, line2: line.trim().slice(0, 80) })
+      })
+    }
+    expect(violations).toEqual([])
+  })
 })

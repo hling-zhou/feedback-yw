@@ -116,45 +116,51 @@ describe('TopicBriefView 金字塔三层渲染', () => {
     expect(html).not.toContain('ant-collapse-content')
   })
 
-  it('L2 洞察层保留机制链条与竞争假说正文', () => {
+  it('L2 洞察层保留机制链条与其他可能原因正文（12-05 五段重写契约）', () => {
     const html = render(evidenceBrief())
-    expect(html).toContain('发生了什么')
-    expect(html).toContain('为什么发生（假设）')
+    expect(html).toContain('客户在说什么')
+    expect(html).toContain('为什么发生')
     expect(html).toContain('机制链条')
-    expect(html).toContain('竞争假说')
-    expect(html).toContain('建议')
+    expect(html).toContain('其他可能原因')
+    expect(html).toContain('建议怎么办')
+    expect(html).toContain('证据与数据')
   })
 
-  it('P2 前降级态：无 comparisons 时「哪里不一样」区块整块不出现', () => {
+  it('P2 撤章契约：comparisons 不再独立成章，环比明细归位⑤compare 面板', () => {
     const html = render(evidenceBrief())
+    // 「哪里不一样」章与 comparisons id 彻底消失
     expect(html).not.toContain('哪里不一样')
+    expect(html).not.toContain('id="comparisons"')
+    // 归位信号仍在：⑤ compare 面板标题（受控 Collapse 折叠态渲染标题）
+    expect(html).toContain('环比与对比明细')
   })
 
-  it('P2 正向：有 comparisons 时「哪里不一样」章渲染 headline 与 sparse 标注', () => {
-    // ensureTopicAnalysis 守卫：analysis 需含 quantitative + whyHappened 才透传（否则整体重建刷掉 comparisons）
-    const analysisBase = { quantitative: {}, whyHappened: {} }
+  it('P2 正向：signalPack.comparisons 供数 → ①严重度行占比 + ⑤环比明细 + 导入尖峰打标', () => {
     const html = render(evidenceBrief({
-      analysis: {
-        ...analysisBase,
+      signalPack: {
+        sample: { total: 12, negative: 5, productCount: 2, expectationRate: 0.2, expectationCount: 2, quoteCount: 2 },
         comparisons: {
-          headline: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.0 条的 3.0 倍，显著突出。',
-          rows: [
-            { key: 'product_baseline', label: '对比同产品其他问题', text: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.0 条的 3.0 倍，显著突出。', sparse: false },
-            { key: 'customer_mix', label: '客户构成', text: '高价值客户（金牌/银牌）2 条，占 17%；涉及 2 个不同客户。' },
-            { key: 'month_over_month', label: '月环比', text: '2026-08 3 条（+1）；2026-07 2 条（-1）。' },
-            { key: 'source_resonance', label: '来源共振', text: '多来源同时出现：投诉工单 8 条（负向 63%）；咨询工单 4 条（负向 25%）。' },
+          recentAvg: 3,
+          topicRecentCount: 6,
+          productBaseline: { sampleSize: 24, recentAvg: 1.2, recentCount: 24, sparse: false },
+          monthOverMonth: [
+            { month: '2026-08', prev: '2026-07', count: 3, delta: 1, importBatchArtifact: true },
+            { month: '2026-09', prev: '2026-08', count: 2, delta: -1, importBatchArtifact: false },
           ],
-          sourceIds: ['r1', 'r2'],
+          customerMix: { highValueCount: 2, highValueRate: 2 / 12, distinctCustomerCount: 2 },
+          sourceResonance: { rows: [] },
         },
+        analysis: { scenarios: ['worsening'], keyCustomer: true, monthCounts: { '2026-05': 3, '2026-06': 4, '2026-07': 2, '2026-08': 3 }, recentAvg: 3, baselineAvg: 1 },
+        dimensions: {},
+        quoteClusters: [],
+        crossTabs: {},
+        inventory: { openCount: 1, doneCount: 0, stoppedCount: 0, open: [] },
       },
     }))
-    expect(html).toContain('id="comparisons"')
-    expect(html).toContain('哪里不一样')
-    expect(html).toContain('显著突出')
-    expect(html).toContain('对比同产品其他问题')
-    expect(html).toContain('来源共振')
-    // sparse 行标注（本用例 rows[0] sparse=false，标注不出现）
-    expect(html).not.toContain('基线样本不足')
+    // ①严重度行：占比归位（6/(6+24)=20%）
+    expect(html).toContain('占同产品')
+    expect(html).toContain('20%')
+    expect(html).toContain('环比与对比明细')
   })
 
   it('P3 正向：有 insight 时 AI 角标 + AI 结论 + 语义簇标签出现，无 insight 时规则形态', () => {
@@ -198,21 +204,27 @@ describe('TopicBriefView 金字塔三层渲染', () => {
     expect(withoutInsight).toContain('弹性公网IP在调整带宽时遇到带宽限速')
   })
 
-  it('P2 sparse 基线：标注「基线样本不足，仅作方向参考」出现', () => {
+  it('P2 sparse 基线：signalPack 稀疏基线 → ①占比行带「基线样本不足」提示', () => {
     const html = render(evidenceBrief({
-      analysis: {
-        quantitative: {},
-        whyHappened: {},
+      signalPack: {
+        sample: { total: 12, negative: 5, productCount: 2, expectationRate: 0.2, expectationCount: 2, quoteCount: 2 },
         comparisons: {
-          headline: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.0 条的 3.0 倍。',
-          rows: [
-            { key: 'product_baseline', label: '对比同产品其他问题', text: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.0 条的 3.0 倍。', sparse: true },
-          ],
-          sourceIds: ['r1'],
+          recentAvg: 3,
+          topicRecentCount: 6,
+          productBaseline: { sampleSize: 3, recentAvg: 0.5, recentCount: 3, sparse: true },
+          monthOverMonth: [],
+          customerMix: {},
+          sourceResonance: { rows: [] },
         },
+        analysis: { scenarios: [], keyCustomer: false, monthCounts: {}, recentAvg: 3, baselineAvg: 1 },
+        dimensions: {},
+        quoteClusters: [],
+        crossTabs: {},
+        inventory: { openCount: 0, doneCount: 0, stoppedCount: 0, open: [] },
       },
     }))
-    expect(html).toContain('基线样本不足，仅作方向参考')
+    expect(html).toContain('占同产品')
+    expect(html).toContain('基线样本不足')
   })
 
   it('无 decision 的旧报告：提示按系统数据重算，不抛错', () => {
@@ -292,36 +304,48 @@ describe('TopicBriefView 金字塔三层渲染', () => {
   it('P1-⑥ 基线参考线：productBaseline 非稀疏 → ReferenceLine + 图注渲染；稀疏/缺失 → 不出现（SSR 测不了 recharts 内部，此条走真渲染图注 + 源码 marker 双断言）', () => {
     const analysisBase = { quantitative: {}, whyHappened: {} }
     const withBaseline = render(evidenceBrief({
-      analysis: {
-        ...analysisBase,
+      signalPack: {
+        sample: { total: 12, negative: 5, productCount: 2, expectationRate: 0.2, expectationCount: 2, quoteCount: 2 },
         comparisons: {
-          headline: '本专题近期月均 3.0 条，约为同产品其他问题近期月均 1.2 条的 2.5 倍。',
-          rows: [
-            { key: 'product_baseline', label: '对比同产品其他问题', text: '基线行', sparse: false },
-          ],
-          productBaseline: { sampleSize: 24, recentAvg: 1.2, negativeRate: 0.2, sparse: false },
-          sourceIds: ['r1'],
+          recentAvg: 3,
+          topicRecentCount: 6,
+          productBaseline: { sampleSize: 24, recentAvg: 1.2, recentCount: 24, sparse: false },
+          monthOverMonth: [],
+          customerMix: {},
+          sourceResonance: { rows: [] },
         },
+        analysis: { scenarios: [], keyCustomer: false, monthCounts: { '2026-05': 3, '2026-06': 4, '2026-07': 2, '2026-08': 3 }, recentAvg: 3, baselineAvg: 1 },
+        dimensions: {},
+        quoteClusters: [],
+        crossTabs: {},
+        inventory: { openCount: 0, doneCount: 0, stoppedCount: 0, open: [] },
       },
     }))
-    // 图注是普通 DOM（非 recharts 内部），真渲染可断言
+    // 图注是普通 DOM（非 recharts 内部），真渲染可断言（撤章后月度图在①结论卡）
     expect(withBaseline).toContain('虚线为同产品其他问题近期月均基线（样本 24 条）')
     const sparseBaseline = render(evidenceBrief({
-      analysis: {
-        ...analysisBase,
+      signalPack: {
+        sample: { total: 12, negative: 5, productCount: 2, expectationRate: 0.2, expectationCount: 2, quoteCount: 2 },
         comparisons: {
-          headline: '基线稀疏',
-          rows: [{ key: 'product_baseline', label: '对比同产品其他问题', text: '基线行', sparse: true }],
-          productBaseline: { sampleSize: 3, recentAvg: 0.5, negativeRate: 0, sparse: true },
-          sourceIds: ['r1'],
+          recentAvg: 3,
+          topicRecentCount: 6,
+          productBaseline: { sampleSize: 3, recentAvg: 0.5, recentCount: 3, sparse: true },
+          monthOverMonth: [],
+          customerMix: {},
+          sourceResonance: { rows: [] },
         },
+        analysis: { scenarios: [], keyCustomer: false, monthCounts: { '2026-05': 3, '2026-06': 4, '2026-07': 2, '2026-08': 3 }, recentAvg: 3, baselineAvg: 1 },
+        dimensions: {},
+        quoteClusters: [],
+        crossTabs: {},
+        inventory: { openCount: 0, doneCount: 0, stoppedCount: 0, open: [] },
       },
     }))
     expect(sparseBaseline).not.toContain('虚线为同产品其他问题')
     // ReferenceLine 挂载走源码 marker（recharts SSR 不渲染内部，同既有 Bar 无内部断言先例）
     const src = readFileSync(resolve(import.meta.dirname, 'TopicBriefView.jsx'), 'utf8')
     expect(src).toContain('<ReferenceLine')
-    expect(src).toContain('y={comparisons.productBaseline.recentAvg}')
+    expect(src).toContain('y={signalPackComparisons.productBaseline.recentAvg}')
   })
 
   it('P1-⑤ 代表选取：簇内命中信息量关键词的引语优先呈现（不直取第一条）', () => {

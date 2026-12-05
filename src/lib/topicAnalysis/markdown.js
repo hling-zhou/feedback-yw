@@ -93,6 +93,14 @@ export function buildTopicMarkdown(brief) {
   for (const block of quantitative.structures || []) {
     lines.push(`${block.title}：` + block.rows.map((row) => `${row.name} ${row.count}`).join('；'))
   }
+  const comparisons = analysis.comparisons
+  if (comparisons?.rows?.length) {
+    // 撤「哪里不一样」独立章（12-05 拍板）：旧 brief 残留的 comparisons 数据
+    // 折入「规模与结构」段尾，不再独立成章；环比含导入尖峰打标。
+    for (const row of comparisons.rows) {
+      lines.push(`- 对比 · ${row.label}：${row.text}${row.sparse ? '（基线样本不足，仅作方向参考）' : ''}${row.importBatchArtifact ? '（该月含批量导入影响，环比波动多为导入节奏，非业务变化）' : ''}`)
+    }
+  }
 
   const qualitative = analysis.qualitative || {}
   lines.push('', '## 发生了什么', '')
@@ -134,15 +142,6 @@ export function buildTopicMarkdown(brief) {
     for (const gap of qualitative.gaps) lines.push(`- ${gap}`)
   }
 
-  const comparisons = analysis.comparisons
-  if (comparisons?.rows?.length) {
-    lines.push('', '## 哪里不一样', '')
-    lines.push(comparisons.headline || '')
-    for (const row of comparisons.rows) {
-      lines.push(`- ${row.label}：${row.text}${row.sparse ? '（基线样本不足，仅作方向参考）' : ''}`)
-    }
-  }
-
   const why = analysis.whyHappened || {}
   lines.push('', '## 为什么发生（假设）', '')
   lines.push(why.disclaimer || '本章是机制假设，不是已证实根因。')
@@ -154,7 +153,7 @@ export function buildTopicMarkdown(brief) {
     }
   }
   if (why.hypotheses) {
-    lines.push('', '### 竞争假说', '')
+    lines.push('', '### 其他可能原因', '')
     lines.push(why.hypotheses.note || '')
     if (why.hypotheses.items?.length) {
       for (const item of why.hypotheses.items) {

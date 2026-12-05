@@ -41,6 +41,7 @@
  * @property {(period: InsightPeriod) => Promise<void>} putInsightPeriod
  * @property {(id: string) => Promise<InsightPeriod | null>} getInsightPeriod
  * @property {(query?: RecordQuery) => Promise<RecordListResult>} listRecords
+ * @property {(ids: string[], fields?: 'list' | 'full') => Promise<InsightRecord[]>} [listRecordsByIds] 按记录 id 批量取（报告生成链 matched 子集二次拉 full 语料，12-05 阶段 C）
  * @property {(periodId: string) => Promise<{ job: import('../domain/insightRebuildJob.js').InsightRebuildJob, started: boolean }>} [startInsightRebuild] API 模式重建
  * @property {(jobId: string, onProgress?: (job: import('../domain/insightRebuildJob.js').InsightRebuildJob) => void) => Promise<import('../domain/insightRebuildJob.js').InsightRebuildJob>} [waitForInsightRebuild] API 模式等待重建
  * @property {(dataSourceType?: string) => Promise<string[]>} [listExistingTicketIds] 该数据类型下全部已有工单号
