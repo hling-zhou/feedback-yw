@@ -85,7 +85,7 @@ export function productTokensOfV2(record) {
 
 /**
  * 口径③：痛点片段——token 滤产品名 + 句读边界截断（不腰斩成「这个问题很」）。
- * @param {object[]} records
+ * @param {any[]} records
  * @returns {{ name: string, count: number }[]}
  */
 export function painFragmentsV2(records) {

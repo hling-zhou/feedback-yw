@@ -70,7 +70,7 @@ function recordSearchText(record) {
 /**
  * 记录是否属于专题（判据单源：与第一版 recordMatchesTopic 同判据）。
  * @param {any} record
- * @param {object} topic
+ * @param {any} topic
  */
 export function recordMatchesTopic(record, topic) {
   if (!record || !topic) return false
@@ -109,7 +109,7 @@ const EXPECTATION_RE = /我以为|应该|不是说|承诺|宣传/
 
 /**
  * ②章语义诉求簇（规则首版）：按动作词 + 问题键聚合。
- * @param {object[]} records
+ * @param {any[]} records
  */
 export function quoteClusters(records) {
   const groups = new Map()
@@ -156,7 +156,7 @@ export function quoteFromRecord(record) {
 
 /**
  * ②章数据采集主入口。
- * @param {{ topic: object, records?: object[], visits?: object[], period?: object }} input
+ * @param {{ topic: any, records?: any[], visits?: any[], period?: any }} input
  */
 export function collectVoiceEvidence(input) {
   const topic = input.topic
@@ -226,6 +226,29 @@ export function collectVoiceEvidence(input) {
         : '按产品/问题关键词匹配（层内为或，层与层为且；允许拆开、中间夹字）'),
     /** 口径②消费示例：根因线索走 normalize 层（③章深读的降级素材） */
     rootCauseLeads: collectRootCauseLeads(matched),
+    /** ⑤面板维度分布（problem/journey/requestScene/product——口径②后 problem 无 journeyL1 冒充） */
+    dimensions: collectDimensions(matched),
+  }
+}
+
+/** 维度分布（⑤面板）：problem 走 V2 问题键，journey/scene/product 如实分布 */
+function collectDimensions(records) {
+  const distribution = (keyOf) => {
+    const counts = new Map()
+    for (const record of records || []) {
+      const key = compactTextV2(keyOf(record))
+      if (key) counts.set(key, (counts.get(key) || 0) + 1)
+    }
+    return [...counts.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'))
+  }
+  return {
+    problem: distribution(recordProblemKey),
+    journeyL1: distribution((record) => record.journeyL1),
+    journeyL2: distribution((record) => record.journeyL2),
+    requestScene: distribution((record) => record.requestScene),
+    product: distribution((record) => String(record.product || record.productName || '')),
   }
 }
 

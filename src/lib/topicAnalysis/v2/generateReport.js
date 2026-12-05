@@ -10,6 +10,7 @@
  *   ③ 拉取失败 → 静默回退 list 形态（报告不断供）。
  */
 import { collectVoiceEvidence, recordMatchesTopic } from './collectEvidence.js'
+import { buildConclusionData, buildEvidencePanelData } from './conclusion.js'
 
 /** 二次拉取上限：matched 通常几十~几百，超 5000 属异常专题（全库灌内存风险） */
 const MAX_FULL_RECORDS = 5000
@@ -33,13 +34,14 @@ export async function loadFullRecordsForEvidence(adapter, ids) {
 }
 
 /**
- * V2 报告数据装配（②章形态，第一步）——后续步骤在此函数上扩展①③④⑤章数据。
+ * V2 报告数据装配（①结论 + ②原话 + ⑤证据面板，第二步形态）——③机制章、④建议章后续步骤扩展。
  * @param {{
  *   adapter?: object,
  *   topic: object,
  *   records?: object[],
  *   period?: object | null,
  *   periodLabel?: string,
+ *   actionItems?: object[],
  * }} input
  * @returns {Promise<{
  *   version: 2,
@@ -48,6 +50,8 @@ export async function loadFullRecordsForEvidence(adapter, ids) {
  *   voice: ReturnType<typeof collectVoiceEvidence>,
  *   corpus: 'full' | 'list',
  *   fullRecordCount: number,
+ *   conclusion: ReturnType<typeof buildConclusionData>,
+ *   evidencePanel: object,
  * }>}
  */
 export async function generateTopicReportV2(input) {
@@ -62,6 +66,7 @@ export async function generateTopicReportV2(input) {
   })
 
   // matched 子集二次拉 full 语料（保护三则内静默降级）
+  /** @type {'full' | 'list'} */
   let corpus = 'list'
   let fullRecordCount = 0
   const fullRecords = await loadFullRecordsForEvidence(input.adapter, voice.matchedRecordIds)
@@ -79,6 +84,13 @@ export async function generateTopicReportV2(input) {
     }
   }
 
+  const conclusion = buildConclusionData({
+    topic,
+    voice,
+    records,
+    period: input.period,
+    actionItems: Array.isArray(input.actionItems) ? input.actionItems : [],
+  })
   return {
     version: 2,
     topic,
@@ -86,5 +98,7 @@ export async function generateTopicReportV2(input) {
     voice,
     corpus,
     fullRecordCount,
+    conclusion,
+    evidencePanel: buildEvidencePanelData({ voice, conclusion }),
   }
 }
