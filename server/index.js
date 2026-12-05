@@ -71,6 +71,7 @@ import { registerPatrolPushRoutes } from './routes/patrolPush.js'
 import { registerPatrolDailyPackageRoutes } from './routes/patrolDailyPackage.route.js'
 import { startPatrolReportScheduler } from './patrolReportScheduler.js'
 import { startTopicRecommendScheduler } from './topicRecommendScheduler.js'
+import { startTopicReportV2Scheduler } from './topicReportV2Scheduler.js'
 import { registerPatrolQueryRoutes } from './routes/patrolQuery.js'
 import { registerPatrolEmailIngestionRoutes } from './routes/patrolEmailIngestion.route.js'
 import { registerTopicRecommendRoutes } from './routes/topicRecommend.route.js'
@@ -429,6 +430,8 @@ try {
   startInsightRefreshScheduler()
   // 专题推荐月度生成定时器（12-04 拍板：每月 1 号 0 点服务端生成，前端只读缓存；启动 catch-up 补跑当月缺失）
   startTopicRecommendScheduler()
+  // V2 专题报告月度深读定时器（12-05 拍板：③机制章/标题/结论句调度式生成；产物写 report.reportV2）
+  startTopicReportV2Scheduler()
 } catch (err) {
   app.log.error(err)
   process.exit(1)

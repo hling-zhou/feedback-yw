@@ -10,6 +10,7 @@
  *   ③ 拉取失败 → 静默回退 list 形态（报告不断供）。
  */
 import { collectVoiceEvidence, recordMatchesTopic } from './collectEvidence.js'
+import { buildCauseData } from './cause.js'
 import { buildConclusionData, buildEvidencePanelData } from './conclusion.js'
 
 /** 二次拉取上限：matched 通常几十~几百，超 5000 属异常专题（全库灌内存风险） */
@@ -51,6 +52,7 @@ export async function loadFullRecordsForEvidence(adapter, ids) {
  *   corpus: 'full' | 'list',
  *   fullRecordCount: number,
  *   conclusion: ReturnType<typeof buildConclusionData>,
+ *   cause: ReturnType<typeof import('./cause.js').buildCauseData>,
  *   evidencePanel: object,
  * }>}
  */
@@ -91,6 +93,7 @@ export async function generateTopicReportV2(input) {
     period: input.period,
     actionItems: Array.isArray(input.actionItems) ? input.actionItems : [],
   })
+  const cause = buildCauseData({ voice, records })
   return {
     version: 2,
     topic,
@@ -99,6 +102,7 @@ export async function generateTopicReportV2(input) {
     corpus,
     fullRecordCount,
     conclusion,
+    cause,
     evidencePanel: buildEvidencePanelData({ voice, conclusion }),
   }
 }
