@@ -310,13 +310,22 @@ function pickBatchResultContainer(values) {
   // narrative/recommendations：专题分析叙事扩写（llmBrief polishTopicAnalysisWithLlm）
   // 的输出契约键——11-18 同日真实链路实证同款形态：完整输出被剥成最后一个
   // {"id":"r2","text":...} 子对象，narrative/whyHappenedNarrative 整体丢失。
-  const BATCH_KEYS = ['results', 'items', 'keep', 'words', 'cards', 'focus', 'products', 'todos', 'themeGroups', 'verdicts', 'narrative', 'recommendations']
+  // deep：专题报告 V2 深读（llmDeepRead deepReadTopicWithLlm）的单对象容器承诺
+  //（12-05 部署端实证：不入表时 {"deep":{...}} 被「取最后对象」启发式剥壳成内层，
+  // applyDeepReadResult 找不到 parsed?.deep → 深读全量静默失败且零报错）。
+  // topics：专题推荐语义聚题（llmTopicCluster clusterTopicsWithLlm）的数组容器
+  // 承诺（12-05 同日入表，deep 剥壳同款事故预防——同为新聚题链的输出契约）。
+  const BATCH_KEYS = ['results', 'items', 'keep', 'words', 'cards', 'focus', 'products', 'todos', 'themeGroups', 'verdicts', 'narrative', 'recommendations', 'deep', 'topics']
+  // 对象形态容器键（载荷是单对象非数组）：deep 是 V2 深读的单对象容器承诺
+  const OBJECT_BATCH_KEYS = new Set(['deep'])
   for (let i = values.length - 1; i >= 0; i -= 1) {
     const value = values[i]
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue
     const row = /** @type {Record<string, unknown>} */ (value)
     for (const key of BATCH_KEYS) {
       if (Array.isArray(row[key])) return value
+      // 对象容器：非空对象载荷也认（deep 契约——applyDeepReadResult 消费 parsed?.deep）
+      if (OBJECT_BATCH_KEYS.has(key) && row[key] && typeof row[key] === 'object' && !Array.isArray(row[key])) return value
     }
   }
   return null

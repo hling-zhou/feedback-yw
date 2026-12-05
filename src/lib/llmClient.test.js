@@ -373,6 +373,43 @@ describe('parseLlmMessageContent 批结果容器契约（82742ef 剥包装回归
     expect(parsed.themeGroups[1].theme).toBe('烂到极致，我要退款')
   })
 
+  // 12-05 deep 对象容器入表（V2 深读契约）：llmDeepRead prompt 承诺 {"deep":{...}}
+  // 单对象形态——不入白名单时被「取最后对象」启发式剥壳成内层（title/headline 直接
+  // 顶到顶层），applyDeepReadResult 找不到 parsed?.deep → 深读全量静默失败且零
+  // 报错（部署端实证：LLM 已配置、部署已成功，报告页恒显示「机制深读未启用」）。
+  // deep 载荷是对象非数组，走 OBJECT_BATCH_KEYS 对象容器分支。
+  it('V2 深读容器（deep 单对象）保留包装不被剥壳', () => {
+    const content = JSON.stringify({
+      deep: {
+        title: '带宽限速体验专题',
+        headline: '客户普遍反映带宽调整后限速影响业务。',
+        evidenceIds: ['rec-1'],
+        hypotheses: [{ id: 'hyp-1', statement: '假设性描述，尚待验证。' }],
+      },
+    })
+    const parsed = asResults(parseLlmMessageContent(content))
+    expect(parsed?.deep).toBeTruthy()
+    expect(parsed.deep.title).toBe('带宽限速体验专题')
+    expect(parsed.deep.evidenceIds).toEqual(['rec-1'])
+    expect(parsed.deep.hypotheses?.length).toBe(1)
+  })
+
+  // 12-05 同日 topics 数组容器入表（llmTopicCluster 聚题契约）：prompt 承诺
+  // {"topics":[...]}——不入表时同被「取最后对象」启发式剥成最后一个
+  // {"title":...} 子对象，recordIds 整体丢失。
+  it('聚题容器（topics 数组）保留包装不取内部子对象', () => {
+    const content = JSON.stringify({
+      topics: [
+        { title: '带宽限速未解除', angle: '从限速策略核查切入', recordIds: ['r1', 'r2', 'r3'] },
+        { title: '云主机性能劣化', angle: '从资源调度排查', recordIds: ['r4', 'r5', 'r6'] },
+      ],
+    })
+    const parsed = asResults(parseLlmMessageContent(content))
+    expect(Array.isArray(parsed?.topics)).toBe(true)
+    expect(parsed?.topics?.length).toBe(2)
+    expect(parsed.topics[1].recordIds).toEqual(['r4', 'r5', 'r6'])
+  })
+
   // 11-19 两档剔除·evidenceVerdicts 容器入表同先例：reportV2Narrative verdicts 批承诺键
   it('证据评估容器（verdicts）与文案容器同批保留', () => {
     const content = JSON.stringify({

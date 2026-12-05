@@ -75,6 +75,7 @@ import { startTopicReportV2Scheduler } from './topicReportV2Scheduler.js'
 import { registerPatrolQueryRoutes } from './routes/patrolQuery.js'
 import { registerPatrolEmailIngestionRoutes } from './routes/patrolEmailIngestion.route.js'
 import { registerTopicRecommendRoutes } from './routes/topicRecommend.route.js'
+import { registerTopicReportV2Routes } from './routes/topicReportV2.route.js'
 import { startPatrolEmailIngestionScheduler } from './patrolEmailIngestion.js'
 import { startInsightRefreshScheduler } from './insightRefreshScheduler.js'
 import { initSearchIndex, startSearchIndexBackfill } from './assistantSearchIndex.js'
@@ -133,6 +134,7 @@ registerPatrolDailyPackageRoutes(app)
 registerPatrolQueryRoutes(app)
 registerPatrolEmailIngestionRoutes(app)
 registerTopicRecommendRoutes(app)
+registerTopicReportV2Routes(app)
 
 // 初始化 AI 助手检索索引（FTS5 trigram 或 fallback），并后台幂等补齐存量记录
 initSearchIndex()

@@ -125,4 +125,82 @@ describe.skipIf(!sqliteAvailable)('topicReportV2Scheduler 月度深读守卫', (
     expect(snap.lastRunMonth).toBe('')
     expect(snap.lastResult).toBe('')
   })
+
+  it('⑥ LLM 已配置时深读必须真被调（transport 注入先于 settings 解析——12-05 时序缺口回归锁）', async () => {
+    // 背景：setLlmTransport 若晚于 resolveSettingsForLlm，resolve 走 apiFetch →
+    // Node 进程无 localStorage → 静默 false → 深读静默跳过（部署端实报症状）。
+    // 本测试 mock createLlmTransport 返回假 transport（返回合法 deep JSON），
+    // 种 llm_config_v1 后端到端断言 cause.llm.llmApplied=true——任何静默缺口都跑不绿。
+    vi.resetModules()
+    const { createLlmTransport } = await import('./enrichRunner.js')
+    const { storageRepository: freshRepo } = await import('./storageRepository.js')
+
+    let transportCalls = 0
+    vi.spyOn(await import('./enrichRunner.js'), 'createLlmTransport').mockImplementation(() => {
+      transportCalls += 1
+      return async () => ({
+        choices: [{
+          message: { content: JSON.stringify({
+            deep: {
+              title: '带宽限速体验专题',
+              headline: '客户普遍反映带宽调整后限速影响业务，需重点核查。',
+              evidenceIds: ['rec-llm-1'],
+              hypotheses: [],
+            },
+          }) },
+        }],
+      })
+    })
+    // 真实 llmClient 是同一模块实例——spy 必须发生在调度器动态 import 前
+    const schedulerMod = await import('./topicReportV2Scheduler.js')
+
+    // 种 LLM 配置（isLlmConfigured → true）+ 报告 + 匹配记录
+    freshRepo.putMeta('llm_config_v1', {
+      apiKey: 'test-key-1234567890abcdef',
+      baseUrl: 'http://llm.invalid',
+      model: 'test-model',
+    })
+    const { saveTopicReport } = await import('../src/lib/topicAnalysis/store.js')
+    await saveTopicReport(freshRepo, {
+      id: 'rpt-llm-1',
+      title: '弹性公网IP · 带宽限速',
+      type: 'product_issue',
+      topic: { type: 'product_issue', product: '弹性公网IP', problemKey: '带宽限速' },
+      period: { customFromMonth: '2026-07', customToMonth: '2026-12', label: '近6个月' },
+      status: 'ready',
+      brief: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    })
+    freshRepo.putRecord({
+      id: 'rec-llm-1',
+      recordType: 'complaint_ticket',
+      importMonth: '2026-08',
+      product: '弹性公网IP',
+      problemType: '带宽限速',
+      painPoint: '申请 500M 带宽被限速，业务受影响',
+      requestScene: '带宽调整',
+      journeyL1: '使用中',
+      sentiment: 'negative',
+      ratingScore: 1,
+      customerRequest: '希望解除限速',
+      customerName: '测试客户',
+    })
+
+    const result = await schedulerMod.generateTopicReportV2Batch({ trigger: 'manual' })
+    expect(result.ok).toBe(true)
+    expect(result.reports).toBe(1)
+    expect(result.llmApplied).toBe(1)
+
+    // round-trip：深读产物落库
+    const { loadTopicReports: loadReports } = await import('../src/lib/topicAnalysis/store.js')
+    const savedReports = await loadReports(freshRepo)
+    const savedLlm = savedReports.find((item) => item.id === 'rpt-llm-1')
+    expect(savedLlm?.reportV2?.cause?.llm?.llmApplied).toBe(true)
+    expect(savedLlm?.reportV2?.conclusion?.titlePolishedByLlm).toBe(true)
+    expect(savedLlm?.reportV2?.conclusion?.title).toBe('带宽限速体验专题')
+
+    // transport 真被调（注入顺序正确才会发生）
+    expect(transportCalls).toBeGreaterThanOrEqual(1)
+  })
 })

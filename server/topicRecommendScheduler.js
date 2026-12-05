@@ -149,13 +149,16 @@ export async function generateTopicRecommendations(options = {}) {
     let didLlm = false
     if (candidates.length && isLlmConfigured()) {
       try {
+        // 顺序铁律（12-05 时序缺口修复）：setLlmTransport 必须先于 resolveSettingsForLlm——
+        // 注入晚于解析时 llmSettingsOverride 判「服务端已配置」走 apiFetch → Node 进程
+        // 无 localStorage → 静默 false → LLM 增强静默跳过且零报错（部署端实证）。
+        setLlmTransport(createLlmTransport(), { llmServerConfigured: true })
         const settings = await resolveSettingsForLlm({
           llmApiKey: resolveLlmApiKey(),
           llmBaseUrl: resolveLlmBaseUrl(),
           llmModel: resolveLlmModel(),
           llmServerConfigured: isLlmConfigured(),
         })
-        setLlmTransport(createLlmTransport(), { llmServerConfigured: true })
         const next = await polishRecommendationsWithLlm(candidates, settings)
         if (Array.isArray(next) && next.length) {
           polished = topRecommendCards(next)

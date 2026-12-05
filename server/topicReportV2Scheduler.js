@@ -120,13 +120,16 @@ export async function generateTopicReportV2Batch(options = {}) {
     let settings = null
     if (isLlmConfigured()) {
       try {
+        // 顺序铁律（12-05 时序缺口修复）：setLlmTransport 必须先于 resolveSettingsForLlm——
+        // resolve 内部读 llmSettingsOverride 判「服务端已配置」，注入晚于解析会走 apiFetch →
+        // Node 进程无 localStorage → 静默 false → 深读静默跳过（部署端实报：LLM 已配置但未调）。
+        setLlmTransport(createLlmTransport(), { llmServerConfigured: true })
         settings = await resolveSettingsForLlm({
           llmApiKey: resolveLlmApiKey(),
           llmBaseUrl: resolveLlmBaseUrl(),
           llmModel: resolveLlmModel(),
           llmServerConfigured: isLlmConfigured(),
         })
-        setLlmTransport(createLlmTransport(), { llmServerConfigured: true })
       } catch (err) {
         console.error('[topic-report-v2-scheduler] LLM 配置解析失败，本次走纯规则:', err?.message || err)
         settings = null

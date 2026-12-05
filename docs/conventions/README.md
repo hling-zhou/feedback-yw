@@ -41,6 +41,8 @@
 | rowSpan 合并组链路守卫 | `src/pages/PostUseCallbackListTab.rowSpan.render.test.jsx`（11-23） | 清单 tab 分组循环步进手抄偏差（i+=1 回潮）→ 组内非首行被重标组首、rowSpan:0 吞行失效列错位；红绿自证 |
 | 产品计数口径守卫 | `src/pages/PostUseCallbackListTab.productCount.render.test.jsx`（11-23） | 清单 tab 产品下拉计数回潮"从 scopedItems 输入记录计数"（应为 buildPostUseCallbackLists 产出聚合）；源码层锚 allLists 数据源 + 渲染层喂真实输入断言产出计数；红绿自证 |
 | 无消费死代码守卫 | `src/lib/deadHookBindingGuard.test.js`（11-25） | hooks 绑定（useState/useMemo/useCallback/useRef）文件内零引用——重构吞掉消费端后"声明仍活"的残骸形态（万投比 tab 丢失 72 天复盘产物）；内嵌 c5e92f3 历史 bug 形态红证 + 豁免清单登记制；红绿自证 |
+| LLM transport 注入顺序守卫 | `server/llmTransportOrderGuard.test.js`（12-05） | server 域内 setLlmTransport 调用晚于 resolveSettingsForLlm——注入晚于解析时 llmServerConfigured 静默 false、LLM 深读/polish 全量静默跳过且零报错（12-05 部署端实证：V2 报告恒「机制深读未启用」）；红绿自证 |
+| LLM deep 对象容器守卫 | `src/lib/llmClient.test.js`（deep 用例） | V2 深读输出契约 {"deep":{...}} 被「取最后对象」启发式剥壳——applyDeepReadResult 找不到 parsed?.deep 深读全量静默失败（12-05 同日第二缺口，与注入顺序缺口叠加） |
 
 守卫清单以本 README 为登记表——**新增守卫时在本表登记一行**（名称 / 文件 / 拦截什么）。
 Vitest 守卫随 `npm test` 在 CI 运行；审计脚本需按需显式执行，未接入 CI 的脚本不应视为自动拦截。
