@@ -1,6 +1,14 @@
 import { getSourceColumnValue } from '../sourceColumns.js'
 
 /**
+ * 客户身份展示口径（2026-12-06 拍板②）：推荐专题/报告中的客户名**原样明文**——
+ * 原单里是什么就显示什么，不做脱敏/打码。本模块只负责「归一比对」(normalize)，
+ * 归一结果仅用于匹配计算，展示层一律用原始文本。
+ * 先例：customerMask.js 的 maskPhoneInText/displayCustomerText 只处理正文手机号
+ * 与「（聚类客户）姓名」标记段，客户名（企业/机构名）本就不在其脱敏范围。
+ */
+
+/**
  * @param {string} value
  */
 export function normalizeIdentityText(value) {

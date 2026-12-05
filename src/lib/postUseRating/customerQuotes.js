@@ -20,7 +20,12 @@ const CHANNEL_LABELS = {
   callback: '投诉回访',
 }
 
-function normalizeChannel(record) {
+/**
+ * 渠道归一（单源：推荐口径/引语收集共用；recommendScope ①-B 渠道排噪复用）。
+ * @param {object} record
+ * @returns {string}
+ */
+export function normalizeChannel(record) {
   const raw = String(record?.channel || record?.sourceSubType || '').trim()
   if (raw === 'console' || raw === 'web_survey') return 'console'
   if (raw === 'option' || raw === 'web_option') return 'option'

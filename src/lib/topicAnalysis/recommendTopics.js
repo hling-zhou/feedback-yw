@@ -510,10 +510,14 @@ export function mergeRecommendCards(cards) {
  *   actionItems?: object[],
  *   candidateLimit?: number,
  *   limit?: number,
+ *   tracedIndex?: import('./tracedCustomers.js').TracedCustomerIndex | null,
  * }} [input]
  */
 export function recommendTopics(input = {}) {
-  const records = filterRecordsForTopicRecommend(Array.isArray(input.records) ? input.records : [])
+  const records = filterRecordsForTopicRecommend(
+    Array.isArray(input.records) ? input.records : [],
+    input.tracedIndex,
+  )
   const periodLabel = input.periodLabel || '近9个月'
   const toMonth = input.toMonth || currentYearMonth()
   const actionItems = Array.isArray(input.actionItems) ? input.actionItems : []

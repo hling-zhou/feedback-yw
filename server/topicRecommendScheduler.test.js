@@ -43,6 +43,9 @@ describe.skipIf(!sqliteAvailable)('topicRecommendScheduler 月度调度守卫', 
   beforeEach(() => {
     db.prepare('DELETE FROM records').run()
     db.prepare('DELETE FROM meta').run()
+    // audit_log 必须清：id 是 randomId()（非自增），ORDER BY id DESC 取「最新」不可靠——
+    // 前序用例的审计行残留会让后序用例取错行（⑤ 守卫全量跑假绿的实锤根因）
+    db.prepare('DELETE FROM audit_log').run()
   })
 
   it('① nextMonthlyRunAt 四态：月内/月首恰 0 点/月末/跨月', () => {
@@ -62,11 +65,15 @@ describe.skipIf(!sqliteAvailable)('topicRecommendScheduler 月度调度守卫', 
 
   it('② 全链路：种子记录 → 缓存落库 → state/审计；LLM 未配置时规则卡仍落库（12-04 探针实证回归）', async () => {
     // 种子 1 条投诉工单（让推荐管线有东西可推）——records 表是 (id,payload) 结构，
-    // 业务字段走 putRecord（payload JSON + 索引列），不能直插 source 列（列不存在）
+    // 业务字段走 putRecord（payload JSON + 索引列），不能直插 source 列（列不存在）。
+    // product 字段必须给（12-06 ③ 目录过滤后：无产品字段记录被 scopeTopicAnalysisRecords 丢）；
+    // 测试环境目录 meta 空 → loadManagedProductCatalog 返回 null 不清缓存 → builtin 目录
+    //（eip/vpc enabled）作为过滤依据，'弹性公网IP' 命中 builtin eip。
     storageRepo.putRecord({
       id: 'r-1',
       recordType: 'complaint_ticket',
       importMonth: '2026-12',
+      product: '弹性公网IP',
       rawText: 'EIP 退订后配额未释放，客户标签：大客户 请求节点：资源释放 工单标题：退订后资源未释放投诉',
       customerName: '测试客户',
     })
@@ -92,6 +99,170 @@ describe.skipIf(!sqliteAvailable)('topicRecommendScheduler 月度调度守卫', 
     expect(cached).toBeTruthy()
     expect(Array.isArray(cached?.cards)).toBe(true)
     expect(cached.key).toBe(`3:${currentYearMonth(new Date())}`)
+  })
+
+  it('⑤ 目录过滤守卫（12-06 拍板③）：目录外/无产品字段记录不进推荐；审计 records 数 = 过滤后', async () => {
+    // 3 条种子：目录内产品（builtin eip）投诉工单 ×1；目录外产品（'超级云数据库999'）投诉 ×1；
+    // 无产品字段记录 ×1。推荐生成只消费目录内那 1 条。
+    storageRepo.putRecord({
+      id: 'r-in',
+      recordType: 'complaint_ticket',
+      importMonth: '2026-12',
+      product: '弹性公网IP',
+      rawText: 'EIP 退订后配额未释放，客户标签：大客户 请求节点：资源释放 工单标题：退订后资源未释放投诉',
+      customerName: '测试客户',
+    })
+    storageRepo.putRecord({
+      id: 'r-out',
+      recordType: 'complaint_ticket',
+      importMonth: '2026-12',
+      product: '超级云数据库999',
+      rawText: '退订失败，客户标签：大客户 请求节点：资源释放 工单标题：退订失败投诉',
+      customerName: '测试客户B',
+    })
+    storageRepo.putRecord({
+      id: 'r-noproduct',
+      recordType: 'complaint_ticket',
+      importMonth: '2026-12',
+      rawText: '无法访问控制台，客户标签：大客户 请求节点：登录 工单标题：控制台无法登录投诉',
+      customerName: '测试客户C',
+    })
+    const r = await mod.generateTopicRecommendations({ trigger: 'manual' })
+    expect(r.ok).toBe(true)
+    // 审计明细 records = scoped.length（过滤后 1 条），不是 all.length（3 条）
+    const audit = db.prepare("SELECT detail_json d FROM audit_log WHERE action='topic_recommend.monthly_generate' ORDER BY id DESC LIMIT 1").get()
+    const detail = JSON.parse(String(audit?.d || '{}'))
+    expect(detail.records).toBe(1)
+    // 生成的卡片只涉及目录内产品：任何卡的产品维度不出现目录外产品名
+    const { loadRecommendCache } = await import('../src/lib/topicAnalysis/recommendCache.js')
+    const cached = await loadRecommendCache(storageRepo)
+    const cardText = JSON.stringify(cached?.cards || [])
+    expect(cardText).not.toContain('超级云数据库999')
+    expect(cardText).not.toContain('r-out')
+    expect(cardText).not.toContain('r-noproduct')
+  })
+
+  it('⑥ 渠道排噪 + 溯源命中守卫（12-06 拍板①）：console 用后即评未溯源剔除、命中溯源保留、callback 保留', async () => {
+    // 溯源索引种子 1：省代表回访 meta 一条（code C-777）
+    storageRepo.putMeta('post_use_visit_records_v1', {
+      version: 1,
+      records: [{
+        id: 'v-1',
+        visitMonth: '2026-12',
+        productName: '弹性公网IP',
+        customerName: '回访客户甲',
+        customerCode: 'C-777',
+        scoreSource: '投诉回访',
+        ratingText: '', userInfo: '', visitResult: '已处理', internalConclusion: '',
+      }],
+    })
+    // 溯源索引种子 2：产品部溯源 jira 表一条（code C-888，name+product 无 code 行一条）
+    db.prepare(
+      `INSERT INTO post_use_jira_items (id, item_key, import_month, customer_name, customer_code, product_name, status, updated_at, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'j-1', 'jira-key-1', '2026-12', '溯源客户乙', 'C-888', '弹性公网IP', '已完成',
+      '2026-12-01T00:00:00.000Z',
+      JSON.stringify({
+        id: 'j-1', itemKey: 'jira-key-1', sourceType: 'questionnaire', importMonth: '2026-12',
+        customerName: '溯源客户乙', customerCode: 'C-888', productName: '弹性公网IP',
+        customerFeedback: '配额释放慢', status: '已完成', jiraTicket: '',
+      }),
+    )
+    db.prepare(
+      `INSERT INTO post_use_jira_items (id, item_key, import_month, customer_name, customer_code, product_name, status, updated_at, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'j-2', 'jira-key-2', '2026-12', '无码溯源客户', '', '弹性公网IP', '已完成',
+      '2026-12-01T00:00:00.000Z',
+      JSON.stringify({
+        id: 'j-2', itemKey: 'jira-key-2', sourceType: 'questionnaire', importMonth: '2026-12',
+        customerName: '无码溯源客户', customerCode: '', productName: '弹性公网IP',
+        customerFeedback: '工单处理慢', status: '已完成', jiraTicket: '',
+      }),
+    )
+    // 4 条用后即评种子：
+    // 未溯源 + 低分 ×2（同客户两条——达客户卡 count>=2 成卡门槛；旧口径会成卡
+    // 进推荐，新口径应整组剔除）→ 新口径剔除
+    for (const [id, text] of [['pu-notrace-a', '界面太卡'], ['pu-notrace-b', '工单响应慢']]) {
+      storageRepo.putRecord({
+        id,
+        recordType: 'post_use_rating',
+        dataSourceType: 'post_use_rating',
+        importMonth: '2026-12',
+        product: '弹性公网IP',
+        channel: 'console',
+        ratingScore: 6,
+        customerName: '未溯源客户',
+        commentText: text,
+      })
+    }
+    // 命中溯源（code C-777，回访 meta 源）+ 低分 → 保留
+    storageRepo.putRecord({
+      id: 'pu-traced',
+      recordType: 'post_use_rating',
+      dataSourceType: 'post_use_rating',
+      importMonth: '2026-12',
+      product: '弹性公网IP',
+      channel: 'console',
+      ratingScore: 6,
+      customerName: '回访客户甲',
+      customerCode: 'C-777',
+      commentText: '界面太卡',
+    })
+    // 命中溯源（code C-888，jira 表源）+ 低分 → 保留（两源合并进索引）
+    storageRepo.putRecord({
+      id: 'pu-traced-jira',
+      recordType: 'post_use_rating',
+      dataSourceType: 'post_use_rating',
+      importMonth: '2026-12',
+      product: '弹性公网IP',
+      channel: 'option',
+      ratingScore: 5,
+      customerName: '溯源客户乙',
+      customerCode: 'C-888',
+      commentText: '配额释放慢',
+    })
+    // 命中溯源（name+product 联合，jira 无 code 行）+ 低分 → 保留
+    storageRepo.putRecord({
+      id: 'pu-traced-name',
+      recordType: 'post_use_rating',
+      dataSourceType: 'post_use_rating',
+      importMonth: '2026-12',
+      product: '弹性公网IP',
+      channel: 'console',
+      ratingScore: 6,
+      customerName: '无码溯源客户',
+      commentText: '工单处理慢',
+    })
+    // callback 渠道 + 低分 → 保留（人工回访产物直通）
+    storageRepo.putRecord({
+      id: 'pu-callback',
+      recordType: 'post_use_rating',
+      dataSourceType: 'post_use_rating',
+      importMonth: '2026-12',
+      product: '弹性公网IP',
+      channel: 'callback',
+      ratingScore: 6,
+      customerName: '投诉回访客户',
+      commentText: '处理还是慢',
+    })
+    const r = await mod.generateTopicRecommendations({ trigger: 'manual' })
+    expect(r.ok).toBe(true)
+    const audit = db.prepare("SELECT detail_json d FROM audit_log WHERE action='topic_recommend.monthly_generate' ORDER BY id DESC LIMIT 1").get()
+    const detail = JSON.parse(String(audit?.d || '{}'))
+    // 目录过滤后 6 条（都在目录内）；渠道排噪后未溯源 2 条剔除、4 条命中 + callback 保留
+    expect(detail.records).toBe(6)
+    expect(detail.recommendConsumed).toBe(4)
+    // 溯源索引规模：回访 meta 1 code + jira 表 1 code + 1 name|product 联合键
+    expect(detail.tracedCodeKeys).toBe(2)
+    expect(detail.tracedNameProductKeys).toBe(1)
+    // 实际产物断言（对 tracedIndex 注入敏感）：未溯源客户的 2 条记录被剔 →
+    // 不成客户卡，缓存卡文本不得出现该客户名（回退注入即红：2 条成卡进推荐）
+    const { loadRecommendCache } = await import('../src/lib/topicAnalysis/recommendCache.js')
+    const cached = await loadRecommendCache(storageRepo)
+    const cardText = JSON.stringify(cached?.cards || [])
+    expect(cardText).not.toContain('未溯源客户')
   })
 
   it('③ shouldCatchUp：当月已跑 false / 上月跑过当月未跑 true / state 空 true / 月初 1 号前 false', () => {

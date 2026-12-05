@@ -10,6 +10,12 @@ import {
 import { recommendTopics, topRecommendCards } from '../src/lib/topicAnalysis/recommendTopics.js'
 import { polishRecommendationsWithLlm } from '../src/lib/topicAnalysis/llmRecommend.js'
 import { buildRollingMonthPeriod, currentYearMonth } from '../src/lib/topicAnalysis/period.js'
+import { loadManagedProductCatalog } from '../src/storage/productCatalogStore.js'
+import { getCatalogProducts } from '../src/lib/productCatalogLoader.js'
+import { scopeTopicAnalysisRecords } from '../src/lib/productCatalog/analysisScope.js'
+import { buildTracedCustomerIndex, tracedRowsFromJiraItems, tracedRowsFromVisits } from '../src/lib/topicAnalysis/tracedCustomers.js'
+import { loadVisitRecords } from '../src/lib/postUseRating/visitRecords.js'
+import { filterRecordsForTopicRecommend } from '../src/lib/topicAnalysis/recommendScope.js'
 
 /**
  * 专题推荐月度服务端生成（12-04 拍板：前端现算太慢，改服务端每月 1 号 0 点自动生成，
@@ -65,12 +71,44 @@ function writeRecommendScheduleState(patch) {
 }
 
 /**
- * 生成一次推荐缓存（核心链路）：近 9 月窗口加载 → 规则推荐（含用后即评满分过滤，
- * 12-04 口径统一后的判据）→ LLM polish（服务端配置了 LLM 时）→ 覆盖写共享缓存。
+ * 生成一次推荐缓存（核心链路）：近 9 月窗口加载 → 目录过滤（12-06 ③）→ 溯源索引
+ * 构建（12-06 ①-A）→ 规则推荐（用后即评渠道排噪 + 满分过滤，12-04/12-06 口径）→
+ * LLM polish（服务端配置了 LLM 时）→ 覆盖写共享缓存。
  * 前端零改动即可读到（同一 meta 键）。
  * @param {{ trigger?: 'schedule' | 'catch-up' | 'manual' }} [options]
  * @returns {Promise<{ ok: boolean, cards?: number, error?: string }>}
  */
+
+/**
+ * 服务端构建「已溯源客户」索引（12-06 拍板①-A 数据源读取，只在本文件消费）：
+ * - 省代表回访：meta post_use_visit_records_v1（loadVisitRecords 单源 normalize）；
+ * - 产品部溯源：post_use_jira_items 全量（仓储 list limit:0 = 不分页）。
+ * 索引构建单源 tracedCustomers.buildTracedCustomerIndex（键空间与推荐侧同判据）。
+ * 任一数据源读取失败不阻断生成——该源贡献的键缺失会如实收缩样本（口径一致性优先，
+ * 与 keepRecordForTopicRecommend「未建索引即剔除」同一防线）。
+ * @returns {Promise<import('../src/lib/topicAnalysis/tracedCustomers.js').TracedCustomerIndex>}
+ */
+async function buildRecommendTracedCustomerIndex() {
+  const rows = []
+  try {
+    const visits = await loadVisitRecords({
+      getMeta: (key) => Promise.resolve(storageRepository.getMeta(key)),
+      putMeta: () => Promise.resolve(),
+    })
+    rows.push(...tracedRowsFromVisits(visits))
+  } catch (err) {
+    console.error('[topic-recommend-scheduler] 回访记录读取失败（该源不入索引）:', err?.message || err)
+  }
+  try {
+    const { postUseJiraRepository } = await import('./postUseJiraRepository.js')
+    const { items } = postUseJiraRepository.list({ limit: 0 })
+    rows.push(...tracedRowsFromJiraItems(items))
+  } catch (err) {
+    console.error('[topic-recommend-scheduler] 溯源清单读取失败（该源不入索引）:', err?.message || err)
+  }
+  return buildTracedCustomerIndex(rows)
+}
+
 export async function generateTopicRecommendations(options = {}) {
   const trigger = options.trigger || 'manual'
   const now = new Date()
@@ -86,10 +124,23 @@ export async function generateTopicRecommendations(options = {}) {
       fields: 'list',
       ...(fromMonth && toMonthWindow ? { importMonthFrom: fromMonth, importMonthTo: toMonthWindow } : {}),
     })
+    // 产品范围 = 平台配置产品单源（12-06 拍板③）：只留目录开启分析的产品并 canonicalize，
+    // 与报告链 loadRecordsForTopicPeriod 同判据（period.js 先例）。
+    // 先 loadManagedProductCatalog 刷新进程内缓存（10-25 陈旧缓存坑，reminders/MCP 先例）。
+    await loadManagedProductCatalog(storageRepository)
+    const scoped = scopeTopicAnalysisRecords(all, getCatalogProducts())
+    // ①-A 已溯源客户索引（12-06 拍板①）：省代表回访 meta + 产品部溯源 jira 表。
+    // 用后即评仅 callback 渠道或命中此索引的记录进推荐（判据单源 keepRecordForTopicRecommend）。
+    const tracedIndex = await buildRecommendTracedCustomerIndex()
+    // 判据单源：调度器与 recommendTopics 内部用同一 filterRecordsForTopicRecommend，
+    // 此处先跑一遍只为审计统计（recommendedConsumed = 实际进推荐管线的样本数，
+    // 与 records=目录过滤后条数分列呈现——两层口径差值可观测）
+    const recommendConsumed = filterRecordsForTopicRecommend(scoped, tracedIndex).length
     // 规则推荐先行固化（12-04 探针实证）：resolveSettingsForLlm 在 LLM 未配置时 throw，
     // 不能放在主链——月度调度是无人值守后台链路，规则卡是底线产物，LLM polish 降级为可选增强。
     const candidates = recommendTopics({
-      records: all,
+      records: scoped,
+      tracedIndex,
       actionItems: [],
       periodLabel: period.label,
       toMonth,
@@ -130,7 +181,16 @@ export async function generateTopicRecommendations(options = {}) {
     logAudit({
       username: 'system-scheduler',
       action: 'topic_recommend.monthly_generate',
-      detail: { trigger, result: 'ok', records: all.length, cards: polished.length, llmPolished: didLlm },
+      detail: {
+        trigger,
+        result: 'ok',
+        records: scoped.length,
+        recommendConsumed,
+        cards: polished.length,
+        llmPolished: didLlm,
+        tracedCodeKeys: tracedIndex.codeKeys.size,
+        tracedNameProductKeys: tracedIndex.nameProductKeys.size,
+      },
     })
     return { ok: true, cards: polished.length }
   } catch (err) {
