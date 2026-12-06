@@ -48,11 +48,11 @@ export default function TopicRecommendPanel({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Typography.Text type="secondary">
-          近 6 个月投诉/咨询/用后即评综合推荐，无需选择周期。
-          {generatedAtLabel ? ` ${generatedAtLabel}。` : null}
+          {generatedAtLabel ? `${generatedAtLabel}。` : ''}
           {refreshing ? ' 正在刷新推荐…' : null}
           {llmPolishing ? ' 正在用 AI 精炼理由…' : null}
           {llmPolished && !llmPolishing && !refreshing ? ' 理由已经 AI 精炼。' : null}
+          {generatedAtLabel ? ' 专题与样本由系统从近 6 个月反馈中抽样识别，纳入分析后按系统数据全量匹配。' : null}
         </Typography.Text>
         <Space size={8} wrap>
           {onRefresh ? (
@@ -109,9 +109,6 @@ export default function TopicRecommendPanel({
                   {Object.entries(card.countsBySource || {}).map(([type, count]) => (
                     ` · ${DATA_SOURCE_LABELS[type] || type} ${count}`
                   )).join('')}
-                </p>
-                <p className="mt-1 text-xs text-ink-400">
-                  专题与样本由系统从近 6 个月反馈中抽样识别，纳入分析后按系统数据全量匹配。
                 </p>
                 {card.evidenceQuotes?.length ? (
                   <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-ink-600">

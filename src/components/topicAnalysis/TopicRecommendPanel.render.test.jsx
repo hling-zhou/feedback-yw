@@ -86,9 +86,13 @@ describe('TopicRecommendPanel 12-06 三要素渲染', () => {
     expect(html.match(/AI 聚题/g)?.length).toBe(1)
   })
 
-  it('抽样口径说明：每卡脚注一行（业务语言，不提实现）', () => {
-    const html = render(<TopicRecommendPanel {...baseProps} />)
+  it('抽样口径说明：头部整句后一次性透出（业务语言，不提实现；卡片不重复脚注）', () => {
+    const html = render(<TopicRecommendPanel {...baseProps} generatedAt="2026-12-06T18:00:00.000Z" />)
     expect(html).toContain('抽样识别')
     expect(html).toContain('全量匹配')
+    // 抽样说明只在头部出现一次——两卡脚注已删，计数 >1 即回潮
+    expect(html.match(/抽样识别/g)?.length).toBe(1)
+    // 开场句已删（12-06 拍板：头部只留生成时间 + 精炼状态 + 抽样口径）
+    expect(html).not.toContain('无需选择周期')
   })
 })
