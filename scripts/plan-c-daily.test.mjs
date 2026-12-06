@@ -62,7 +62,11 @@ async function buildMime() {
 
 describe('Plan C 本机脚本全链', () => {
   let tmpDir = ''
-  let localDb = ''
+  /** 12-06 测试隔离：每用例独立持久库——共享库下全链用例先跑会推进「已处理数据日」，
+   * 11-26 护栏①（数据日 ≤ 已处理日拒绝重灌）使后序用例同数据日重灌被拒（组包前中断、
+   * dump 不落），形成「单跑绿、全量红」互扰（先例：混合池拆批用例基线红）。 */
+  let dbSeq = 0
+  const freshDb = () => path.join(tmpDir, `plan-c-local-${String(++dbSeq).padStart(2, '0')}.db`)
   /** @type {http.Server | null} */
   let pushTarget = null
   let pushPort = 0
@@ -72,7 +76,6 @@ describe('Plan C 本机脚本全链', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-plan-c-script-'))
-    localDb = path.join(tmpDir, 'plan-c-local.db')
     mime = await buildMime()
 
     // mock 推送目标（真实 HTTP 服务收包）
@@ -111,6 +114,7 @@ describe('Plan C 本机脚本全链', () => {
     const mcpPort = /** @type {import('net').AddressInfo} */ (/** @type {any} */ (mcp).address()).port
 
     const envFile = path.join(tmpDir, '.env-plan-c')
+    const localDb = freshDb()
     fs.writeFileSync(envFile, [
       `PLAN_C_TARGET_URL=http://127.0.0.1:${pushPort}`,
       'PLAN_C_PUSH_API_KEY=test-push-key',
@@ -174,7 +178,7 @@ describe('Plan C 本机脚本全链', () => {
       'PLAN_C_PUSH_API_KEY=k',
       'PLAN_C_IMAP_AUTH_CODE=c',
       'PLAN_C_MCP_TOKEN=t',
-      `PLAN_C_LOCAL_DB=${localDb}`,
+      `PLAN_C_LOCAL_DB=${freshDb()}`,
     ].join('\n'))
     // 空 MIME 列表（imaps mock 返回 0 封）
     const { stdout } = await exec('node', [path.join(REPO, 'scripts', 'plan-c-daily.mjs')], {
@@ -244,7 +248,7 @@ describe('Plan C 本机脚本全链', () => {
       'PLAN_C_IMAP_AUTH_CODE=c',
       'PLAN_C_MCP_TOKEN=t',
       'PLAN_C_MCP_ENDPOINT=http://127.0.0.1:1/mcp',   // 不可达 → 诊断 failed → 退出码 3（dump 在组包后已写）
-      `PLAN_C_LOCAL_DB=${localDb}`,
+      `PLAN_C_LOCAL_DB=${freshDb()}`,
     ].join('\n'))
     const dumpPath = path.join(tmpDir, 'pkg-mixed.json')
     const { stdout } = await exec('node', [path.join(REPO, 'scripts', 'plan-c-daily.mjs'), '--dry-run'], {
@@ -278,4 +282,5 @@ describe('Plan C 本机脚本全链', () => {
     expect(elbRow).toBeTruthy()
     expect(elbRow.resourceType).toBe('LISTENER')
   }, 150_000)
+
 })
