@@ -22,13 +22,14 @@ const REPRESENTATIVES = [
 ]
 
 describe('llmTopicCluster 契约', () => {
-  it('数字禁区：payload 无任何计数对象——只有 id/产品/问题键/原话', () => {
+  it('数字禁区：payload 无任何计数对象——只有 ref/产品/问题键/原话', () => {
     const payload = buildClusterPayload(REPRESENTATIVES)
     expect(payload.records.length).toBe(6)
     const row = payload.records[0]
-    expect(Object.keys(row).sort()).toEqual(['id', 'problemKey', 'product', 'quote'])
-    // 无计数键形态
-    expect(JSON.stringify(payload)).not.toMatch(/"(count|negative|sampleSize|score|monthCounts)"/)
+    // 12-06 序号化契约：短序号 ref 替代 36 字符 UUID（截断实证修复），真实 id 不进 prompt
+    expect(Object.keys(row).sort()).toEqual(['problemKey', 'product', 'quote', 'ref'])
+    expect(row.ref).toBe('r1')
+    expect(JSON.stringify(payload)).not.toMatch(/"(id|count|negative|sampleSize|score|monthCounts)"/)
   })
 
   it('id 白名单：白名单外 id 剔除；同记录只归先出现的题', () => {

@@ -32,12 +32,15 @@ function clampText(value, max) {
 
 /**
  * 聚题 payload：代表记录直列——数字禁区（无计数对象）。
+ * 12-06 截断实证修复：记录以短序号 ref（r1..rN）引用，不透出 36 字符 UUID——
+ * 输出契约 12 题 × 30 条 UUID ≈ 14k tokens 必然撑爆 max_tokens 8192
+ * （finish_reason=length 实锤），序号化后输出规模 ≈ 1.8k tokens。
  * @param {Array<{ id: string, product: string, problemKey: string, quote: string }>} representatives
  */
 export function buildClusterPayload(representatives) {
   return {
-    records: (representatives || []).map((row) => ({
-      id: String(row.id || ''),
+    records: (representatives || []).map((row, index) => ({
+      ref: `r${index + 1}`,
       product: String(row.product || ''),
       problemKey: String(row.problemKey || ''),
       quote: String(row.quote || '').slice(0, 200),
@@ -47,13 +50,21 @@ export function buildClusterPayload(representatives) {
 
 /**
  * 校验落装 LLM 聚题产物。非法逐项丢弃，全部非法 → null。
+ * 12-06 序号化契约：payload 用 rN 短序号，此处映射回真实 id（映射表单源：
+ * representatives 下标），白名单外的 ref / 已用 ref / 题内重复 ref 剔除。
  * @param {any} parsed
  * @param {Array<{ id: string }>} representatives
  */
 export function applyClusterResult(parsed, representatives) {
   const topics = parsed?.topics
   if (!Array.isArray(topics) || !topics.length) return null
-  const validIds = new Set((representatives || []).map((row) => String(row.id || '')).filter(Boolean))
+  // ref → 真实 id 映射（单源：输入下标——payload 侧 ref 同公式生成）
+  const refToId = new Map()
+  ;(representatives || []).forEach((row, index) => {
+    const id = String(row?.id || '')
+    if (id) refToId.set(`r${index + 1}`, id)
+  })
+  const validIds = new Set(refToId.values())
 
   /** @type {{ title: string, angle: string, recordIds: string[] }[]} */
   const out = []
@@ -63,14 +74,16 @@ export function applyClusterResult(parsed, representatives) {
     const title = clampText(row?.title, TITLE_MAX)
     if (!title) continue
     const angle = clampText(row?.angle, ANGLE_MAX)
-    // 题内去重 + 白名单 + 跨题互斥（LLM 可能同题重复引用同一 id——生产形态实测；
-    // 单次遍历：先查后记，防 filter/map 分两次遍历导致去重失效）
+    // 题内去重 + 白名单 + 跨题互斥（LLM 可能同题重复引用同一 ref——生产形态实测；
+    // 单次遍历：先查后记，防 filter/map 分两次遍历导致去重失效）。
+    // 输入形态兼容：旧契约 recordIds 直 id（既有测试）与新契约 ref 均接受。
     const seenInTopic = new Set()
     const recordIds = []
     for (const raw of Array.isArray(row?.recordIds) ? row.recordIds : []) {
       if (recordIds.length >= TOPIC_CLUSTER_MAX_RECORDS) break
-      const id = String(raw || '').trim()
-      if (!validIds.has(id) || used.has(id) || seenInTopic.has(id)) continue
+      const key = String(raw || '').trim()
+      const id = refToId.get(key) || (validIds.has(key) ? key : '')
+      if (!id || used.has(id) || seenInTopic.has(id)) continue
       seenInTopic.add(id)
       recordIds.push(id)
     }
@@ -91,12 +104,15 @@ export async function clusterTopicsWithLlm(representatives, settings) {
   if (!isLlmAvailable(settings) || !representatives?.length) return null
   const data = await llmChatCompletion(settings, {
     temperature: 0.2,
-    max_tokens: 8192,
+    // 12-06 截断实证：deepseek 推理型模型 max_tokens 覆盖思考+正文——300 条记录
+    // 聚类思考 ~10k tokens，8192 预算全烧在 reasoning、content 为空（finish_reason=length
+    // 且 content 空 throw 实锤）。16384 = 思考余量 + 正文（序号化后 ~2k）。
+    max_tokens: 16384,
     messages: [
       {
         role: 'system',
         content:
-          '你是云产品体验分析师。给定一组客户反馈记录（含原话），按客户实际诉求的语义主题聚类：把「讲同一件事」的记录归为一题，而不是按产品列或运营分类标签分组。每题给一个人话标题（不超过20字，说清什么产品上什么诉求或痛点）和一句话视角（不超过60字，点出这个专题该从什么角度切入）。要求：只依据记录原话聚类；不同题的记录不得重叠；单题至少3条、至多30条；最多12题；没有足够共性就少给几题。输出 JSON：{"topics":[{"title":"...","angle":"...","recordIds":["输入记录的 id"]}]}。recordIds 只能来自输入 id，禁止编造记录、客户或数字。',
+          '你是云产品体验分析师。给定一组客户反馈记录（每条有 ref 短序号、产品、问题键与原话），按客户实际诉求的语义主题聚类：把「讲同一件事」的记录归为一题，而不是按产品列或运营分类标签分组。每题给一个人话标题（不超过20字，说清什么产品上什么诉求或痛点）和一句话视角（不超过60字，点出这个专题该从什么角度切入）。要求：只依据记录原话聚类；不同题的记录不得重叠；单题至少3条、至多30条；最多12题；没有足够共性就少给几题。输出 JSON：{"topics":[{"title":"...","angle":"...","recordIds":["r1","r2"]}]}。recordIds 只能引用输入记录的 ref 短序号（如 r1、r27），禁止编造不存在的序号、记录、客户或数字。',
       },
       { role: 'user', content: JSON.stringify(buildClusterPayload(representatives)) },
     ],
