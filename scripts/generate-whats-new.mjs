@@ -99,7 +99,7 @@ export function listCommitsSince(since) {
  *   commits: { hash: string; date: string; subject: string; body: string }[]
  *   repoCommit: string | null
  *   repoUrl?: string | null
- *   overrides?: Record<string, Partial<import('../src/domain/whatsNewFeed.js').WhatsNewItem>>
+ *   overrides?: Record<string, Partial<import('../src/domain/whatsNewFeed.js').WhatsNewItem> & { hidden?: boolean }>
  *   now?: string
  * }} input
  */
@@ -115,6 +115,9 @@ export function buildWhatsNewFeed(input) {
         })
         if (!item) return null
         const override = overrides[item.id]
+        // 12-06 拍板（方案 A）：override 显式 hidden:true → 该条目从更新动态移除
+        // （生成层过滤持久生效——whats-new.json 是 prebuild 重新生成的，单改 JSON 会被覆盖）。
+        if (override?.hidden) return null
         if (!override) return item
         return {
           ...item,
