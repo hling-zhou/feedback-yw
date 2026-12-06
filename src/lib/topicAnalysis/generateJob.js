@@ -68,9 +68,15 @@ export async function runTopicReportJob(input) {
         const sourceCard = (cache?.cards || []).find((card) => card.id === report.sourceRecommendationId)
         if (Array.isArray(sourceCard?.recordIds) && sourceCard.recordIds.length) {
           explicitRecordIds = sourceCard.recordIds.map(String)
+        } else if (String(report.sourceRecommendationId || '').startsWith('llm:')) {
+          // 12-06 死穴修复（部署端实证：深读 prompt 212 tokens 全空——LLM 人话标题
+          // 走关键词重匹配必然归零，产出「无素材成功」的假报告）：LLM 卡缓存 miss
+          // 不再静默回退重匹配——failed 可见优于空素材成功，报告如实报错人工可查。
+          throw new Error('LLM 推荐专题的记录指派已失效（缓存被重建或清理），请重新从推荐面板纳入分析')
         }
-      } catch {
-        // 缓存读取失败 → 回退关键词匹配（报告不断供）
+      } catch (err) {
+        // 非 llm 卡的缓存读取失败 → 回退关键词匹配（报告不断供）
+        if (String(report.sourceRecommendationId || '').startsWith('llm:')) throw err
       }
     }
     // reportV2 是动态拼装对象（scopeExclusions 为本函数附加字段）——any 注解放行

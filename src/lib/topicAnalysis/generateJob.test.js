@@ -164,6 +164,38 @@ describe('runTopicReportJob V2 化 + 用后即评口径统一（12-04 方向 A /
     expect(call.explicitRecordIds).toBeUndefined()
   })
 
+  it('12-06 死穴修复：LLM 卡缓存 miss（卡不在/无 recordIds）→ failed 可见，不静默回退重匹配', async () => {
+    // 缓存存在但找不到该 llm: 卡（缓存被重建，recordIds 溯源断裂）
+    const cacheAdapter = {
+      ...adapterWith([]),
+      getMeta: async (key) => key?.includes?.('recommend_cache')
+        ? { cards: [{ id: 'llm-other-card', recordIds: ['rec-x'] }] }
+        : { version: 1, reports: [] },
+    }
+    const report = {
+      id: 'r7b',
+      origin: 'recommended',
+      sourceRecommendationId: 'llm:某专题标题',
+      topic: { type: 'common_issue', title: 'X' },
+      period: {},
+      status: 'generating',
+    }
+    const next = await runTopicReportJob({ adapter: cacheAdapter, report, records: [complaint()] })
+    expect(/** @type {any} */ (next).status).toBe('failed')
+    expect(/** @type {any} */ (next).error).toContain('重新从推荐面板纳入分析')
+    // 非 llm 前缀卡缓存 miss → 保持原回退行为（报告不断供）
+    const report2 = {
+      id: 'r7c',
+      origin: 'recommended',
+      sourceRecommendationId: 'rule-card-1',
+      topic: { type: 'common_issue', title: 'X' },
+      period: {},
+      status: 'generating',
+    }
+    const next2 = await runTopicReportJob({ adapter: cacheAdapter, report: report2, records: [complaint()] })
+    expect(/** @type {any} */ (next2).status).toBe('ready')
+  })
+
   it('12-06 手动触发即深读：LLM 可用 → 深读落装标题/结论句/cause.llm（对齐调度器先例形态）', async () => {
     llmAvailableMock.mockReturnValueOnce(true)
     const report = { id: 'r8', origin: 'custom', topic: { type: 'common_issue', title: 'X' }, period: {}, status: 'generating' }
