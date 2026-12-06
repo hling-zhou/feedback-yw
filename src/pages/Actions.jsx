@@ -66,6 +66,7 @@ import {
   deleteActionItem,
 } from '../lib/actionItemClient.js'
 import { exportActionItemsWithQuery } from '../lib/actionItemExport.js'
+import { localDateToday } from '../lib/dateTimeDisplay.js'
 import { buildFeedbackIndexByTicketId } from '../lib/actionItemLinkedFeedback.js'
 import {
   collectMissingTicketIds,
@@ -1017,7 +1018,7 @@ function ProductActionsTab() {
         linkedTicketIds: [],
         linkedRequirementTicketIds,
         linkedDataSources: [],
-        firstProposedAt: new Date().toISOString().slice(0, 10),
+        firstProposedAt: localDateToday(),
       })
       message.success('已添加举措')
       setAddOpen(false)
@@ -1043,7 +1044,7 @@ function ProductActionsTab() {
       )
       const preview = parseActionItemImportWorkbook(buffer, {
         productNameToKey,
-        firstProposedAt: new Date().toISOString().slice(0, 10),
+        firstProposedAt: localDateToday(),
       })
       if (!preview.rows.length && preview.errors.length) {
         message.error(preview.errors[0]?.error || '导入文件无效')

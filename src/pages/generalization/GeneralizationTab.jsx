@@ -30,6 +30,7 @@ import {
   buildGeneralizationIssuesCsv,
   downloadGeneralizationCsv,
 } from '../../lib/generalization/generalizationExportCsv.js'
+import { formatLocalDate } from '../../lib/dateTimeDisplay.js'
 import {
   GENERALIZATION_ISSUE_STATUS_LABELS,
   GENERALIZATION_LINK_STATUS_LABELS,
@@ -333,7 +334,7 @@ export default function GeneralizationTab({ onOpenRecord }) {
       title: '最近出现',
       dataIndex: 'lastSeenAt',
       width: 100,
-      render: (v) => (v ? v.slice(0, 10) : '—'),
+      render: (v) => (formatLocalDate(v) || '—'),
     },
     {
       title: '状态',

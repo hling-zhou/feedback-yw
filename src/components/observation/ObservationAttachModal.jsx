@@ -8,6 +8,7 @@ import {
 import {
   OBSERVATION_SUMMARY_MAX_LENGTH,
 } from '../../domain/observationIssue.js'
+import { formatLocalDate } from '../../lib/dateTimeDisplay.js'
 
 /**
  * 预填草稿：三入口各自拼接规则（DESIGN §5.1）。
@@ -98,7 +99,7 @@ export default function ObservationAttachModal({
       setIssueOptions(
         result.issues.map((issue) => ({
           value: issue.id,
-          label: `${issue.title} · ${issue.occurrenceCount} 次 · 最近 ${issue.lastSeenAt?.slice(0, 10) || '—'}`,
+          label: `${issue.title} · ${issue.occurrenceCount} 次 · 最近 ${formatLocalDate(issue.lastSeenAt) || '—'}`,
           issue,
         })),
       )

@@ -8,6 +8,7 @@ import {
 import { useAuth } from '../../context/AuthContext.jsx'
 import { useAppMessage } from '../../hooks/useAppMessage.js'
 import { apiFetch, getStoredToken } from '../../lib/apiClient.js'
+import { formatLocalDate, formatLocalDateTime } from '../../lib/dateTimeDisplay.js'
 import { copyTextToClipboard } from '../../lib/clipboard.js'
 import { paginationShowTotal } from '../../lib/paginationTotal.js'
 import { useColumnResize } from '../../hooks/useColumnResize.js'
@@ -202,13 +203,13 @@ export default function ApiPatrolDiagnosisGapsContent() {
             <div className="whitespace-pre-line break-words">{fb.reason}</div>
             {fb.fixPlan ? <div className="mt-1">修复方案：{fb.fixPlan}</div> : null}
             {fb.scheduleAt ? <div>排期：{fb.scheduleAt}</div> : null}
-            <div className="text-ink-400 mt-1">{fb.feedbackBy} · {String(fb.feedbackAt || '').slice(0, 10)}</div>
+            <div className="text-ink-400 mt-1">{fb.feedbackBy} · {formatLocalDate(fb.feedbackAt)}</div>
           </div>
         )
         return (
           <Tooltip title={tip}>
             <Tag className="!m-0" color="green">已核实</Tag>
-            <div className="text-xs text-ink-400 mt-0.5">{fb.feedbackBy} · {String(fb.feedbackAt || '').slice(0, 10)}</div>
+            <div className="text-xs text-ink-400 mt-0.5">{fb.feedbackBy} · {formatLocalDate(fb.feedbackAt)}</div>
           </Tooltip>
         )
       },
@@ -419,7 +420,7 @@ export default function ApiPatrolDiagnosisGapsContent() {
               {/* 11-20 14:48 拍板：分区一真源=tools/list 枚举——标注清单规模与获取时间；降级时标注文本推断模式 */}
               <div className="mt-1 text-xs text-ink-500">
                 {poolEnum && !poolEnum.degraded
-                  ? `按 MCP 支持清单判定（共 ${poolEnum.count} 池 · 获取于 ${String(poolEnum.fetchedAt || '').slice(0, 16).replace('T', ' ')}${poolEnum.stale ? ' · 已超 24h 待刷新' : ''}）——以下资源池不在清单内，需推动池接入日志服务。`
+                  ? `按 MCP 支持清单判定（共 ${poolEnum.count} 池 · 获取于 ${formatLocalDateTime(poolEnum.fetchedAt)}${poolEnum.stale ? ' · 已超 24h 待刷新' : ''}）——以下资源池不在清单内，需推动池接入日志服务。`
                   : 'MCP 支持清单暂不可达，当前按响应文本推断（判定保守，清单恢复后自动校正）——以下资源池疑似未接入。'}
               </div>
             </div>
@@ -450,13 +451,13 @@ export default function ApiPatrolDiagnosisGapsContent() {
                       <div className="whitespace-pre-line break-words">{fb.reason}</div>
                       {fb.fixPlan ? <div className="mt-1">修复方案：{fb.fixPlan}</div> : null}
                       {fb.scheduleAt ? <div>排期：{fb.scheduleAt}</div> : null}
-                      <div className="text-ink-400 mt-1">{fb.feedbackBy} · {String(fb.feedbackAt || '').slice(0, 10)}</div>
+                      <div className="text-ink-400 mt-1">{fb.feedbackBy} · {formatLocalDate(fb.feedbackAt)}</div>
                     </div>
                   )
                   return (
                     <Tooltip title={tip}>
                       <Tag className="!m-0" color="green">已核实</Tag>
-                      <div className="text-xs text-ink-400 mt-0.5">{fb.feedbackBy} · {String(fb.feedbackAt || '').slice(0, 10)}</div>
+                      <div className="text-xs text-ink-400 mt-0.5">{fb.feedbackBy} · {formatLocalDate(fb.feedbackAt)}</div>
                     </Tooltip>
                   )
                 },

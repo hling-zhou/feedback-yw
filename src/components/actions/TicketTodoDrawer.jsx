@@ -13,6 +13,7 @@ import {
 } from 'antd'
 import { ACTION_ITEM_DRAWER_WIDTH } from '../../constants/appLayout.js'
 import { DATA_SOURCE_LABELS } from '../../domain/enums.js'
+import { formatLocalDate } from '../../lib/dateTimeDisplay.js'
 import {
   TICKET_TODO_PROCESS_MODE,
   TICKET_TODO_PROCESS_NOTE_MAX_LENGTH,
@@ -322,7 +323,7 @@ export default function TicketTodoDrawer({
                                   setObservationOptions(
                                     result.issues.map((issue) => ({
                                       value: issue.id,
-                                      label: `${issue.title} · ${issue.occurrenceCount} 次 · 最近 ${issue.lastSeenAt?.slice(0, 10) || '—'}`,
+                                      label: `${issue.title} · ${issue.occurrenceCount} 次 · 最近 ${formatLocalDate(issue.lastSeenAt) || '—'}`,
                                     })),
                                   )
                                 })

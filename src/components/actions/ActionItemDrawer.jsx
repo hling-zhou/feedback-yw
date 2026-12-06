@@ -23,6 +23,7 @@ import {
 } from '../../domain/actionItemRevision.js'
 import { ACTION_ITEM_DRAWER_WIDTH } from '../../constants/appLayout.js'
 import { resolveJourneyDisplay } from '../../domain/actionItemDisplay.js'
+import { formatLocalDate } from '../../lib/dateTimeDisplay.js'
 import ActionItemRequirementLinkFields from './ActionItemRequirementLinkFields.jsx'
 import ActionItemStatusTag from '../tags/ActionItemStatusTag.jsx'
 import LinkedTicketsInlineList from './LinkedTicketsInlineList.jsx'
@@ -588,7 +589,7 @@ export default function ActionItemDrawer({
                                 <div className="flex items-center gap-2">
                                   <Tag color="blue" className="!m-0">用后即评</Tag>
                                   <Typography.Text type="secondary" className="text-xs">
-                                    {l.lastSeenAt?.slice(0, 10) || l.linkedAt?.slice(0, 10) || ''}
+                                    {formatLocalDate(l.lastSeenAt) || formatLocalDate(l.linkedAt) || ''}
                                   </Typography.Text>
                                 </div>
                                 {l.matchedExcerpt ? (

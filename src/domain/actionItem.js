@@ -1,4 +1,5 @@
 import { randomId } from '../lib/randomId.js'
+import { localDateToday } from '../lib/dateTimeDisplay.js'
 import { linkedTicketIdsInPeriod } from './actionItemPeriodFilter.js'
 import { hasRequirementTicketLinks } from './requirementTicketProgress.js'
 import {
@@ -305,7 +306,7 @@ export function validateActionItemCreate(input) {
   const item = normalizeActionItem({
     ...input,
     id: input.id || randomId(),
-    firstProposedAt: input.firstProposedAt || new Date().toISOString().slice(0, 10),
+    firstProposedAt: input.firstProposedAt || localDateToday(),
   })
   if (!item.id) return { ok: false, error: '缺少举措 ID' }
   if (actionItemStatusRequiresEmptySchedule(item.status) && item.scheduleAt) {

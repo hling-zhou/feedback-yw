@@ -10,6 +10,7 @@ import {
 } from '../domain/actionItem.js'
 import { DATA_SOURCE_LABELS } from '../domain/enums.js'
 import { normalizeActionScheduleInput } from '../domain/actionSchedule.js'
+import { localDateToday } from './dateTimeDisplay.js'
 import { ACTION_ITEM_LIST_SHEET_NAME } from './actionItemExport.js'
 
 export const REQUIREMENT_LINKED_IMPORT_IGNORED_FIELDS_HINT =
@@ -252,7 +253,7 @@ export function parseActionItemImportRow(row, options = {}) {
     linkedTicketIds,
     linkedRequirementTicketIds,
     linkedDataSources,
-    firstProposedAt: options.firstProposedAt || new Date().toISOString().slice(0, 10),
+    firstProposedAt: options.firstProposedAt || localDateToday(),
   })
 
   if (!validated.ok) return validated

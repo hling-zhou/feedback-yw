@@ -23,6 +23,7 @@ import { useAuth } from '../context/AuthContext.jsx'
 import { useInsights } from '../context/InsightsContext.jsx'
 import { useAppMessage } from '../hooks/useAppMessage.js'
 import { listActionItems } from '../lib/actionItemClient.js'
+import { formatLocalDateTime } from '../lib/dateTimeDisplay.js'
 import { apiFetch } from '../lib/apiClient.js'
 import {
   TOPIC_ANALYSIS_DEMO_LABEL,
@@ -149,6 +150,7 @@ export default function TopicAnalysis() {
       setRecordsLoading(true)
       setLlmPolishing(false)
       setLlmPolished(false)
+      setRecommendGeneratedAt(null)
       if (force) setRecommendRefreshing(true)
     }
 
@@ -552,7 +554,7 @@ export default function TopicAnalysis() {
                       <Typography.Text type="danger" className="text-xs">{report.error || '生成失败，可进入详情重试'}</Typography.Text>
                     ) : (
                       <Typography.Text type="secondary" className="text-xs">
-                        更新于 {(report.updatedAt || '').slice(0, 16).replace('T', ' ')}
+                        更新于 {formatLocalDateTime(report.updatedAt || '')}
                       </Typography.Text>
                     )}
                   </div>

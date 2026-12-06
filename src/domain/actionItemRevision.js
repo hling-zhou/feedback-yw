@@ -1,5 +1,7 @@
 /** @typedef {import('./actionItem.js').ActionItem} ActionItem */
 
+import { formatLocalDateTimeSec } from '../lib/dateTimeDisplay.js'
+
 /**
  * @typedef {Object} PutActionItemOptions
  * @property {number} [expectedRevision]
@@ -85,7 +87,7 @@ export function toActionItemConflictError(err) {
 export function formatActionItemUpdatedByLine(item) {
   if (!item?.updatedAt) return ''
   const who = item.updatedBy?.username?.trim()
-  const at = item.updatedAt.replace('T', ' ').slice(0, 19)
+  const at = formatLocalDateTimeSec(item.updatedAt)
   return who ? `${who} · ${at}` : at
 }
 
@@ -96,7 +98,7 @@ export function formatActionItemUpdatedByLine(item) {
 export function formatActionItemUpdatedAtDisplay(item) {
   if (!item?.updatedAt) return '—'
   const parsed = new Date(item.updatedAt)
-  if (Number.isNaN(parsed.getTime())) return item.updatedAt.replace('T', ' ').slice(0, 19)
+  if (Number.isNaN(parsed.getTime())) return formatLocalDateTimeSec(item.updatedAt)
   return parsed.toLocaleString('zh-CN')
 }
 

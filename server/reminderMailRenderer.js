@@ -6,6 +6,7 @@
  */
 
 import { joinPublicAppUrl } from '../src/domain/mail.js'
+import { formatLocalDate, formatLocalDateTime } from '../src/lib/dateTimeDisplay.js'
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -34,7 +35,7 @@ function nowStamp() {
  */
 export function renderReminderMail(data, llmResults, { publicAppUrl }) {
   const { products, recipientEmails, totalCount, periodLabel, generatedAt } = data
-  const dateStr = generatedAt.slice(0, 10).replace(/-/g, '年').replace(/-(\d{2})$/, '月$1日')
+  const dateStr = formatLocalDate(generatedAt).replace(/-/g, '年').replace(/-(\d{2})$/, '月$1日')
 
   const subject = `工单提醒周报（${periodLabel}）`
 
@@ -109,7 +110,7 @@ function renderBodyHtml(data, llmResults, { publicAppUrl }) {
     <p style="margin:0 0 12px;font-size:13px;color:#666">
       本邮件涵盖 <strong style="color:#333">${products.length}</strong> 个产品，共 <strong style="color:#cf1322">${totalCount}</strong> 项待处理事项。<br>
       收件人：${recipientEmails.length} 人（各产品 PM / 设计师 / 运维三线 / 运营 负责人）<br>
-      生成时间：${escapeHtml(generatedAt.replace('T', ' ').slice(0, 16))}
+      生成时间：${escapeHtml(formatLocalDateTime(generatedAt))}
     </p>
     <table style="width:100%;border-collapse:collapse;font-size:13px">
       <thead>
@@ -214,7 +215,7 @@ function renderAttachmentHtml(data, llmResults, { publicAppUrl }) {
 </div>
 <div class="meta">
   本邮件涵盖 <strong>${products.length}</strong> 个产品，共 <strong style="color:#cf1322">${totalCount}</strong> 项待处理事项。<br>
-  收件人：${recipientEmails.length} 人 &nbsp;|&nbsp; 生成时间：${escapeHtml(generatedAt.replace('T', ' ').slice(0, 16))}
+  收件人：${recipientEmails.length} 人 &nbsp;|&nbsp; 生成时间：${escapeHtml(formatLocalDateTime(generatedAt))}
 </div>
 <div class="tab-bar">${tabButtons}</div>
 <div class="tab-content">${tabPanels}</div>

@@ -7,6 +7,7 @@ import {
 } from '../domain/ticketAnalysisManualFields.js'
 import { getRootCauseReviewDraftDisplay } from '../domain/rootCauseReview.js'
 import { getSentimentDisplayLabel } from './sentiment.js'
+import { formatLocalDateTimeSec } from './dateTimeDisplay.js'
 
 /** @typedef {import('./types.js').FeedbackRecord} FeedbackRecord */
 
@@ -88,6 +89,6 @@ export function buildRecordConflictDiff(serverRecord, yourRecord) {
 export function formatRecordUpdatedByLine(record) {
   if (!record?.updatedAt) return ''
   const who = record.updatedBy?.username?.trim()
-  const at = record.updatedAt.replace('T', ' ').slice(0, 19)
+  const at = formatLocalDateTimeSec(record.updatedAt)
   return who ? `${who} · ${at}` : at
 }

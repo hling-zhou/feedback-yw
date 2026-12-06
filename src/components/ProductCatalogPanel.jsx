@@ -26,6 +26,7 @@ import {
 } from '@ant-design/icons'
 import { useInsights } from '../context/InsightsContext.jsx'
 import { apiFetch } from '../lib/apiClient.js'
+import { formatLocalDateTime } from '../lib/dateTimeDisplay.js'
 import { buildUserOption, userOptionFilterOption } from '../lib/userSelectOptions.js'
 import { getCatalogProducts } from '../lib/productCatalog.js'
 import {
@@ -504,7 +505,7 @@ export default function ProductCatalogPanel({ catalogMeta, readOnly = false }) {
             )}
             {catalogMeta.loadedAt && (
               <Typography.Text type="secondary" className="text-xs">
-                更新于 {catalogMeta.loadedAt.slice(0, 16).replace('T', ' ')}
+                更新于 {formatLocalDateTime(catalogMeta.loadedAt)}
               </Typography.Text>
             )}
           </>

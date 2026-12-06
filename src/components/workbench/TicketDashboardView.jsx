@@ -3,6 +3,7 @@ import { Alert, Button, Select, Space, Tag, Typography, message } from 'antd'
 import { useInsights } from '../../context/InsightsContext.jsx'
 import { workbenchTicketRecords } from '../../snapshots/recordScope.js'
 import { filterFeedbacks } from '../../lib/productAnalytics.js'
+import { localDateToday } from '../../lib/dateTimeDisplay.js'
 import { listProducts, filterProductsByCatalog } from '../../lib/productTaxonomy.js'
 import { getEnabledProducts, isManagedCatalogLoaded } from '../../lib/productCatalogLoader.js'
 import { filterRecordsByImportMonths, resolveTrendMonthWindow } from '../../lib/workbenchTrendWindow.js'
@@ -207,7 +208,7 @@ export default function TicketDashboardView({
         linkedInsightIds: row.insightIds?.length ? row.insightIds : [row.insightId],
         evidenceRecordIds: row.evidenceIds,
         insightTheme: row.pain,
-        firstProposedAt: new Date().toISOString().slice(0, 10),
+        firstProposedAt: localDateToday(),
       })
       setActions((items) => [created, ...items])
       message.success('已创建举措并关联问题证据')

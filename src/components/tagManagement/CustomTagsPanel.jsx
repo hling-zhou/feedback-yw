@@ -29,6 +29,7 @@ import {
   resolveJourneysForManagedProduct,
 } from '../../lib/taxonomyLoader.js'
 import { markJourneyConfigured } from '../../lib/productCenterSync.js'
+import { formatLocalDateTime } from '../../lib/dateTimeDisplay.js'
 import { paginationShowTotal } from '../../lib/paginationTotal.js'
 import {
   downloadManagedTaxonomyExcel,
@@ -490,7 +491,7 @@ export default function CustomTagsPanel({ tagKind, readOnly = false }) {
       {taxonomyMeta?.loadedAt && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <Typography.Text type="secondary" className="text-xs">
-            更新于 {taxonomyMeta.loadedAt.slice(0, 16).replace('T', ' ')}
+            更新于 {formatLocalDateTime(taxonomyMeta.loadedAt)}
           </Typography.Text>
         </div>
       )}

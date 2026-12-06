@@ -3,6 +3,7 @@ import {
   GENERALIZATION_SCOPE_LABELS,
 } from '../../domain/generalizationIssue.js'
 import { formatGeneralizationCategoryLabel } from '../../domain/generalizationIssue.js'
+import { formatLocalDate } from '../dateTimeDisplay.js'
 
 /**
  * 举一反三问题清单 CSV 导出（G3-1，DESIGN §5.2 / TASKS G3-1）：纯 builder，客户端生成。
@@ -101,8 +102,8 @@ export function buildGeneralizationIssuesCsv({ issues, linksByIssue = [] }) {
         statusLabel(issue.status),
         String(issue.occurrenceCount ?? 0),
         String(issue.ticketCount ?? 0),
-        String(issue.firstSeenAt || '').slice(0, 10),
-        String(issue.lastSeenAt || '').slice(0, 10),
+        formatLocalDate(issue.firstSeenAt),
+        formatLocalDate(issue.lastSeenAt),
         (payload.keywords || []).join('、'),
         payload.notes || '',
         sourceActions,

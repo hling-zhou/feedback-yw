@@ -26,6 +26,7 @@ import {
   detachObservationLink,
   reviewObservationMatch,
 } from '../../lib/observationClient.js'
+import { formatLocalDate } from '../../lib/dateTimeDisplay.js'
 import {
   OBSERVATION_ISSUE_CHART_COLORS,
   OBSERVATION_ISSUE_STATUSES,
@@ -362,7 +363,7 @@ export default function ObservationTab({ onOpenRecord }) {
     { title: '工单', dataIndex: 'ticketCount', width: 60, align: 'center' },
     { title: '评价', dataIndex: 'ratingCount', width: 60, align: 'center' },
     { title: '最近出现', dataIndex: 'lastSeenAt', width: 110,
-      render: (v) => (v ? v.slice(0, 10) : '—') },
+      render: (v) => (formatLocalDate(v) || '—') },
     { title: '状态', dataIndex: 'status', width: 90,
       render: (v) => <Tag color={STATUS_TAG_COLOR[v]}>{OBSERVATION_ISSUE_STATUS_LABELS[v] || v}</Tag> },
     { title: '操作', key: 'actions', width: 230, fixed: 'right',

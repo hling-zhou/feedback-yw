@@ -8,6 +8,7 @@ import {
   markWhatsNewFeedSeen,
 } from '../domain/whatsNewFeed.js'
 import { fetchWhatsNewFeed, peekWhatsNewFeed } from '../lib/whatsNewFeedClient.js'
+import { formatLocalDate } from '../lib/dateTimeDisplay.js'
 
 /** @typedef {import('../domain/whatsNewFeed.js').WhatsNewCategory} WhatsNewCategory */
 /** @typedef {import('../domain/whatsNewFeed.js').WhatsNewFeed} WhatsNewFeed */
@@ -93,7 +94,7 @@ export default function WhatsNewDrawer({ open, onClose, onMarkedSeen }) {
     >
       <Typography.Paragraph type="secondary" className="!mb-3 text-xs">
         随构建从 Git 同步的功能更新
-        {feed?.generatedAt ? ` · 生成于 ${feed.generatedAt.slice(0, 10)}` : ''}
+        {feed?.generatedAt ? ` · 生成于 ${formatLocalDate(feed.generatedAt)}` : ''}
       </Typography.Paragraph>
 
       <Space orientation="vertical" size="middle" className="mb-4 w-full">

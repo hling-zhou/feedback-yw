@@ -33,9 +33,16 @@ export default function TopicRecommendPanel({
   llmPolished,
   generatedAt }) {
   const visible = typeFilter === 'all' ? cards : cards.filter((card) => card.type === typeFilter)
-  const generatedAtLabel = generatedAt
-    ? `生成于 ${String(generatedAt).slice(0, 16).replace('T', ' ')}`
-    : ''
+  // savedAt 是 ISO UTC 串（toISOString）——必须转浏览器本地时区再展示，直截字符串
+  // 会显示成 UTC 时间（12-06 实测：北京 19:26 显示成 11:26）。先例 FieldEditorMeta
+  // 的 new Date(...).toLocaleString 同理，此处保 YYYY-MM-DD HH:mm 格式。
+  const generatedAtLabel = (() => {
+    if (!generatedAt) return ''
+    const d = new Date(generatedAt)
+    if (Number.isNaN(d.getTime())) return ''
+    const pad = (n) => String(n).padStart(2, '0')
+    return `生成于 ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  })()
 
   return (
     <div className="space-y-3">
@@ -81,7 +88,7 @@ export default function TopicRecommendPanel({
               || (card.mergeIds || []).includes(item.sourceRecommendationId)
             ))
             return (
-              <div className="page-card-sm"><div className="page-card-header"><div>
+              <div key={card.id} className="page-card-sm"><div className="page-card-header"><div>
                 <Space wrap>
                   <Tag>{card.typeLabel}</Tag>
                   {card.llmGenerated ? <Tag color="purple">AI 聚题</Tag> : null}

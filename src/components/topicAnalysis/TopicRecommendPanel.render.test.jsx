@@ -63,9 +63,15 @@ function render(el) {
 }
 
 describe('TopicRecommendPanel 12-06 三要素渲染', () => {
-  it('生成时间：generatedAt 透出为「生成于 YYYY-MM-DD HH:mm」', () => {
-    const html = render(<TopicRecommendPanel {...baseProps} generatedAt="2026-12-06T18:00:00.000Z" />)
-    expect(html).toContain('生成于 2026-12-06 18:00')
+  it('生成时间：generatedAt 按浏览器本地时区透出（savedAt 是 ISO UTC 串，禁止直截）', () => {
+    const iso = '2026-12-06T18:00:00.000Z'
+    const html = render(<TopicRecommendPanel {...baseProps} generatedAt={iso} />)
+    // 期望值在测试内用同一 Date 的本地时间计算——断言"本地时区转换"行为本身，
+    // 跨时区健壮：组件若回退 slice 直截 UTC，非 UTC 环境跑必红。
+    const d = new Date(iso)
+    const pad = (n) => String(n).padStart(2, '0')
+    const expected = `生成于 ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+    expect(html).toContain(expected)
   })
 
   it('generatedAt 缺省 → 不显示生成时间（不造假）', () => {

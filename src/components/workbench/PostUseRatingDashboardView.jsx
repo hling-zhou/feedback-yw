@@ -4,6 +4,7 @@ import PostUseStoryView from './PostUseStoryView.jsx'
 import FeedbackDrawer from '../FeedbackDrawer.jsx'
 import { useFeedbackDrawerSelection } from '../../hooks/useFeedbackDrawerSelection.js'
 import { normalizeTicketId } from '../../lib/desensitize.js'
+import { localDateToday } from '../../lib/dateTimeDisplay.js'
 import { loadVisitRecords } from '../../lib/postUseRating/visitRecords.js'
 import { loadPostUseTrend } from '../../lib/postUseRating/trendStore.js'
 import { listActionItems } from '../../lib/actionItemClient.js'
@@ -217,7 +218,7 @@ export default function PostUseRatingDashboardView() {
         evidenceRecordIds: signal.evidenceRecordIds || [],
         insightTheme: signal.insightTheme || '',
         triggerMetric: signal.triggerMetric,
-        firstProposedAt: new Date().toISOString().slice(0, 10),
+        firstProposedAt: localDateToday(),
       })
       setActionItems((items) => [created, ...items])
       message.success('已创建举措并关联洞察证据')

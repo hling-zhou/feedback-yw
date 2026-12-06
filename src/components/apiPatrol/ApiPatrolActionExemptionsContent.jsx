@@ -4,6 +4,7 @@ import { PlusOutlined } from '@ant-design/icons'
 import { useAppMessage } from '../../hooks/useAppMessage.js'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { apiFetch } from '../../lib/apiClient.js'
+import { formatLocalDateTimeSec } from '../../lib/dateTimeDisplay.js'
 import FieldLabel from '../FieldLabel.jsx'
 import { paginationShowTotal } from '../../lib/paginationTotal.js'
 
@@ -119,7 +120,7 @@ export default function ApiPatrolActionExemptionsContent() {
         <Switch size="small" checked={v !== false} disabled={readOnly} onChange={(checked) => doToggle(r, checked)} />
       ),
     },
-    { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 170, render: (v) => (v ? String(v).slice(0, 19).replace('T', ' ') : '—') },
+    { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 170, render: (v) => (formatLocalDateTimeSec(v) || '—') },
     ...(readOnly ? [] : [{
       title: '操作', key: 'actions', width: 130,
       render: (r) => (
