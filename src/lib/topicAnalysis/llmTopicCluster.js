@@ -111,8 +111,13 @@ export async function clusterTopicsWithLlm(representatives, settings) {
     // 只会让模型思考更久。修法三件：① reasoning_effort minimal 抑制无界思考（网关
     // 实测接受且生效：reasoning_tokens 80）；② 序号化 ref 压缩输出（~2k）；③ 16384
     // 兜底余量（minimal 下实际消耗远低于上限）。
+    // 12-06 部署端截断终局实证（fetch 探针量测）：minimal 是「力度提示」非硬预算——
+    // 复杂聚题任务模型仍自主思考 13951 tokens（简单任务压到 80），本地成功实为
+    // 贴线通过（completion 15054/16384，余量仅 8%）——部署端代表内容复杂度略高
+    // 即撞线。32768 = 网关实测接受值（finish stop 全程跑通），思考观测峰值 15k，
+    // 上调后余量翻倍；调大不增加消耗（按实际生成计费）。
     reasoning_effort: 'minimal',
-    max_tokens: 16384,
+    max_tokens: 32768,
     messages: [
       {
         role: 'system',
