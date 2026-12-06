@@ -104,9 +104,14 @@ export async function clusterTopicsWithLlm(representatives, settings) {
   if (!isLlmAvailable(settings) || !representatives?.length) return null
   const data = await llmChatCompletion(settings, {
     temperature: 0.2,
-    // 12-06 截断实证：deepseek 推理型模型 max_tokens 覆盖思考+正文——300 条记录
-    // 聚类思考 ~10k tokens，8192 预算全烧在 reasoning、content 为空（finish_reason=length
-    // 且 content 空 throw 实锤）。16384 = 思考余量 + 正文（序号化后 ~2k）。
+    // 12-06 截断双实证：deepseek 推理型模型 max_tokens 覆盖思考+正文。
+    // 实测一：8192 → 思考 ~10k 烧光、content 为空（finish_reason=length）。
+    // 实测二：16384 → reasoning_tokens 16384 全烧 + 277ms 完成（≈59k tokens/s 物理上
+    // 不可能是真推理）——300 条组合枚举式思考无自然终点的「思考逃逸」形态，加预算
+    // 只会让模型思考更久。修法三件：① reasoning_effort minimal 抑制无界思考（网关
+    // 实测接受且生效：reasoning_tokens 80）；② 序号化 ref 压缩输出（~2k）；③ 16384
+    // 兜底余量（minimal 下实际消耗远低于上限）。
+    reasoning_effort: 'minimal',
     max_tokens: 16384,
     messages: [
       {
