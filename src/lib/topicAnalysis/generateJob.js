@@ -1,5 +1,7 @@
 import { topicRequestErrorMessage } from './customTopic.js'
 import { generateTopicReportV2 } from './v2/generateReport.js'
+import { deepReadTopicWithLlm } from './v2/llmDeepRead.js'
+import { isLlmAvailable } from '../llmClient.js'
 import { loadRecordsForTopicPeriod, periodFromSnapshot } from './period.js'
 import { countTopicRecommendExclusions, filterRecordsForTopicRecommend } from './recommendScope.js'
 import { saveTopicReport } from './store.js'
@@ -26,9 +28,11 @@ export function withReportStatus(report, patch = {}) {
 
 /**
  * 后台生成 V2 报告并回写。同一 id 不会并行跑两次。
- * 12-05 V2 改造：产物从 brief 改为 reportV2（五段结构），第三步 LLM 深读
- * 由月度调度器补齐（job 内不调 LLM——保持快路径，标题/结论句由调度式深读
- * 或后续手动触发落装）。
+ * 12-05 V2 改造：产物从 brief 改为 reportV2（五段结构）。
+ * 12-06 拍板（手动触发即深读）：LLM 可用时 job 内同步深读——用户「纳入分析/
+ * 按系统数据重算」时标题/结论句即时落装，不再等月度调度器补；LLM 未配置或
+ * 深读失败不阻断报告生成（规则层 V2 照常返回，零回归）。落装形态对齐调度器
+ * 先例（topicReportV2Scheduler L92-100：cause.llm + 标题/结论句三段）。
  * @param {{
  *   adapter: object,
  *   settings?: object,
@@ -51,8 +55,9 @@ export async function runTopicReportJob(input) {
       : await loadRecordsForTopicPeriod(input.adapter, period)
     // 12-04 口径统一（用户拍板方向 A）：custom 与 recommended 同判据——
     // 用后即评丢「10 分且无负面反馈」，投诉/咨询保留。
-    const records = filterRecordsForTopicRecommend(loaded)
-    const scopeExclusions = countTopicRecommendExclusions(loaded)
+    // loaded 是自由形态记录数组（records 入参或加载产物）——any 注解放行过滤函数的类型联动
+    const records = filterRecordsForTopicRecommend(/** @type {any} */ (loaded))
+    const scopeExclusions = countTopicRecommendExclusions(/** @type {any} */ (loaded))
     // 12-05 重设计接线：LLM 聚题卡（sourceRecommendationId 溯源）带 recordIds 时
     // 指派集直进报告——不走关键词重匹配（契合度从聚题端保真到报告端）
     let explicitRecordIds = null
@@ -78,12 +83,32 @@ export async function runTopicReportJob(input) {
       ...(explicitRecordIds ? { explicitRecordIds } : {}),
     }))
     reportV2.scopeExclusions = scopeExclusions
+    // 12-06 手动触发即深读：LLM 可用（浏览器模式走 /api/llm/chat 服务端代理，
+    // 调度器模式走注入 transport）→ 单报告一次深读调用，成功即落装标题/结论句；
+    // 未配置/失败 → 静默保持规则层 V2，报告不断供（对齐调度器先例的降级形态）。
+    const settings = /** @type {any} */ (input?.settings)
+    if (isLlmAvailable(settings)) {
+      try {
+        const deep = await deepReadTopicWithLlm(reportV2, settings)
+        if (deep) {
+          reportV2.cause.llm = deep
+          if (deep.title) {
+            reportV2.conclusion.title = deep.title
+            reportV2.conclusion.titlePolishedByLlm = true
+          }
+          if (deep.headline) reportV2.conclusion.headline = deep.headline
+        }
+      } catch (err) {
+        // 深读失败不阻断报告生成（快路径保持）——规则层 V2 照常落库
+        console.warn('[topic-report-job] LLM 深读失败，报告以规则层形态落装:', err?.message || err)
+      }
+    }
     const next = withReportStatus(report, {
       reportV2,
       status: 'ready',
       error: '',
     })
-    await saveTopicReport(input.adapter, next)
+    await saveTopicReport(/** @type {any} */ (input.adapter), next)
     return next
   } catch (err) {
     const next = withReportStatus(report, {
@@ -91,7 +116,7 @@ export async function runTopicReportJob(input) {
       error: topicRequestErrorMessage(err, '生成报告失败'),
     })
     try {
-      await saveTopicReport(input.adapter, next)
+      await saveTopicReport(/** @type {any} */ (input.adapter), next)
     } catch {
       // keep failed object for caller
     }

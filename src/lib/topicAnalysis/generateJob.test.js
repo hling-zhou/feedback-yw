@@ -17,6 +17,22 @@ vi.mock('./store.js', () => ({
   mergeTopicReports: vi.fn((list) => list[0]),
 }))
 
+// 12-06 手动触发即深读：mock 深读与可用性（runTopicReportJob 内消费）
+/** @type {any} */
+const deepReadMock = vi.fn(async (reportV2) => ({
+  title: '人话标题·带宽不达标',
+  headline: '一句话结论：带宽实测低于订购规格，需排查限速配置。',
+  hypotheses: [],
+}))
+vi.mock('./v2/llmDeepRead.js', () => ({
+  deepReadTopicWithLlm: /** @type {any} */ ((...args) => deepReadMock(...args)),
+}))
+/** @type {any} */
+const llmAvailableMock = vi.fn(() => false)
+vi.mock('../llmClient.js', () => ({
+  isLlmAvailable: /** @type {any} */ ((...args) => llmAvailableMock(...args)),
+}))
+
 import { runTopicReportJob } from './generateJob.js'
 import { generateTopicReportV2 } from './v2/generateReport.js'
 import { filterRecordsForTopicRecommend } from './recommendScope.js'
@@ -55,6 +71,9 @@ function adapterWith(records) {
 describe('runTopicReportJob V2 化 + 用后即评口径统一（12-04 方向 A / 12-05 V2）', () => {
   beforeEach(() => {
     vi.mocked(generateTopicReportV2).mockClear()
+    deepReadMock.mockClear()
+    llmAvailableMock.mockReset()
+    llmAvailableMock.mockReturnValue(false)
   })
 
   it('recommended 专题：10 分无负面被丢弃，低分与工单保留（既有行为不回退）；产物为 reportV2', async () => {
@@ -143,5 +162,37 @@ describe('runTopicReportJob V2 化 + 用后即评口径统一（12-04 方向 A /
     await runTopicReportJob({ adapter: adapterWith([]), report, records: [complaint()] })
     const call = vi.mocked(generateTopicReportV2).mock.calls[0][0]
     expect(call.explicitRecordIds).toBeUndefined()
+  })
+
+  it('12-06 手动触发即深读：LLM 可用 → 深读落装标题/结论句/cause.llm（对齐调度器先例形态）', async () => {
+    llmAvailableMock.mockReturnValueOnce(true)
+    const report = { id: 'r8', origin: 'custom', topic: { type: 'common_issue', title: 'X' }, period: {}, status: 'generating' }
+    const next = await runTopicReportJob({ adapter: adapterWith([]), report, records: [complaint()], settings: { llmServerConfigured: true } })
+    expect(deepReadMock).toHaveBeenCalledTimes(1)
+    /** @type {any} */
+    const v2 = next.reportV2
+    expect(v2.cause.llm).toBeTruthy()
+    expect(v2.cause.llm.title).toBe('人话标题·带宽不达标')
+    expect(v2.conclusion.titlePolishedByLlm).toBe(true)
+    expect(v2.conclusion.title).toBe('人话标题·带宽不达标')
+    expect(v2.conclusion.headline).toContain('一句话结论')
+    expect(next.status).toBe('ready')
+  })
+
+  it('12-06 深读降级：LLM 未配置 → 不调深读，规则层 V2 照常返回（零回归）', async () => {
+    const report = { id: 'r9', origin: 'custom', topic: { type: 'common_issue', title: 'X' }, period: {}, status: 'generating' }
+    const next = await runTopicReportJob({ adapter: adapterWith([]), report, records: [complaint()], settings: { llmServerConfigured: false } })
+    expect(deepReadMock).not.toHaveBeenCalled()
+    expect(/** @type {any} */ (next).status).toBe('ready')
+    expect(/** @type {any} */ (next).reportV2.conclusion.titlePolishedByLlm).toBeUndefined()
+  })
+
+  it('12-06 深读失败不阻断：深读 throw → 报告仍 ready 落库（规则层形态）', async () => {
+    llmAvailableMock.mockReturnValueOnce(true)
+    deepReadMock.mockRejectedValueOnce(new Error('LLM 输出被截断'))
+    const report = { id: 'r10', origin: 'custom', topic: { type: 'common_issue', title: 'X' }, period: {}, status: 'generating' }
+    const next = await runTopicReportJob({ adapter: adapterWith([]), report, records: [complaint()], settings: { llmServerConfigured: true } })
+    expect(/** @type {any} */ (next).status).toBe('ready')
+    expect(/** @type {any} */ (next).reportV2.conclusion.titlePolishedByLlm).toBeUndefined()
   })
 })
