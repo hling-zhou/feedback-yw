@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyUnresolvedOverlay,
+  buildClusterRepresentatives,
   compactRecommendCardsForCache,
   isDirtyCustomerName,
   recommendTopics,
@@ -407,5 +408,48 @@ describe('recommendTopics rules', () => {
     })
     const solidCard = solidBaseline.find((card) => card.title.includes('时延问题'))
     expect(solidCard.scenarios).toContain('worsening')
+  })
+})
+
+describe('buildClusterRepresentatives 全量池等比配额（12-06 重设计）', () => {
+  const mkRecords = (n, prefix) => Array.from({ length: n }, (_, i) => ticket({ id: `${prefix}-${i}`, importMonth: '2026-08' }))
+
+  it('小池保底：27 条的小主题也必有 ≥3 代表进 LLM 视野（消灭整主题遗漏）', () => {
+    const big = mkRecords(200, 'big')
+    const small = mkRecords(27, 'small')
+    const cards = [
+      { score: 10, sampleSize: 200, records: big, title: '大池·配额与权限' },
+      { score: 9, sampleSize: 27, records: small, title: '小池·退订与释放' },
+    ]
+    const reps = buildClusterRepresentatives(cards, [...big, ...small])
+    const smallCount = reps.filter((r) => r.id.startsWith('small-')).length
+    expect(smallCount).toBeGreaterThanOrEqual(3)
+    // 大池等比配额应显著多于小池
+    const bigCount = reps.filter((r) => r.id.startsWith('big-')).length
+    expect(bigCount).toBeGreaterThan(smallCount)
+  })
+
+  it('全池参与：不再 slice 前 15——低 score 小池也进召回', () => {
+    const pools = Array.from({ length: 20 }, (_, i) => ({
+      score: 20 - i,
+      sampleSize: 10,
+      records: mkRecords(10, `p${i}`),
+      title: `池${i}`,
+    }))
+    const reps = buildClusterRepresentatives(pools, pools.flatMap((p) => p.records))
+    const coveredPools = new Set(reps.map((r) => r.id.split('-')[0]))
+    // 20 池全覆盖（旧实现第 16-20 池被 slice 掉）
+    expect(coveredPools.size).toBe(20)
+  })
+
+  it('总量锚定：代表总数不超过 480（LLM 输入物理上限守恒）', () => {
+    const pools = Array.from({ length: 30 }, (_, i) => ({
+      score: 30 - i,
+      sampleSize: 500,
+      records: mkRecords(500, `q${i}`),
+      title: `大池${i}`,
+    }))
+    const reps = buildClusterRepresentatives(pools, pools.flatMap((p) => p.records))
+    expect(reps.length).toBeLessThanOrEqual(480)
   })
 })

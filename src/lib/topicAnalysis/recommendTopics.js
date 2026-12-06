@@ -520,12 +520,18 @@ export function mergeRecommendCards(cards) {
  * 召回池选记录、LLM 只做语义聚题、落卡统计全部规则层复算。
  */
 
-const CLUSTER_POOL_LIMIT = 15
 const CLUSTER_POOL_REPRESENTATIVES = 30
-const CLUSTER_TOTAL_REPRESENTATIVES = 300
+const CLUSTER_TOTAL_REPRESENTATIVES = 480
+/** 每池保底代表数——小池（如「退订与释放」27 条）也必进 LLM 视野，消灭「整个主题因抽样消失」 */
+const CLUSTER_POOL_MIN_REPRESENTATIVES = 3
 
 /**
- * Phase 1 召回池：从规则卡取前 N 池的代表记录（负向/加急/跨月优先），池间去重。
+ * Phase 1 召回池（12-06 全量池等比配额版）：全部规则候选池参与（不 slice 前 15），
+ * 每池配额按池样本量等比分配（大池多给、小池至少 CLUSTER_POOL_MIN_REPRESENTATIVES 条），
+ * 池间去重、总量锚定 CLUSTER_TOTAL_REPRESENTATIVES。
+ * 实证背景（12-06 生产量测）：旧「前 15 池 × 每池 30」漏斗下，「退订与释放」(27 条)、
+ * 「计费与账单」(17 条) 等小主题在 LLM 视野外整个消失；无 problemKey 记录（91%）
+ * 依赖共性问题/旅程组卡的 records 覆盖。等比配额结构性消灭「整主题遗漏」。
  * @param {object[]} cards 规则候选卡（含 records）
  * @param {object[]} allRecords 全量过滤后记录（id 索引用）
  * @returns {Array<{ id: string, product: string, problemKey: string, quote: string }>}
@@ -539,9 +545,19 @@ export function buildClusterRepresentatives(cards, allRecords) {
   // cards 是自由形态推荐卡（score/sampleSize/records 动态字段）——any 注解放行比较访问
   const poolCards = /** @type {any[]} */ (cards || [])
     .sort((a, b) => (b.score - a.score) || (b.sampleSize - a.sampleSize))
-    .slice(0, CLUSTER_POOL_LIMIT)
+  const totalSample = poolCards.reduce((sum, card) => sum + (Number(card.sampleSize) || 0), 0)
+  // 等比配额：池占比 × 总量，保底 CLUSTER_POOL_MIN_REPRESENTATIVES，上限 CLUSTER_POOL_REPRESENTATIVES
+  const quotaFor = (card) => {
+    if (!totalSample) return CLUSTER_POOL_MIN_REPRESENTATIVES
+    const share = (Number(card.sampleSize) || 0) / totalSample
+    return Math.max(
+      CLUSTER_POOL_MIN_REPRESENTATIVES,
+      Math.min(CLUSTER_POOL_REPRESENTATIVES, Math.round(share * CLUSTER_TOTAL_REPRESENTATIVES)),
+    )
+  }
   for (const card of poolCards) {
     if (out.length >= CLUSTER_TOTAL_REPRESENTATIVES) break
+    const quota = quotaFor(card)
     // 池内代表选择：负向/加急优先，其次跨月分布
     const rows = [...(card.records || [])]
     const cardMonths = new Set(rows.map((r) => recordMonthKey(r)))
@@ -554,7 +570,7 @@ export function buildClusterRepresentatives(cards, allRecords) {
     }).sort((a, b) => b.weight - a.weight)
     let takenForCard = 0
     for (const { row } of scored) {
-      if (out.length >= CLUSTER_TOTAL_REPRESENTATIVES || takenForCard >= CLUSTER_POOL_REPRESENTATIVES) break
+      if (out.length >= CLUSTER_TOTAL_REPRESENTATIVES || takenForCard >= quota) break
       const id = String(row?.id || '')
       if (!id || seen.has(id) || !byId.has(id)) continue
       seen.add(id)
