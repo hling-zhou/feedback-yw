@@ -283,4 +283,73 @@ describe('Plan C 本机脚本全链', () => {
     expect(elbRow.resourceType).toBe('LISTENER')
   }, 150_000)
 
+  it('超限切片：单条目超 5000 行切成多条目（12-06 华北-北京3 放量 5502 行 413 先例）', async () => {
+    // 构造 5003 行 eip 邮件（超 5000 上限 3 行）——期望切片 2 条：5000 + 3，行集不相交、无损。
+    const rows = [EIP_CSV_HEADER]
+    for (let i = 1; i <= 5003; i++) {
+      rows.push(`${i},,req-ovf-${i},/acl/v3/floatingip/bind,u1,cmic_sim,绑定,IP,b${i},0,100,2026-11-09 10:00:00,`)
+    }
+    const eipCsv = rows.join('\n')
+    const zip = new JSZip()
+    zip.file('华南-广州3_2026-11-09.csv', eipCsv)
+    const zipB64 = await zip.generateAsync({ type: 'base64' })
+    const html = `<html><body><p>数据日期：2026-11-09</p><h3>📦 产品：弹性公网IP</h3>
+      <table><tr><th>资源池</th><th>指标名称</th><th>接口名称</th><th>业务类型</th><th>成功率</th></tr>
+      <tr><td>华南-广州3</td><td>绑定</td><td>/acl/v3/floatingip/bind</td><td>绑定</td><td>0%</td></tr></table></body></html>`
+    const boundary = '----plan-c-overflow'
+    const overflowMime = [
+      'From: service@cmecloud.cn',
+      'To: zhouhuiling@cmss.chinamobile.com',
+      'Subject: 【API巡检报告】【11月9日】发现 1 款产品，共 5003 条接口异常记录',
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      '',
+      '--' + boundary,
+      'Content-Type: text/html; charset=utf-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from(html, 'utf-8').toString('base64'),
+      '--' + boundary,
+      'Content-Type: application/zip; name="EIP_VPC_2026-11-09.zip"',
+      'Content-Disposition: attachment; filename="EIP_VPC_2026-11-09.zip"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      zipB64,
+      '--' + boundary + '--',
+    ].join('\r\n')
+
+    const envFile = path.join(tmpDir, '.env-overflow')
+    fs.writeFileSync(envFile, [
+      'PLAN_C_TARGET_URL=http://127.0.0.1:1',
+      'PLAN_C_PUSH_API_KEY=k',
+      'PLAN_C_IMAP_AUTH_CODE=c',
+      'PLAN_C_MCP_TOKEN=t',
+      'PLAN_C_MCP_ENDPOINT=http://127.0.0.1:1/mcp',   // 不可达 → 诊断 failed，dump 已写即断
+      `PLAN_C_LOCAL_DB=${freshDb()}`,
+    ].join('\n'))
+    const dumpPath = path.join(tmpDir, 'pkg-overflow.json')
+    const { stdout } = await exec('node', [path.join(REPO, 'scripts', 'plan-c-daily.mjs'), '--dry-run'], {
+      cwd: REPO,
+      env: {
+        ...process.env,
+        PLAN_C_ENV_FILE: envFile,
+        PLAN_C_IMAP_RAW_MIME: overflowMime,
+        PLAN_C_DUMP_PACKAGE: dumpPath,
+      },
+      timeout: 120_000,
+    }).catch((e) => e)   // 退出码 3（MCP 全失败）→ 捕获 stdout（dump 在组包后已写）
+    expect(String(stdout)).toContain('[plan-c fetch] 结果=success')
+    expect(String(stdout)).toContain('切片 2 条推送')
+    expect(fs.existsSync(dumpPath)).toBe(true)
+
+    // 切片形态断言：2 条目、行数 5000+3、无重复行、无丢失行
+    const pkg = JSON.parse(fs.readFileSync(dumpPath, 'utf-8'))
+    const ovfEntries = pkg.requests.filter((r) => r.pool === '华南-广州3' && r.package === 'eip_vpc')
+    expect(ovfEntries).toHaveLength(2)
+    expect(ovfEntries[0].rows).toHaveLength(5000)
+    expect(ovfEntries[1].rows).toHaveLength(3)
+    const ids = ovfEntries.flatMap((e) => e.rows.map((r) => r.requestId))
+    expect(new Set(ids).size).toBe(5003)   // 无重复
+    for (let i = 1; i <= 5003; i++) expect(ids).toContain(`req-ovf-${i}`)   // 无丢失
+  }, 150_000)
 })

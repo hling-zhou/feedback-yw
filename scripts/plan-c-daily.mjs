@@ -61,6 +61,10 @@ const PACKAGE_ONLY = packageOnlyIdx > -1 ? String(process.argv[packageOnlyIdx + 
 
 const DIAGNOSIS_RETRY_WINDOW_DAYS = 7   // §10.5 7 天重试窗口
 const ROLLING_CLEANUP_DAYS = 30         // §10.6 滚动清理
+/** 部署端日包单批行上限的同值镜像（真源 server/routes/patrolDailyPackage.route.js
+ * MAX_ROWS_PER_BATCH——超限 413 整包拒收）。12-06：12-05 数据日华北-北京3 放量 5502 行
+ * 超限推送滞留，组包侧对超限条目切片成多条目。 */
+const MAX_ROWS_PER_PUSH_BATCH = 5000
 
 /** stdout 阶段摘要（§10.6：automation 消费） */
 const log = (stage, msg) => console.log(`[plan-c ${stage}] ${msg}`)
@@ -458,6 +462,24 @@ async function buildPackage(db, dataDate) {
     if (eipVpcRows.length > 0) requests.push({ package: 'eip_vpc', pool, rows: eipVpcRows.map(toEipVpcPkgRow) })
     if (elbRows.length > 0) requests.push({ package: 'elb', pool, rows: elbRows.map(toElbPkgRow) })
   }
+  // 12-06 切片：单条目超部署端单批上限（MAX_ROWS_PER_BATCH 413 拒收，12-05 华北-北京3
+  // 放量 5502 行首撞）→ 按上限切片成多条目。部署端 ingestPatrolRequests 是 UPSERT 语义
+  //（ON CONFLICT(request_date, pool_name, request_id, external_row_id) DO UPDATE），
+  // 切片行集不相交 → 多条目互不覆盖，与单批整推等价。周界对齐：总行数上限 50000
+  //（MAX_TOTAL_ROWS）不受影响——切片不增行；条目数无校验上限（校验层只查单条目行数）。
+  const slicedRequests = []
+  for (const entry of requests) {
+    if (entry.rows.length <= MAX_ROWS_PER_PUSH_BATCH) { slicedRequests.push(entry); continue }
+    const slices = Math.ceil(entry.rows.length / MAX_ROWS_PER_PUSH_BATCH)
+    log('package', `条目 ${entry.pool} ${entry.package} ${entry.rows.length} 行超单批上限 ${MAX_ROWS_PER_PUSH_BATCH}——切片 ${slices} 条推送`)
+    for (let i = 0; i < slices; i++) {
+      slicedRequests.push({
+        package: entry.package,
+        pool: entry.pool,
+        rows: entry.rows.slice(i * MAX_ROWS_PER_PUSH_BATCH, (i + 1) * MAX_ROWS_PER_PUSH_BATCH),
+      })
+    }
+  }
 
   // groups：当日新组 + 近 7 天诊断成功的历史 pending 组 + 收敛组（事实有变化的都要推）
   const windowStart = localDateStr(new Date(Date.now() - DIAGNOSIS_RETRY_WINDOW_DAYS * 24 * 3600 * 1000))
@@ -513,7 +535,7 @@ async function buildPackage(db, dataDate) {
     date: dataDate,
     fetchedAt: new Date().toISOString(),
     stats: [...statsByProduct.entries()].map(([productKey, rows]) => ({ productKey, rows })),
-    requests,
+    requests: slicedRequests,
     groups,
     ...(exemptions.length > 0 ? { exemptions: { rules: exemptions } } : {}),
     ...(rootCauseRulesItems.length > 0 ? { rootCauseRules: { items: rootCauseRulesItems } } : {}),
