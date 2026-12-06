@@ -164,6 +164,32 @@ export function parseChangelogVisibility(body) {
 }
 
 /**
+ * 解析更新动态类别声明 trailer（12-06 拍板：边界案例显式声明，不再靠 type 前缀猜）。
+ * - `Changelog: feature` → 新功能
+ * - `Changelog: fix` → 问题修复
+ * - `Changelog: improvement` → 体验优化
+ * 显式声明**只覆盖类别**，不改变收录规则（类型仍须 feat/fix 才默认收录，或 show 强制）。
+ * @param {string} [body]
+ * @returns {WhatsNewCategory | null}
+ */
+export function parseChangelogCategory(body) {
+  const raw = normalizeCommitBody(body)
+  if (!raw.trim()) return null
+  const lines = raw.split('\n')
+  /** @type {WhatsNewCategory | null} */
+  let last = null
+  for (const line of lines) {
+    const m = /^\s*Changelog:\s*(feature|fix|improvement)\s*$/i.exec(line)
+    if (!m) continue
+    const v = m[1].toLowerCase()
+    if (v === 'feature') last = 'feature'
+    else if (v === 'fix') last = 'fix'
+    else if (v === 'improvement') last = 'improvement'
+  }
+  return last
+}
+
+/**
  * @param {string} subject
  * @returns {{ type: string; scope: string; title: string } | null}
  */
@@ -223,6 +249,10 @@ export function commitToWhatsNewItem(commit, options = {}) {
     if (!forceShow) return null
     category = 'improvement'
   }
+  // 12-06 拍板（判据成文 + 显式声明优先）：`Changelog: feature|fix|improvement`
+  // 显式声明覆盖 type 推断的类别——边界案例提交时作者显式裁决，不再靠前缀猜。
+  const declaredCategory = parseChangelogCategory(commit.body)
+  if (declaredCategory) category = declaredCategory
 
   const publishedAt = String(commit.date || '').slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(publishedAt)) return null

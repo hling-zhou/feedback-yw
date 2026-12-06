@@ -8,6 +8,7 @@ import {
   modulesFromScope,
   normalizeCommitBody,
   normalizeWhatsNewFeed,
+  parseChangelogCategory,
   parseChangelogVisibility,
   parseConventionalSubject,
   truncateWhatsNewItems,
@@ -116,6 +117,44 @@ describe('whatsNewFeed parse', () => {
         subject: 'fix(tags): 也不该出现',
         date: '2026-07-28',
         body: '修复说明\\n\\nChangelog: skip',
+      }),
+    ).toBeNull()
+  })
+
+  it('declared category trailer overrides type inference (12-06 拍板)', () => {
+    // 显式声明覆盖 type 推断：feat + Changelog: fix → 问题修复
+    expect(
+      commitToWhatsNewItem({
+        hash: 'decl1',
+        subject: 'feat(topicReport): 手动触发即深读',
+        date: '2026-12-06',
+        body: '接通的是一直存在但未生效的设计意图\n\nChangelog: fix',
+      }),
+    ).toMatchObject({ id: 'decl1', category: 'fix' })
+
+    // 反向：fix + Changelog: feature → 新功能
+    expect(
+      commitToWhatsNewItem({
+        hash: 'decl2',
+        subject: 'fix(workbench): 全新入口',
+        date: '2026-12-06',
+        body: '说明\n\nChangelog: feature',
+      }),
+    ).toMatchObject({ id: 'decl2', category: 'feature' })
+
+    // 大小写不敏感 + 末尾多 trailer 时取最后一个声明
+    expect(parseChangelogCategory('说明\n\nChangelog: FIX')).toBe('fix')
+    expect(parseChangelogCategory('说明\n\nChangelog: feature\nChangelog: fix')).toBe('fix')
+    expect(parseChangelogCategory('说明\n\nChangelog: improvement')).toBe('improvement')
+    expect(parseChangelogCategory('说明\n\n无声明')).toBeNull()
+
+    // 声明只覆盖类别、不改变收录规则：chore + Changelog: fix 仍不收录（无 show 强制）
+    expect(
+      commitToWhatsNewItem({
+        hash: 'decl3',
+        subject: 'chore: 内部调整',
+        date: '2026-12-06',
+        body: '说明\n\nChangelog: fix',
       }),
     ).toBeNull()
   })
