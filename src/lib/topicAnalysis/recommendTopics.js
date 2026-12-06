@@ -524,6 +524,9 @@ const CLUSTER_POOL_REPRESENTATIVES = 30
 const CLUSTER_TOTAL_REPRESENTATIVES = 480
 /** 每池保底代表数——小池（如「退订与释放」27 条）也必进 LLM 视野，消灭「整个主题因抽样消失」 */
 const CLUSTER_POOL_MIN_REPRESENTATIVES = 3
+/** 客户卡进池上限（12-06 拍板：客户卡是单客户聚合视角，与语义聚题目标错位——
+ * 不排除但限 5 张，席位让给主题卡；实证 12-06：30 池中 16 客户卡占 51 代表 23%） */
+const CLUSTER_CUSTOMER_POOL_LIMIT = 5
 
 /**
  * Phase 1 召回池（12-06 全量池等比配额版）：全部规则候选池参与（不 slice 前 15），
@@ -532,6 +535,7 @@ const CLUSTER_POOL_MIN_REPRESENTATIVES = 3
  * 实证背景（12-06 生产量测）：旧「前 15 池 × 每池 30」漏斗下，「退订与释放」(27 条)、
  * 「计费与账单」(17 条) 等小主题在 LLM 视野外整个消失；无 problemKey 记录（91%）
  * 依赖共性问题/旅程组卡的 records 覆盖。等比配额结构性消灭「整主题遗漏」。
+ * 12-06 拍板：客户卡（type='customer'）按 score 排序最多 5 张进池。
  * @param {object[]} cards 规则候选卡（含 records）
  * @param {object[]} allRecords 全量过滤后记录（id 索引用）
  * @returns {Array<{ id: string, product: string, problemKey: string, quote: string }>}
@@ -543,8 +547,15 @@ export function buildClusterRepresentatives(cards, allRecords) {
   /** @type {Array<{ id: string, product: string, problemKey: string, quote: string }>} */
   const out = []
   // cards 是自由形态推荐卡（score/sampleSize/records 动态字段）——any 注解放行比较访问
-  const poolCards = /** @type {any[]} */ (cards || [])
+  const sortedCards = /** @type {any[]} */ (cards || [])
     .sort((a, b) => (b.score - a.score) || (b.sampleSize - a.sampleSize))
+  // 12-06 拍板：客户卡限 5 张进池——按 score 排序取前 5，其余让位主题卡
+  let customerTaken = 0
+  const poolCards = sortedCards.filter((card) => {
+    if (card?.type !== 'customer') return true
+    customerTaken += 1
+    return customerTaken <= CLUSTER_CUSTOMER_POOL_LIMIT
+  })
   const totalSample = poolCards.reduce((sum, card) => sum + (Number(card.sampleSize) || 0), 0)
   // 等比配额：池占比 × 总量，保底 CLUSTER_POOL_MIN_REPRESENTATIVES，上限 CLUSTER_POOL_REPRESENTATIVES
   const quotaFor = (card) => {
@@ -627,6 +638,9 @@ export function buildLlmTopicCard(topic, allRecords, window, periodLabel, action
  */
 export function assembleRecommendCards(llmCards, ruleCards, limit = MAX_TOPIC_RECOMMENDATIONS) {
   // 推荐卡是自由形态对象（recordIds 为聚题指派产物）——any 注解放行
+  // 12-06 拍板：规则卡从主位撤下、仅作补位 ≤5 张（LLM 25 题 + 补位 5 = 面板 30）；
+  // LLM 失败降级路径不经过本函数（调度器直接用规则卡作底线产物），补位收紧不影响降级底线。
+  const RULE_FILLER_LIMIT = 5
   const llmIds = new Set((llmCards || []).flatMap((card) => ((/** @type {any} */ (card)).recordIds || []).map(String)))
   const fillers = (ruleCards || []).filter((card) => {
     const ids = ((/** @type {any} */ (card)).recordIds || []).map(String)
@@ -634,7 +648,7 @@ export function assembleRecommendCards(llmCards, ruleCards, limit = MAX_TOPIC_RE
     const overlap = ids.filter((id) => llmIds.has(id)).length
     return overlap / ids.length < 0.5
   })
-  return [...(llmCards || []), ...fillers].slice(0, limit)
+  return [...(llmCards || []), ...fillers.slice(0, RULE_FILLER_LIMIT)].slice(0, limit)
 }
 
 /**

@@ -5,6 +5,8 @@ import {
   applyClusterResult,
   buildClusterPayload,
   clusterTopicsWithLlm,
+  clusterTruncationAudit,
+  getClusterRawTopics,
 } from './llmTopicCluster.js'
 
 /**
@@ -66,12 +68,13 @@ describe('llmTopicCluster 契约', () => {
       topics: [{ title: '全量题', angle: '', recordIds: bigIds }],
     }, REPRESENTATIVES)[0].recordIds.length).toBe(6)
 
-    // 上限 12 题
-    const manyTopics = Array.from({ length: 20 }, (_, i) => ({
+    // 上限 25 题（12-06 拍板 12→25）
+    const manyTopics = Array.from({ length: 40 }, (_, i) => ({
       title: `题${i}`, angle: '', recordIds: [`r${(i % 2) + 1}`, `r${(i % 2) + 4}`, 'r6'],
     }))
     const capped = applyClusterResult({ topics: manyTopics }, REPRESENTATIVES)
     expect(capped.length).toBeLessThanOrEqual(TOPIC_CLUSTER_MAX_TOPICS)
+    expect(TOPIC_CLUSTER_MAX_TOPICS).toBe(25)
   })
 
   it('LLM 不可用 → null（调用方降级规则卡不造假）', async () => {
@@ -93,5 +96,32 @@ describe('llmTopicCluster 契约', () => {
     }, REPRESENTATIVES)
     expect(out[0].title.length).toBeLessThanOrEqual(20)
     expect(out[0].angle.length).toBeLessThanOrEqual(60)
+  })
+
+  it('截断审计（12-06 C 方案）：raw>落装 → truncated；raw=落装 → 未截断', () => {
+    const parsed = { topics: Array.from({ length: 40 }, (_, i) => ({ title: `题${i}`, recordIds: ['r1', 'r2', 'r3'] })) }
+    const applied = applyClusterResult(parsed, REPRESENTATIVES)
+    const audit = clusterTruncationAudit(parsed, applied.length)
+    expect(audit.rawTopicCount).toBe(40)
+    expect(audit.truncated).toBe(true)
+
+    const parsed2 = { topics: [{ title: '一题', recordIds: ['r1', 'r2', 'r3'] }] }
+    const applied2 = applyClusterResult(parsed2, REPRESENTATIVES)
+    expect(clusterTruncationAudit(parsed2, applied2.length)).toEqual({ rawTopicCount: 1, truncated: false })
+    // 无题产物 → null（不造假审计）
+    expect(clusterTruncationAudit({ topics: [] }, 0)).toBe(null)
+  })
+
+  it('getClusterRawTopics：从原始响应取未截断题数（调度器审计用）', () => {
+    const rawData = {
+      choices: [{ message: { content: JSON.stringify({ topics: [
+        { title: '题A', recordIds: ['r1', 'r2', 'r3'] },
+        { title: '题B', recordIds: ['r4', 'r5', 'r6'] },
+        { title: '题C', recordIds: ['r1', 'r2', 'r3'] },
+      ] }) } }],
+    }
+    expect(getClusterRawTopics(rawData)).toBe(3)
+    expect(getClusterRawTopics({ choices: [{ message: { content: '非 JSON' } }] })).toBe(0)
+    expect(getClusterRawTopics(null)).toBe(0)
   })
 })

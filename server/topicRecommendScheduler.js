@@ -8,7 +8,7 @@ import {
   saveRecommendCache,
 } from '../src/lib/topicAnalysis/recommendCache.js'
 import { recommendTopics, topRecommendCards, buildClusterRepresentatives, buildLlmTopicCard, assembleRecommendCards } from '../src/lib/topicAnalysis/recommendTopics.js'
-import { clusterTopicsWithLlm } from '../src/lib/topicAnalysis/llmTopicCluster.js'
+import { clusterTopicsWithLlm, getClusterRawTopics } from '../src/lib/topicAnalysis/llmTopicCluster.js'
 import { splitTopicRecommendWindow } from '../src/lib/topicAnalysis/period.js'
 import { buildRollingMonthPeriod, currentYearMonth, TOPIC_ROLLING_MONTHS } from '../src/lib/topicAnalysis/period.js'
 import { loadManagedProductCatalog } from '../src/storage/productCatalogStore.js'
@@ -151,6 +151,9 @@ export async function generateTopicRecommendations(options = {}) {
     // 12-05 重设计 Phase 2：LLM 语义聚题——专题定义权移交（数字禁区/id 白名单/规则复算三件套）
     let llmTopicCount = 0
     let representativeCount = 0
+    // 12-06 C 方案落装审计：LLM raw 题数 vs 落装题数——「想出 N 题被截断」与「只出了 N 题」从此可区分
+    let clusterRawTopicCount = 0
+    let clusterTruncated = false
     if (candidates.length && isLlmConfigured()) {
       try {
         // 顺序铁律（12-05 时序缺口修复）：setLlmTransport 必须先于 resolveSettingsForLlm——
@@ -166,8 +169,11 @@ export async function generateTopicRecommendations(options = {}) {
         const representatives = buildClusterRepresentatives(candidates, scoped)
         representativeCount = representatives.length
         if (representatives.length >= 3) {
-          const topics = await clusterTopicsWithLlm(representatives, settings)
+          // raw 题数与落装产物一并取（llmTopicCluster 内部一次调用双产物透出）
+          const { topics, rawData } = await clusterTopicsWithLlm(representatives, settings)
+          clusterRawTopicCount = getClusterRawTopics(rawData)
           if (Array.isArray(topics) && topics.length) {
+            clusterTruncated = clusterRawTopicCount > topics.length
             const window = splitTopicRecommendWindow(toMonth)
             const llmCards = topics
               .map((topic) => buildLlmTopicCard(topic, scoped, window, period.label, []))
@@ -210,6 +216,10 @@ export async function generateTopicRecommendations(options = {}) {
         // 12-05 重设计审计：LLM 语义聚题产出规模（llmTopics=0 表示降级规则卡）
         llmTopics: llmTopicCount,
         representativeCount,
+        // 12-06 C 方案截断审计：raw 题数 vs 落装题数——truncated=true 即「LLM 想出
+        // 更多题被 25 上限截断」，与「LLM 只出了 N 题」从此可区分
+        clusterRawTopicCount,
+        clusterTruncated,
         tracedCodeKeys: tracedIndex.codeKeys.size,
         tracedNameProductKeys: tracedIndex.nameProductKeys.size,
       },

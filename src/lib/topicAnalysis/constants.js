@@ -8,7 +8,8 @@ export const META_KEY_TOPIC_ANALYSIS_REPORTS = 'topic_analysis_reports_v1'
 export const META_KEY_TOPIC_ANALYSIS_RECOMMEND_CACHE = 'topic_analysis_recommend_cache_v1'
 /** 打分 / 占位 / 二级旅程 / Top20 / 满分过滤改版后 bump；3 起缓存键只含截止月，不再跟 recordsRevision；5 = 12-05 语义聚题重设计（LLM 专题定义权 + 召回池/复算/组装三段） */
 // 12-06 bump 6：聚题召回池改全量池等比配额（旧缓存「前 15 池」形态自动失效）
-export const TOPIC_RECOMMEND_CACHE_VERSION = 6
+// 12-06 bump 6→7：聚题上限 25 题 + 客户卡限 5 进池 + 面板 30——旧缓存自动失效重算
+export const TOPIC_RECOMMEND_CACHE_VERSION = 7
 
 /** @typedef {'customer' | 'product_issue' | 'common_issue'} TopicType */
 
@@ -21,7 +22,8 @@ export const TOPIC_TYPE_LABELS = {
   common_issue: '共性问题专题',
 }
 
-export const MAX_TOPIC_RECOMMENDATIONS = 20
+/** 12-06 拍板：面板上限 20→30（LLM 聚题 25 题 + 规则卡补位 ≤5） */
+export const MAX_TOPIC_RECOMMENDATIONS = 30
 export const MAX_TOPIC_RECOMMEND_CANDIDATES = 30
 
 /** @typedef {'chronic' | 'worsening' | 'emerging' | 'cross_product' | 'customer_persistent' | 'key_customer' | 'cross_source' | 'high_severity' | 'unresolved'} TopicScenario */

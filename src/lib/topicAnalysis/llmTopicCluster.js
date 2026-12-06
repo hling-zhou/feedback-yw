@@ -19,7 +19,7 @@ import {
   parseLlmMessageContent,
 } from '../llmClient.js'
 
-export const TOPIC_CLUSTER_MAX_TOPICS = 12
+export const TOPIC_CLUSTER_MAX_TOPICS = 25
 export const TOPIC_CLUSTER_MIN_RECORDS = 3
 export const TOPIC_CLUSTER_MAX_RECORDS = 30
 const TITLE_MAX = 20
@@ -95,10 +95,46 @@ export function applyClusterResult(parsed, representatives) {
 }
 
 /**
+ * 聚题截断审计（12-06 拍板 C 方案：落装可观测——「为什么只有 N 题」从此有数据可答）。
+ * 区分「LLM 没出更多题」与「LLM 想出更多题但被上限截断」——旧形态两者产物上不可区分。
+ * @param {any} parsed LLM 原始解析产物
+ * @param {number} appliedCount 落装后的题数
+ * @returns {{ rawTopicCount: number, truncated: boolean } | null}
+ */
+export function clusterTruncationAudit(parsed, appliedCount) {
+  const rawCount = Array.isArray(parsed?.topics) ? parsed.topics.length : 0
+  if (!rawCount) return null
+  return {
+    rawTopicCount: rawCount,
+    truncated: rawCount > appliedCount,
+  }
+}
+
+/**
+ * 取 LLM 原始响应的题数（未经校验/截断的 raw topics 长度）。
+ * 调度器审计用：与落装题数对比即可判截断（parsed 透出由 clusterTopicsWithLlm 内部完成，
+ * 此处独立导出纯函数避免改变其返回契约）。审计路径永不 throw——解析失败记 0（无 raw 数据
+ * 时 truncated 恒 false，不误报截断）。
+ * @param {any} data llmChatCompletion 响应
+ * @returns {number}
+ */
+export function getClusterRawTopics(data) {
+  try {
+    // 响应形态对齐 llmClient 解析链（getLlmCompletionText → parseLlmMessageContent）
+    const parsed = /** @type {any} */ (parseLlmMessageContent(getLlmCompletionText(data)))
+    return Array.isArray(parsed?.topics) ? parsed.topics.length : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
  * 一次聚题调用；LLM 不可用 / 失败 / 产物全非法 → null。
+ * 12-06 审计扩展：返回形态从 topics 数组改为 { topics, rawData }——rawData 供调度器
+ * 量测 raw 题数（截断审计）；既有消费方仅调度器一处已同步。
  * @param {Array<{ id: string, product: string, problemKey: string, quote: string }>} representatives
  * @param {any} [settings]
- * @returns {Promise<Array<{ title: string, angle: string, recordIds: string[] }> | null>}
+ * @returns {Promise<{ topics: Array<{ title: string, angle: string, recordIds: string[] }>, rawData: any } | null>}
  */
 export async function clusterTopicsWithLlm(representatives, settings) {
   if (!isLlmAvailable(settings) || !representatives?.length) return null
@@ -122,11 +158,13 @@ export async function clusterTopicsWithLlm(representatives, settings) {
       {
         role: 'system',
         content:
-          '你是云产品体验分析师。给定一组客户反馈记录（每条有 ref 短序号、产品、问题键与原话），按客户实际诉求的语义主题聚类：把「讲同一件事」的记录归为一题，而不是按产品列或运营分类标签分组。每题给一个人话标题（不超过20字，说清什么产品上什么诉求或痛点）和一句话视角（不超过60字，点出这个专题该从什么角度切入）。要求：只依据记录原话聚类；不同题的记录不得重叠；单题至少3条、至多30条；最多12题；没有足够共性就少给几题。输出 JSON：{"topics":[{"title":"...","angle":"...","recordIds":["r1","r2"]}]}。recordIds 只能引用输入记录的 ref 短序号（如 r1、r27），禁止编造不存在的序号、记录、客户或数字。',
+          '你是云产品体验分析师。给定一组客户反馈记录（每条有 ref 短序号、产品、问题键与原话），按客户实际诉求的语义主题聚类：把「讲同一件事」的记录归为一题，而不是按产品列或运营分类标签分组。每题给一个人话标题（不超过20字，说清什么产品上什么诉求或痛点）和一句话视角（不超过60字，点出这个专题该从什么角度切入）。要求：只依据记录原话聚类；不同题的记录不得重叠；单题至少3条、至多30条；最多25题；没有足够共性就少给几题。输出 JSON：{"topics":[{"title":"...","angle":"...","recordIds":["r1","r2"]}]}。recordIds 只能引用输入记录的 ref 短序号（如 r1、r27），禁止编造不存在的序号、记录、客户或数字。',
       },
       { role: 'user', content: JSON.stringify(buildClusterPayload(representatives)) },
     ],
   })
   const parsed = parseLlmMessageContent(getLlmCompletionText(data))
-  return applyClusterResult(parsed, representatives)
+  const topics = applyClusterResult(parsed, representatives)
+  if (!topics) return null
+  return { topics, rawData: data }
 }
