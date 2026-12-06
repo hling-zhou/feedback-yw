@@ -113,6 +113,8 @@ export default function TopicAnalysis() {
   const [cards, setCards] = useState([])
   const [llmPolishing, setLlmPolishing] = useState(false)
   const [llmPolished, setLlmPolished] = useState(false)
+  // 12-06 拍板：面板透出生成时间（缓存 savedAt）——用户可辨识推荐的新鲜度
+  const [recommendGeneratedAt, setRecommendGeneratedAt] = useState(null)
 
   useEffect(() => {
     if (!adapter || !storageReady) return undefined
@@ -166,6 +168,7 @@ export default function TopicAnalysis() {
           setRecords([])
           overlayAndSet(cached.cards, items)
           setLlmPolished(Boolean(cached.llmPolished))
+          setRecommendGeneratedAt(cached.savedAt || null)
           setLlmPolishing(false)
           setRecordsLoading(false)
           setRecommendRefreshing(false)
@@ -469,6 +472,7 @@ export default function TopicAnalysis() {
                 onRefresh={() => void handleServerRegenerate()}
                 llmPolishing={llmPolishing}
                 llmPolished={llmPolished}
+                generatedAt={recommendGeneratedAt}
               />
             ),
           },
