@@ -49,6 +49,22 @@ const NARROW = {
   '无法判断': '(无法判断|未能判定)',
 };
 
+/* 段级安全统计（2026-12-07 修复）：把 re 按 | 拆段后区分「裸段」与「复合段」。
+ * 旧代码用 substring（fam.re.includes / seg.replace）把正则当纯文本做手术，三种破坏形态：
+ *   ① 复合段被掏心：「带宽不符」→「(带宽(不足|不符|超限)|限速)不符」，原匹配失配；
+ *   ② 替罪羊误选：全复合段家族被 substring 命中改坏并 break，真正含裸段的家族漏修；
+ *   ③ 分组段被撕开：split('|') 切进 (A|B) 内部，伪段替换后 join 重组语义扩散。
+ * 段级精确匹配一招治三：只有「段 === 裸泛词」才可安全替换，其余一律不触碰。 */
+function narrowSegStats(re, term) {
+  const segs = (re || '').split('|');
+  let bare = 0, compound = 0;
+  for (const seg of segs) {
+    if (seg === term) bare++;
+    else if (seg.includes(term)) compound++;
+  }
+  return { bare, compound, segs };
+}
+
 function cjkNGrams(text, lo, hi) {
   const out = [];
   for (let len = lo; len <= hi; len++)
@@ -159,38 +175,47 @@ function main() {
       const rows = (evByP.get(p) || []).filter(r => r.status === 'pending');
       const taxP = taxByP.get(p);
       // 仅在"待确认工单文本含泛词，且同产品其他家族也含该泛词"时才收窄（跨家族歧义信号）
+      // 信号收紧（2026-12-07）：只认「裸段」——泛词仅以复合段形式存在于其他家族时，
+      // 对方段已是具体词（如「带宽不符」），不构成"我的裸泛词在吸你的票"的歧义信号；
+      // 旧 substring 误报会把收窄引向错误家族。
       let narrowed = null;
       for (const [term, narrow] of Object.entries(NARROW)) {
         const inPend = rows.some(r => (r.text || '').includes(term));
         if (!inPend) continue;
-        const crossFam = (taxP.families || []).some(f => (f.re || '').includes(term) || (f.subs || []).some(s => (s.re || '').includes(term)));
+        const crossFam = (taxP.families || []).some(f => (f.re || '').split('|').includes(term) || (f.subs || []).some(s => (s.re || '').split('|').includes(term)));
         if (!crossFam) continue;
         narrowed = { term, narrow };
         break;
       }
       if (!narrowed) { needsHuman.push({ ...f, reason: '待确认率偏高但无明确跨家族泛词歧义，需人工复核置信度/字段权重' }); continue; }
-      const ov = existing[p] || (existing[p] = { families: [] });
-      // 找到含该泛词的家族，收窄其正则源串里裸 term 的出现
-      let done = false;
-      for (const fam of (taxP.families || [])) {
-        if (!(fam.re || '').includes(narrowed.term)) continue;
-        // 避免重复收窄
+      const taxRows = (taxP.families || []).map(fam => ({ fam, stats: narrowSegStats(fam.re, narrowed.term) }));
+      const bareFam = taxRows.find(x => x.stats.bare > 0);
+      if (bareFam) {
+        // 段级安全收窄（2026-12-07）：只修「含裸段的家族」；泛词仅以复合段形式存在的
+        // 家族跳过——它不是误吸源，改它=替罪羊+掏心破坏。ov 延迟到确定可修才创建，
+        // 升级人工路径不落空壳键。
+        const ov = existing[p] || (existing[p] = { families: [] });
+        const { fam, stats } = bareFam;
         const already = ov.families.find(x => x.name === fam.name && x.re && x.re.includes(narrowed.narrow));
-        if (already) { done = true; break; }
-        const newRe = fam.re.split('|').map(seg => seg.includes(narrowed.term) ? seg.replace(narrowed.term, narrowed.narrow) : seg).join('|');
-        let famOv = ov.families.find(x => x.name === fam.name);
-        if (!famOv) { famOv = { name: fam.name }; ov.families.push(famOv); }
-        famOv.re = newRe;
-        done = true;
-        applied.push({
-          product: p, check: f.check, strategy: 'restrict_term',
-          before: `家族「${fam.name}」正则含裸「${narrowed.term}」`, after: `收窄为「${narrowed.narrow}」`,
-          evidence: (f.evidence || []).slice(0, 5).map(e => e.id),
-          gateSignal: f.detail,
-        });
-        break;
+        if (!already) {
+          const newRe = stats.segs.map(seg => seg === narrowed.term ? narrowed.narrow : seg).join('|');
+          let famOv = ov.families.find(x => x.name === fam.name);
+          if (!famOv) { famOv = { name: fam.name }; ov.families.push(famOv); }
+          famOv.re = newRe;
+          applied.push({
+            product: p, check: f.check, strategy: 'restrict_term',
+            before: `家族「${fam.name}」正则含裸「${narrowed.term}」`, after: `收窄为「${narrowed.narrow}」`,
+            evidence: (f.evidence || []).slice(0, 5).map(e => e.id),
+            gateSignal: f.detail,
+          });
+        }
+      } else {
+        // 全家族无裸段可修：复合段形态（自动替换必掏心）或泛词不在任何 re 中 → 升级人工
+        const compoundOnly = taxRows.some(x => x.stats.compound > 0);
+        needsHuman.push({ ...f, reason: compoundOnly
+          ? `泛词「${narrowed.term}」在正则中仅以复合段形式存在（如「${narrowed.term}不符」），自动替换会破坏段内结构/语义，需人工收窄`
+          : '待确认率：未找到可安全收窄的泛词' });
       }
-      if (!done) needsHuman.push({ ...f, reason: '待确认率：未找到可安全收窄的泛词' });
     } else if (f.fixHint === 'restrict_term') {
       // 准确性·误归属 FAIL → 收窄导致误吸的泛词（与 restrict_overbroad 同策略，但触发来源不同）
       // 误归属意味着 Producer 把工单分到了错误家族，通常因某家族正则含泛词吸了不该吸的工单
@@ -203,33 +228,40 @@ function main() {
         // 误归属工单里是否含该泛词
         const inMismatch = evidRows.some(e => (e.text || '').includes(term));
         if (!inMismatch) continue;
-        // 该泛词是否出现在误归属指向的家族正则里
-        const crossFam = (taxP.families || []).some(f => (f.re || '').includes(term) || (f.subs || []).some(s => (s.re || '').includes(term)));
+        // 该泛词是否出现在误归属指向的家族正则里（信号收紧 2026-12-07：只认裸段）
+        const crossFam = (taxP.families || []).some(f => (f.re || '').split('|').includes(term) || (f.subs || []).some(s => (s.re || '').split('|').includes(term)));
         if (!crossFam) continue;
         narrowed = { term, narrow };
         break;
       }
       if (!narrowed) { needsHuman.push({ ...f, reason: '误归属率偏高但无明确泛词可收窄，需人工复核家族边界/分类标准' }); continue; }
-      const ov = existing[p] || (existing[p] = { families: [] });
-      let done = false;
-      for (const fam of (taxP.families || [])) {
-        if (!(fam.re || '').includes(narrowed.term)) continue;
+      const taxRows = (taxP.families || []).map(fam => ({ fam, stats: narrowSegStats(fam.re, narrowed.term) }));
+      const bareFam = taxRows.find(x => x.stats.bare > 0);
+      if (bareFam) {
+        // 段级安全收窄（2026-12-07）：同 restrict_overbroad——只修含裸段家族，复合段
+        // 家族跳过不当替罪羊；ov 延迟到确定可修才创建，升级路径不落空壳键。
+        const ov = existing[p] || (existing[p] = { families: [] });
+        const { fam, stats } = bareFam;
         const already = ov.families.find(x => x.name === fam.name && x.re && x.re.includes(narrowed.narrow));
-        if (already) { done = true; break; }
-        const newRe = fam.re.split('|').map(seg => seg.includes(narrowed.term) ? seg.replace(narrowed.term, narrowed.narrow) : seg).join('|');
-        let famOv = ov.families.find(x => x.name === fam.name);
-        if (!famOv) { famOv = { name: fam.name }; ov.families.push(famOv); }
-        famOv.re = newRe;
-        done = true;
-        applied.push({
-          product: p, check: f.check, strategy: 'restrict_term',
-          before: `家族「${fam.name}」正则含裸「${narrowed.term}」`, after: `收窄为「${narrowed.narrow}」`,
-          evidence: evidRows.slice(0, 5).map(e => e.id),
-          gateSignal: f.detail,
-        });
-        break;
+        if (!already) {
+          const newRe = stats.segs.map(seg => seg === narrowed.term ? narrowed.narrow : seg).join('|');
+          let famOv = ov.families.find(x => x.name === fam.name);
+          if (!famOv) { famOv = { name: fam.name }; ov.families.push(famOv); }
+          famOv.re = newRe;
+          applied.push({
+            product: p, check: f.check, strategy: 'restrict_term',
+            before: `家族「${fam.name}」正则含裸「${narrowed.term}」`, after: `收窄为「${narrowed.narrow}」`,
+            evidence: evidRows.slice(0, 5).map(e => e.id),
+            gateSignal: f.detail,
+          });
+        }
+      } else {
+        // 全家族无裸段可修：复合段形态（自动替换必掏心）或泛词不在任何 re 中 → 升级人工
+        const compoundOnly = taxRows.some(x => x.stats.compound > 0);
+        needsHuman.push({ ...f, reason: compoundOnly
+          ? `泛词「${narrowed.term}」在正则中仅以复合段形式存在（如「${narrowed.term}不符」），自动替换会破坏段内结构/语义，需人工收窄`
+          : '误归属：未找到可安全收窄的泛词（可能需调分类边界）' });
       }
-      if (!done) needsHuman.push({ ...f, reason: '误归属：未找到可安全收窄的泛词（可能需调分类边界）' });
     } else if (f.fixHint === 'escalate_engine') {
       // 准确性·误归属 FAIL 且门禁判定为引擎口径分歧（producerHits=0 占比 ≥ 阈值，见 gate-check.cjs）——
       // Producer 指派家族在门禁 80 字截断文本中 0 命中，属引擎标注口径与门禁判定口径的系统性分歧，

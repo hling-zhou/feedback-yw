@@ -44,6 +44,7 @@
 | LLM transport 注入顺序守卫 | `server/llmTransportOrderGuard.test.js`（12-05） | server 域内 setLlmTransport 调用晚于 resolveSettingsForLlm——注入晚于解析时 llmServerConfigured 静默 false、LLM 深读/polish 全量静默跳过且零报错（12-05 部署端实证：V2 报告恒「机制深读未启用」）；红绿自证 |
 | LLM deep 对象容器守卫 | `src/lib/llmClient.test.js`（deep 用例） | V2 深读输出契约 {"deep":{...}} 被「取最后对象」启发式剥壳——applyDeepReadResult 找不到 parsed?.deep 深读全量静默失败（12-05 同日第二缺口，与注入顺序缺口叠加） |
 | 门禁引擎分歧判定守卫 | `src/lib/gateCheckEngineDivergenceGuard.test.js`（12-07） | gate-check 误归属二分定性回潮：producerHits=0 占比 ≥80% 应判 escalate_engine（引擎口径分歧）却回潮 restrict_term 误导自动收窄；Fixer 收到 escalate_engine 必须只升级不修改；引擎分歧定性不许顺带把红灯改绿（passed 必须仍 false）；红绿自证 |
+| Fixer 泛词收窄段级安全守卫 | `src/lib/fixerNarrowSegSafetyGuard.test.js`（12-07） | fix-classification 收窄回潮用 substring 把正则当纯文本手术：复合段被掏心（带宽不符→…限速)不符）/全复合段家族被替罪羊改坏漏修真裸段家族/分组段被 split 撕开语义扩散；修后只认「段===裸泛词」精确替换，复合段家族跳过、crossFam 信号只认裸段、升级路径不落空壳 override 键；红绿自证（5 用例三形态全覆盖） |
 
 守卫清单以本 README 为登记表——**新增守卫时在本表登记一行**（名称 / 文件 / 拦截什么）。
 Vitest 守卫随 `npm test` 在 CI 运行；审计脚本需按需显式执行，未接入 CI 的脚本不应视为自动拦截。
