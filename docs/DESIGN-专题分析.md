@@ -1,6 +1,8 @@
 # 专题分析模块说明
 
-> 状态：**Beta 版，已实现**。  
+> 状态：**V1 期文档，部分过时**（2026-12-06 标注）。  
+> §5「LLM：排序/合并/改写（不选题）」与 §7「简报生成」已被 12-05 重设计替代：定义权已移交 LLM 聚题、报告改为 V2 五段结构——现状见 [DESIGN-专题分析-V2-报告与聚题-20261206.md](./DESIGN-专题分析-V2-报告与聚题-20261206.md)。  
+> 模块定位、三类专题对象、存储、权限等章节仍然有效，待 V2 落地后改写聚题与报告章节。  
 > 读者：产品 / 分析 / 研发。本文是专题分析的功能、规则与数据口径说明。  
 > 用户操作入口见 [USER-GUIDE.md](./USER-GUIDE.md)「深入一个专题」。  
 > 报告落盘见 [DATA-PERSISTENCE.md](./DATA-PERSISTENCE.md) `meta.topic_analysis_reports_v1`。
@@ -471,7 +473,7 @@ log1p(近期密度月均) × 10
 | `src/lib/topicAnalysis/interpretTopic.js` | 新建专题：理解范围（规则 + LLM），客户/产品名不能新造 |
 | `src/lib/topicAnalysis/customTopic.js` | 类型提示、错误文案 |
 | `src/lib/topicAnalysis/reportActors.js` | 创建人 / 补充材料上传人 |
-| `src/lib/topicAnalysis/collectEvidence.js` | 报告证据 |
+| `src/lib/topicAnalysis/collectEvidence.js` | ~~报告证据~~（12-07 已删，活代码零消费；V2 见 `v2/collectEvidence.js`） |
 | `src/lib/topicAnalysis/buildBrief.js` | 规则简报 |
 | `src/lib/topicAnalysis/llmBrief.js` | 报告判断精炼 |
 | `src/lib/topicAnalysis/generateReport.js` | 拜访 + 举措 + 证据 + 简报 |
