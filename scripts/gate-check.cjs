@@ -35,6 +35,11 @@ const OUT = path.resolve(arg('--out', path.join(DIST, 'gate-report.json')));
 const MAX_UNC = +(process.env.GATE_MAX_UNCLASSIFIED || 5);
 const MAX_PEND = +(process.env.GATE_MAX_PENDING || 20);
 const MAX_MISMATCH = +(process.env.GATE_MAX_MISMATCH || 15); // 误归属率阈值（%）
+/* 引擎分歧占比阈值（%）：误归属中「Producer 指派家族在门禁可见文本 0 命中」达此占比 →
+ * 判引擎口径分歧（escalate_engine）而非 curated 误归属（restrict_term）。
+ * 依据 11-23/11-30/12-07 三周云专线实证 88%/88%/90%（.workbuddy/memory/automations/
+ * 457942f5-…/memory.md）；两轮证伪实验证明该形态下补词/收窄均为虚假达标。 */
+const ENGINE_DIV_SHARE = +(process.env.GATE_ENGINE_DIV_SHARE ?? 80);
 
 /* ─── 分类准确性评估（借鉴 ticket-intel eval harness）──────────────────
  * 独立于 Producer 的轻量再分类校验，解决"门禁只查率不查对不对"的盲点。
@@ -160,6 +165,7 @@ function main() {
 
         // A) 独立再分类校验（全量轻量打分）
         let mismatches = 0, noMatch = 0, agreeCount = 0, marginAgree = 0;
+        let producerHitsZero = 0; // 引擎分歧形态计数：Producer 指派家族在门禁文本 0 命中的 mismatch
         const mismatchDetails = [];
         const confusionPairs = {};
 
@@ -179,6 +185,7 @@ function main() {
             if (pRank >= 0 && pRank < 3 && top.hits - scores[pRank].hits <= 1) { marginAgree++; }
             else {
               mismatches++;
+              if (pRank < 0 || scores[pRank].hits === 0) producerHitsZero++;
               if (mismatchDetails.length < 12) mismatchDetails.push({
                 id: r.id, text: (r.text || '').slice(0, 60),
                 producerFam: r.fam, gateFam: top.key,
@@ -205,8 +212,11 @@ function main() {
           .sort((a, b) => b[1] - a[1]).slice(0, 5)
           .map(([k, c]) => { const [f, t] = k.split('\u2192'); return { from: f, to: t, count: c }; });
 
+        // 引擎分歧占比：误归属中 Producer 家族在门禁文本 0 命中的比例（占位声明）
+        const engDivShare = mismatches ? (producerHitsZero / mismatches * 100) : 0;
+
         push(`准确性·误归属·${s.p}`, mismatchRate < MAX_MISMATCH,
-          `${mismatches} 张误归属（${mismatchRate.toFixed(1)}%，阈值 <${MAX_MISMATCH}%）；门禁重分类准确率 ${accuracy.toFixed(1)}%（含 margin 同意 ${marginAgree}）；多数类基线 ${baselineAcc.toFixed(1)}%（${majority ? majority[0] : '?'}）；门禁无匹配 ${noMatchRate.toFixed(1)}%（文本较短限制）`);
+          `${mismatches} 张误归属（${mismatchRate.toFixed(1)}%，阈值 <${MAX_MISMATCH}%）；门禁重分类准确率 ${accuracy.toFixed(1)}%（含 margin 同意 ${marginAgree}）；多数类基线 ${baselineAcc.toFixed(1)}%（${majority ? majority[0] : '?'}）；门禁无匹配 ${noMatchRate.toFixed(1)}%（文本较短限制）${mismatches ? `；其中 ${producerHitsZero} 张（${engDivShare.toFixed(1)}%）Producer 指派家族在门禁可见文本 0 命中` : ''}`);
 
         // B) 排除失效检查
         let excViolations = 0;
@@ -234,9 +244,23 @@ function main() {
 
         // 收集准确性失败项供 Fixer 独立消费
         if (mismatches > 0 && mismatchRate >= MAX_MISMATCH) {
-          failures.push({ check: `准确性·误归属·${s.p}`, product: s.p, derived: !!s.derived,
-            detail: `${mismatches} 张工单 Producer 指派家族 ≠ 门禁 top-1（${mismatchRate.toFixed(1)}%）`,
-            evidence: mismatchDetails.slice(0, 12).map(d => ({ id: d.id, text: d.text, fam: d.producerFam })), fixHint: 'restrict_term' });
+          // 引擎口径分歧二分：Producer 指派家族在门禁可见文本 0 命中的 mismatch 占比 ≥ 阈值
+          // → 属 Producer 引擎标注（完整文本+自适应权重）与门禁（80 字截断+纯词计数）的系统性分歧，
+          //   curated 正则补词/收窄均无法修复（两轮证伪实验实证为虚假达标，见文件头注释）；
+          //   判 escalate_engine 升级引擎层立项，不再误导 Fixer/周自动化去收窄正则。
+          // 注意：只改失败定性，不改失败本身——该检查仍 FAIL、退出码仍 2（红灯不许变绿）。
+          const engineDivergent = producerHitsZero > 0 && engDivShare >= ENGINE_DIV_SHARE;
+          if (engineDivergent) {
+            failures.push({ check: `准确性·误归属·${s.p}`, product: s.p, derived: !!s.derived,
+              detail: `${mismatches} 张工单 Producer 指派家族 ≠ 门禁 top-1（${mismatchRate.toFixed(1)}%）；其中 ${producerHitsZero} 张（${engDivShare.toFixed(1)}%）Producer 指派家族在门禁可见文本 0 命中 → 判定为引擎口径分歧（门禁文本截断看不到 Producer 判定依据），非 curated 正则可修，需引擎层立项`,
+              evidence: mismatchDetails.slice(0, 12).map(d => ({ id: d.id, text: d.text, fam: d.producerFam })),
+              fixHint: 'escalate_engine', reason: 'engine_divergence',
+              engineDivergence: { producerHitsZero, share: +engDivShare.toFixed(1), threshold: ENGINE_DIV_SHARE } });
+          } else {
+            failures.push({ check: `准确性·误归属·${s.p}`, product: s.p, derived: !!s.derived,
+              detail: `${mismatches} 张工单 Producer 指派家族 ≠ 门禁 top-1（${mismatchRate.toFixed(1)}%）`,
+              evidence: mismatchDetails.slice(0, 12).map(d => ({ id: d.id, text: d.text, fam: d.producerFam })), fixHint: 'restrict_term' });
+          }
         }
         if (excViolations > 0) {
           failures.push({ check: `准确性·排除失效·${s.p}`, product: s.p, derived: !!s.derived,
@@ -246,7 +270,7 @@ function main() {
 
         accuracyByProduct.push({
           product: s.p, total,
-          reclassification: { agree: agreeCount, marginAgree, mismatch: mismatches, noMatch, accuracy: +accuracy.toFixed(1), mismatchRate: +mismatchRate.toFixed(1), noMatchRate: +noMatchRate.toFixed(1) },
+          reclassification: { agree: agreeCount, marginAgree, mismatch: mismatches, noMatch, accuracy: +accuracy.toFixed(1), mismatchRate: +mismatchRate.toFixed(1), noMatchRate: +noMatchRate.toFixed(1), producerHitsZero, engineDivergenceShare: +engDivShare.toFixed(1) },
           baseline: { family: majority ? majority[0] : null, accuracy: +baselineAcc.toFixed(1) },
           topConfusions,
           genericWarnings: genericDetails,
@@ -264,7 +288,7 @@ function main() {
     generator: 'gate-check.cjs (independent third-party reviewer)',
     generatedAt: new Date().toISOString(),
     passed,
-    thresholds: { MAX_UNC, MAX_PEND, MAX_MISMATCH },
+    thresholds: { MAX_UNC, MAX_PEND, MAX_MISMATCH, ENGINE_DIV_SHARE },
     checks,
     failures,
     accuracy: accuracyByProduct.length ? accuracyByProduct : undefined,

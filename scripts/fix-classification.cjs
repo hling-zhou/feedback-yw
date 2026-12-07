@@ -12,6 +12,8 @@
  *   B restrict_term      ：待确认率 FAIL → 用内置"泛词收窄表"把过宽正则收窄（仅当证据显示跨家族歧义时）。
  *   C restrict_term(误归属)：准确性·误归属 FAIL → 同策略收窄导致误吸的泛词（来源=分类准确性门禁层）。
  *   D adjust_boundary    ：准确性·排除失效 FAIL → 标 needs_human 供人工审核（安全起见不自动改边界）。
+ *   E escalate_engine    ：准确性·误归属 FAIL 且引擎口径分歧（producerHits=0 占比达阈值）→ 只升级人工，
+ *                          永不自动修改（两轮证伪实验实证补词/收窄均为虚假达标）。
  *
  * 退出码：0 = 已应用至少一处可修改动（编排器复跑）；1 = 无可修项（全部 needs_human，编排器升级人工）。
  *
@@ -228,6 +230,11 @@ function main() {
         break;
       }
       if (!done) needsHuman.push({ ...f, reason: '误归属：未找到可安全收窄的泛词（可能需调分类边界）' });
+    } else if (f.fixHint === 'escalate_engine') {
+      // 准确性·误归属 FAIL 且门禁判定为引擎口径分歧（producerHits=0 占比 ≥ 阈值，见 gate-check.cjs）——
+      // Producer 指派家族在门禁 80 字截断文本中 0 命中，属引擎标注口径与门禁判定口径的系统性分歧，
+      // curated 正则补词/收窄经两轮证伪实验均为虚假达标，本修复器对这类失败永不自动动手，只升级人工。
+      needsHuman.push({ ...f, reason: `引擎口径分歧（误归属中 ${f.engineDivergence ? `${f.engineDivergence.producerHitsZero} 张（${f.engineDivergence.share}%）` : '多数'} Producer 指派家族在门禁可见文本 0 命中）：门禁文本截断看不到 Producer 判定依据，curated 正则不可修、禁按 restrict_term 收窄（虚假达标），需 Producer 引擎层立项` });
     } else if (f.fixHint === 'adjust_boundary') {
       // 准确性·排除失效 FAIL → 工单命中指派家族 exclude 正则但未被拦截
       // 可修策略：把 exclude 模式从正则提升为更宽的排除（加量），或给 exclude 补正则段

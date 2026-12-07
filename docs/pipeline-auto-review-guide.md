@@ -52,6 +52,15 @@ bash scripts/pull-deploy-artifacts.sh http://10.64.3.250:81 --login admin:<PASSW
 - 误归属率超标 → 工单被命中到了错误的 family → 可能是泛词误吸或 exclude 缺失
 - 共性项超标 → 某个 L2 子项过于笼统 → 需要拆分
 
+### fixHint 语义与处置表（2026-12-07 增补）
+
+| fixHint | 含义 | 处置 |
+|---|---|---|
+| `add_coverage` | 未归类率 FAIL → 缺词 | 可按 Step 5 精修补词 |
+| `restrict_overbroad` | 待确认率 FAIL → 泛词过宽 | 可按 Step 5 精修收窄 |
+| `restrict_term` | 误归属 FAIL → 可见误归属（Producer 判定依据在门禁文本中可见） | 可按 Step 5 精修收窄，但先做批判性复核 |
+| `escalate_engine` | 误归属 FAIL 且**引擎口径分歧**——`engineDivergence.share`（Producer 指派家族在门禁可见文本 0 命中的占比）≥ 阈值（`GATE_ENGINE_DIV_SHARE`，默认 80%） | **禁改正则**：这是 Producer 引擎标注（完整文本+自适应权重）与门禁（80 字截断+纯词计数）的系统性分歧，curated 正则不可修；两轮证伪实验（11-30/12-07）实证补词/收窄均为虚假达标。应在报告中如实记录并升级引擎层立项，不做任何正则修改、不 commit |
+
 ## Step 3: 分析 evidence-rows.json
 
 `dist/evidence-rows.json` 是逐工单的归因证据，结构：
@@ -107,6 +116,8 @@ bash scripts/pull-deploy-artifacts.sh http://10.64.3.250:81 --login admin:<PASSW
 - 低影响低严重的记录但不一定本次修
 
 ## Step 5: 精修正则
+
+**前置闸门（2026-12-07）**：失败项 `fixHint === 'escalate_engine'`（引擎口径分歧）时**跳过本步**——不做任何正则修改，如实报告并升级引擎层立项（见 Step 2 的 fixHint 语义表）。
 
 修改 `scripts/*-taxonomy-curated.json` 中的 `re` / `exclude` / `subs` 字段。
 
