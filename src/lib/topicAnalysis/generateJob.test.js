@@ -197,6 +197,72 @@ describe('runTopicReportJob V2 化 + 用后即评口径统一（12-04 方向 A /
     expect(/** @type {any} */ (next2).status).toBe('ready')
   })
 
+  it('12-07 快照回退：LLM 卡缓存 miss 但报告自带 sourceRecordIds 快照 → 用快照继续生成（失效报错消失）', async () => {
+    // 缓存被重聚覆盖（卡不在），但报告落库时快照了指派集 → 重算用自带快照
+    const cacheAdapter = {
+      ...adapterWith([]),
+      getMeta: async (key) => key?.includes?.('recommend_cache')
+        ? { cards: [{ id: 'llm-other-card', recordIds: ['rec-x'] }] }
+        : { version: 1, reports: [] },
+    }
+    const report = {
+      id: 'r-snap-1',
+      origin: 'recommended',
+      sourceRecommendationId: 'llm:旧专题题名',
+      sourceRecordIds: ['rec-a', 'rec-b'],
+      topic: { type: 'common_issue', title: 'X' },
+      period: {},
+      status: 'generating',
+    }
+    const next = await runTopicReportJob({ adapter: cacheAdapter, report, records: [complaint()] })
+    expect(/** @type {any} */ (next).status).toBe('ready')
+    const call = vi.mocked(generateTopicReportV2).mock.calls.at(-1)?.[0]
+    expect(call.explicitRecordIds).toEqual(['rec-a', 'rec-b'])
+  })
+
+  it('12-07 快照写入：缓存找卡成功 → recordIds 快照落进报告对象（随落库持久化）', async () => {
+    const cacheAdapter = {
+      ...adapterWith([]),
+      getMeta: async (key) => key?.includes?.('recommend_cache')
+        ? { cards: [{ id: 'llm-topic-1', recordIds: ['rec-a', 'rec-b', 'rec-c'] }] }
+        : { version: 1, reports: [] },
+    }
+    const report = {
+      id: 'r-snap-2',
+      origin: 'recommended',
+      sourceRecommendationId: 'llm-topic-1',
+      topic: { type: 'common_issue', title: 'X' },
+      period: {},
+      status: 'generating',
+    }
+    const next = await runTopicReportJob({ adapter: cacheAdapter, report, records: [complaint()] })
+    expect(/** @type {any} */ (next).status).toBe('ready')
+    expect(/** @type {any} */ (next).sourceRecordIds).toEqual(['rec-a', 'rec-b', 'rec-c'])
+  })
+
+  it('12-07 快照优先序：缓存卡在 → 用缓存卡（最新聚题），快照同步刷新；快照存在但缓存 miss → 快照兜底', async () => {
+    const cacheAdapter = {
+      ...adapterWith([]),
+      getMeta: async (key) => key?.includes?.('recommend_cache')
+        ? { cards: [{ id: 'llm-topic-1', recordIds: ['rec-new'] }] }
+        : { version: 1, reports: [] },
+    }
+    const report = {
+      id: 'r-snap-3',
+      origin: 'recommended',
+      sourceRecommendationId: 'llm-topic-1',
+      sourceRecordIds: ['rec-old'],
+      topic: { type: 'common_issue', title: 'X' },
+      period: {},
+      status: 'generating',
+    }
+    const next = await runTopicReportJob({ adapter: cacheAdapter, report, records: [complaint()] })
+    // 缓存卡在 → 指派集用缓存卡最新值，快照同步刷新为同值
+    const call = vi.mocked(generateTopicReportV2).mock.calls.at(-1)?.[0]
+    expect(call.explicitRecordIds).toEqual(['rec-new'])
+    expect(/** @type {any} */ (next).sourceRecordIds).toEqual(['rec-new'])
+  })
+
   it('12-06 手动触发即深读：LLM 可用 → 深读落装标题/结论句/cause.llm（对齐调度器先例形态）', async () => {
     llmAvailableMock.mockReturnValueOnce(true)
     const report = { id: 'r8', origin: 'custom', topic: { type: 'common_issue', title: 'X' }, period: {}, status: 'generating' }

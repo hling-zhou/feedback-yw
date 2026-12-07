@@ -82,12 +82,22 @@ export async function runTopicReportJob(input) {
           // 12-06 死穴修复（部署端实证：深读 prompt 212 tokens 全空——LLM 人话标题
           // 走关键词重匹配必然归零，产出「无素材成功」的假报告）：LLM 卡缓存 miss
           // 不再静默回退重匹配——failed 可见优于空素材成功，报告如实报错人工可查。
-          throw new Error('LLM 推荐专题的记录指派已失效（缓存被重建或清理），请重新从推荐面板纳入分析')
+          // 12-07 快照回退：报告落库时自带 sourceRecordIds 快照（上次缓存命中时写入）
+          // → 用快照恢复指派集，重聚类不再废掉历史报告；无快照才报失效。
+          const snap = Array.isArray(report.sourceRecordIds) ? report.sourceRecordIds.map(String).filter(Boolean) : []
+          if (snap.length) {
+            explicitRecordIds = snap
+          } else {
+            throw new Error('LLM 推荐专题的记录指派已失效（缓存被重建或清理），请重新从推荐面板纳入分析')
+          }
         }
       } catch (err) {
         // 非 llm 卡的缓存读取失败 → 回退关键词匹配（报告不断供）
         if (String(report.sourceRecommendationId || '').startsWith('llm:')) throw err
       }
+      // 12-07 快照写入：指派集来源是缓存卡（最新聚题）或快照回退，均写入报告对象——
+      // 随 saveTopicReport 落库持久化，下次重算不依赖缓存存活。
+      if (explicitRecordIds) report.sourceRecordIds = explicitRecordIds
     }
     // reportV2 是动态拼装对象（scopeExclusions 为本函数附加字段）——any 注解放行
     const reportV2 = /** @type {any} */ (await generateTopicReportV2({
