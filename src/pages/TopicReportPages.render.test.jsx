@@ -78,3 +78,29 @@ describe('Wave3 ② 双 tab 结构守卫（源码 marker——异步加载帧 SS
     expect(src).toContain('fullVersionError')
   })
 })
+
+describe('12-07 失效排后与失效标记守卫（源码 marker——数据驱动帧 SSR 拍不到）', () => {
+  const readSource = async (relPath) => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    return readFileSync(resolve(import.meta.dirname, relPath), 'utf8')
+  }
+
+  it('报告列表：失效 LLM 报告整组沉底 + 失效 Tag 渲染接线在', async () => {
+    const page = await readSource('./TopicAnalysis.jsx')
+    // 排序接线：activeSourceIds 从当前缓存卡构造（cards 空态不传 = 全活跃，防误沉底）
+    expect(page).toContain('sortTopicReportsForViewer(')
+    expect(page).toContain('new Set(cards.map((card) => String(card.id || \'\')))')
+    // 失效 Tag：llm: 前缀判定 + 标签文案
+    expect(page).toContain("startsWith('llm:')")
+    expect(page).toContain('来源推荐已失效')
+  })
+
+  it('排序纯函数契约：失效分组在最前键，custom 不参与判定', async () => {
+    const src = await readSource('../lib/topicAnalysis/reportActors.js')
+    expect(src).toContain("if (!sid.startsWith('llm:')) return false")
+    expect(src).toContain('if (!activeSourceIds) return false')
+    // 失效键在最前（aStale - bStale），我的优先与时间倒序保持既有语义
+    expect(src).toContain('if (aStale !== bStale) return aStale - bStale')
+  })
+})

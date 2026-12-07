@@ -247,8 +247,15 @@ export default function TopicAnalysis() {
     .join(',')
 
   const visibleReports = useMemo(
-    () => sortTopicReportsForViewer(reports, user),
-    [reports, user],
+    // 12-07 失效排后拍板：LLM 来源报告对照当前聚题缓存判活跃——失效（来源卡
+    // 已不在缓存）整组沉底；custom/规则来源不参与判定。cards 空态（缓存未载）
+    // 时不传集合 = 全活跃，避免缓存加载前误沉底。
+    () => sortTopicReportsForViewer(
+      reports,
+      user,
+      cards.length ? new Set(cards.map((card) => String(card.id || ''))) : undefined,
+    ),
+    [reports, user, cards],
   )
 
   useEffect(() => {
@@ -541,6 +548,12 @@ export default function TopicAnalysis() {
                     <Space wrap size={4}>
                       <Tag>{TOPIC_TYPE_LABELS[report.type] || report.type}</Tag>
                       <Tag>{TOPIC_ORIGIN_LABELS[report.origin] || report.origin}</Tag>
+                      {/* 12-07 失效标记：LLM 来源报告对照当前缓存卡判活跃——来源卡已被重聚类替换 */}
+                      {String(report.sourceRecommendationId || '').startsWith('llm:')
+                        && cards.length
+                        && !cards.some((card) => String(card.id || '') === String(report.sourceRecommendationId || '')) ? (
+                        <Tag color="default" className="!text-ink-400">来源推荐已失效</Tag>
+                      ) : null}
                       <Tag color={mine ? 'blue' : undefined}>{createdLabel}</Tag>
                       {status === 'generating' ? <Tag color="processing">{TOPIC_REPORT_STATUS_LABELS.generating}</Tag> : null}
                       {status === 'failed' ? <Tag color="error">{TOPIC_REPORT_STATUS_LABELS.failed}</Tag> : null}

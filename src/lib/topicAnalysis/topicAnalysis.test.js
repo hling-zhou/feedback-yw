@@ -177,6 +177,28 @@ describe('topicAnalysis', () => {
     expect(sorted.map((item) => item.id)).toEqual(['a', 'b'])
   })
 
+  it('sorts reports with stale llm source behind active ones (12-07 失效排后拍板)', async () => {
+    const { sortTopicReportsForViewer } = await import('./reportActors.js')
+    const me = { userId: 'u1', username: '甲' }
+    const activeIds = new Set(['llm:新题A', 'llm:新题B'])
+    const rows = [
+      { id: 'stale-1', createdBy: me, updatedAt: '2026-12-07T10:00:00.000Z', sourceRecommendationId: 'llm:旧题已失效' },
+      { id: 'active-1', createdBy: me, updatedAt: '2026-12-06T09:00:00.000Z', sourceRecommendationId: 'llm:新题A' },
+      { id: 'custom-1', createdBy: me, updatedAt: '2026-12-05T09:00:00.000Z', sourceRecommendationId: '' },
+      { id: 'stale-2', createdBy: me, updatedAt: '2026-12-07T11:00:00.000Z', sourceRecommendationId: 'llm:旧题已失效2' },
+      { id: 'active-2', createdBy: me, updatedAt: '2026-12-04T09:00:00.000Z', sourceRecommendationId: 'llm:新题B' },
+    ]
+    const sorted = sortTopicReportsForViewer(rows, me, activeIds)
+    // 活跃组在前（custom 不参与失效判定视为活跃；组内按更新时间倒序），
+    // 失效 LLM 报告整组沉底（组内同样按更新时间倒序）
+    expect(sorted.map((item) => item.id)).toEqual([
+      'active-1', 'custom-1', 'active-2', 'stale-2', 'stale-1',
+    ])
+    // 不传 activeIds（旧调用方）→ 行为退回旧排序（我的优先+时间倒序），不炸
+    const legacySorted = sortTopicReportsForViewer(rows, me)
+    expect(legacySorted.map((item) => item.id)).toEqual(['stale-2', 'stale-1', 'active-1', 'custom-1', 'active-2'])
+  })
+
   it('deletes a saved topic report', async () => {
     const { deleteTopicReport } = await import('./store.js')
     const meta = new Map()

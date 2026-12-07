@@ -63,11 +63,27 @@ export function topicReportUpdatedByLabel(report, user) {
 }
 
 /**
+ * 报告列表排序（12-07 失效排后拍板）：
+ * 1 失效分组——来源推荐已不在当前聚题缓存的 LLM 报告整组沉底；
+ * 2 我的优先；3 更新时间倒序。
+ * 失效判定：sourceRecommendationId 以 'llm:' 开头且不在 activeSourceIds 内；
+ * custom/规则来源报告不参与失效判定（视为活跃）。不传 activeIds（旧调用方）
+ * → 跳过分组，行为退回旧排序（我的优先+时间倒序），不炸。
  * @param {object[]} reports
  * @param {{ id?: string, userId?: string } | null | undefined} user
+ * @param {Set<string>} [activeSourceIds] 当前聚题缓存卡 id 集（缺省 = 全活跃）
  */
-export function sortTopicReportsForViewer(reports, user) {
+export function sortTopicReportsForViewer(reports, user, activeSourceIds) {
+  const isStale = (report) => {
+    const sid = String(report?.sourceRecommendationId || '')
+    if (!sid.startsWith('llm:')) return false
+    if (!activeSourceIds) return false
+    return !activeSourceIds.has(sid)
+  }
   return [...(reports || [])].sort((a, b) => {
+    const aStale = isStale(a) ? 1 : 0
+    const bStale = isStale(b) ? 1 : 0
+    if (aStale !== bStale) return aStale - bStale
     const aMine = isOwnTopicActor(a?.createdBy, user) ? 0 : 1
     const bMine = isOwnTopicActor(b?.createdBy, user) ? 0 : 1
     if (aMine !== bMine) return aMine - bMine
