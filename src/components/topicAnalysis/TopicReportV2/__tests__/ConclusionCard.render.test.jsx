@@ -61,9 +61,9 @@ describe('ConclusionCard ①结论卡渲染', () => {
     expect(html).toContain('同产品全部 90 条')
   })
 
-  it('标题占位态如实披露（LLM 未接入）', () => {
+  it('标题占位态如实披露（Wave1 ⑤：结果陈述，failed/invalid_output 态下不误导）', () => {
     const html = render(<ConclusionCard conclusion={conclusion} />)
-    expect(html).toContain('标题暂为标签直拼，LLM 命名待启用')
+    expect(html).toContain('标题暂为标签直拼，未应用 LLM 命名')
   })
 
   it('headline 空不渲染结论句行', () => {

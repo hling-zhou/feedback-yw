@@ -1,17 +1,20 @@
 import { Button, Typography } from 'antd'
-import { Link } from 'react-router-dom'
 import { DATA_SOURCE_LABELS } from '../../../domain/enums.js'
+import ClampExpandText from './ClampExpandText.jsx'
 
 /**
  * V2 ②章「客户在说什么」——原话主菜，统计佐证。
  *
  * 信息结构（从上到下）：
  * 1 语境行   —— 来源共振（「投诉 22 条 · 用后即评 3911 条」）+ 样本量 + 客户数 + 环比信号
- * 2 代表引述 —— 3-8 条真原话（13px 左竖线引文体，rawText 原文优先），每条带工单入口
+ * 2 代表引述 —— 小节题头（12-07 拍板）+ 3-8 条真原话（引文体行式：底分隔 +
+ *              三行截断就地展开；rawText 原文优先），每条带工单入口
  * 3 语义诉求簇 —— 规则首版动作词簇（每簇 ≤12 字标签 + 计数；LLM 精选层后续接入）
  * 4 未解决信号行 —— 原文缺失/身份缺失等如实披露（不造假）
  *
  * 视觉三轴（12-05 拍板）：字号五角色 / ink 四档 / 间距三档——本组件不越轴。
+ * 12-07 行式拍板：引文不做卡片化（8 条并排样本，连排利于上下对比），
+ * 吸收④章行式增益：小节题头 + 条目底分隔 border-b border-ink-50。
  */
 function sourceLabelOf(sourceType) {
   return DATA_SOURCE_LABELS[sourceType] || sourceType
@@ -19,9 +22,13 @@ function sourceLabelOf(sourceType) {
 
 function QuoteRow({ quote, onTicketClick }) {
   return (
-    <div className="border-l-2 border-ink-100 pl-3">
-      <p className="!mb-1 text-[13px] leading-relaxed text-ink-800">{quote.text}</p>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-400">
+    <div className="space-y-1 border-b border-ink-50 pb-3 last:border-0">
+      <ClampExpandText
+        text={quote.text}
+        threshold={120}
+        className="border-l-2 border-ink-100 pl-3 [&>p]:!mb-0 [&>p]:text-[13px] [&>p]:text-ink-800"
+      />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-3 text-xs text-ink-400">
         <span>{quote.sourceLabel || '记录'}</span>
         {quote.product ? <span>{quote.product}</span> : null}
         {quote.ticketId ? <span>{quote.ticketId}</span> : null}
@@ -29,7 +36,6 @@ function QuoteRow({ quote, onTicketClick }) {
         <Button type="link" size="small" className="!h-auto !px-0" onClick={() => onTicketClick?.(quote.recordId || quote.id || quote.ticketId)}>
           查看
         </Button>
-        {quote.href ? <Link to={quote.href}>在反馈库打开</Link> : null}
       </div>
     </div>
   )
@@ -87,8 +93,11 @@ export default function VoiceOfCustomer({ voice, onTicketClick }) {
       <ContextLine voice={voice} />
 
       {quotes.length ? (
-        <div className="space-y-3">
-          {quotes.map((quote) => <QuoteRow key={quote.id} quote={quote} onTicketClick={onTicketClick} />)}
+        <div className="space-y-1">
+          <div className="text-xs text-ink-400">代表性原话（{quotes.length} 条）</div>
+          <div className="space-y-3">
+            {quotes.map((quote) => <QuoteRow key={quote.id} quote={quote} onTicketClick={onTicketClick} />)}
+          </div>
         </div>
       ) : (
         <Typography.Text type="secondary" className="text-sm">

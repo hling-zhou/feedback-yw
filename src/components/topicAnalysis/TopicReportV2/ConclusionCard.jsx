@@ -109,7 +109,7 @@ export default function ConclusionCard({ conclusion, spikeMonth, periodLabel }) 
       <h1 className="text-[17px] font-medium leading-relaxed text-ink-900">
         {conclusion.title}
         {conclusion.titlePolishedByLlm ? null : (
-          <Typography.Text type="secondary" className="ml-2 text-xs">（标题暂为标签直拼，LLM 命名待启用）</Typography.Text>
+          <Typography.Text type="secondary" className="ml-2 text-xs">（标题暂为标签直拼，未应用 LLM 命名）</Typography.Text>
         )}
       </h1>
 

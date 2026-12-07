@@ -73,3 +73,81 @@ describe('CauseAnalysis ③章渲染', () => {
     expect(html).toContain('原话 1 条')
   })
 })
+
+describe('Wave1 ⑤ 深读四态文案映射', () => {
+  const noDeepCause = { llm: null, rootCauseLeads, hypotheses: ruleHypotheses, problemRows: [], sceneRows: [], journeyRows: [] }
+
+  it('unavailable → 「LLM 未配置」如实标注', () => {
+    const html = renderToStaticMarkup(<CauseAnalysis cause={noDeepCause} deepReadState="unavailable" />)
+    expect(html).toContain('LLM 未配置，未启用深读')
+    expect(html).toContain('规则层线索直列')
+  })
+
+  it('failed → 「深读调用失败」+ deepReadError 可见', () => {
+    const html = renderToStaticMarkup(
+      <CauseAnalysis cause={noDeepCause} deepReadState="failed" deepReadError="HTTP 502 Bad Gateway" />,
+    )
+    expect(html).toContain('深读调用失败')
+    expect(html).toContain('HTTP 502 Bad Gateway')
+    expect(html).toContain('规则层线索直列')
+  })
+
+  it('invalid_output → 「产物未通过校验」如实标注（不冒充未配置）', () => {
+    const html = renderToStaticMarkup(<CauseAnalysis cause={noDeepCause} deepReadState="invalid_output" />)
+    expect(html).toContain('深读产物未通过校验')
+    expect(html).not.toContain('LLM 未配置')
+  })
+
+  it('旧报告无 deepReadState → fallback 原文案（不无据推断）', () => {
+    const html = renderToStaticMarkup(<CauseAnalysis cause={noDeepCause} />)
+    expect(html).toContain('机制深读未启用')
+  })
+
+  it('deepReadError 超长截断（防撑爆 UI）', () => {
+    const longError = 'x'.repeat(200)
+    const html = renderToStaticMarkup(
+      <CauseAnalysis cause={noDeepCause} deepReadState="failed" deepReadError={longError} />,
+    )
+    expect(html).not.toContain('x'.repeat(81))
+  })
+})
+
+describe('Wave1 ③ 开放假说渲染（锚定开放假说的 UI 消费面）', () => {
+  it('深读态 openHypotheses 非空 → 开放假说组：假设 badge + 陈述 + 锚定原话计数', () => {
+    const cause = {
+      llm: {
+        title: '弹性公网IP 带宽限速问题',
+        headline: '带宽升级后依然限速是主要痛点',
+        evidenceIds: ['q1'],
+        llmApplied: true,
+        hypotheses: [{ ...ruleHypotheses[0], llmPolished: true }],
+        openHypotheses: [
+          { statement: '计费侧配额未同步，客户感知与控制台不一致', evidenceIds: ['q1', 'q2'], isHypothesis: true },
+        ],
+      },
+      rootCauseLeads,
+      hypotheses: ruleHypotheses,
+      problemRows: [], sceneRows: [], journeyRows: [],
+    }
+    const html = renderToStaticMarkup(<CauseAnalysis cause={cause} deepReadState="applied" />)
+    expect(html).toContain('开放假说')
+    expect(html).toContain('计费侧配额未同步')
+    expect(html).toContain('假设')
+    expect(html).toContain('锚定原话 2 条')
+  })
+
+  it('openHypotheses 为空/缺省 → 不渲染开放假说组（不占版面）', () => {
+    const cause = {
+      llm: {
+        title: 't', headline: 'h', evidenceIds: ['q1'], llmApplied: true,
+        hypotheses: [{ ...ruleHypotheses[0], llmPolished: true }],
+        openHypotheses: [],
+      },
+      rootCauseLeads,
+      hypotheses: ruleHypotheses,
+      problemRows: [], sceneRows: [], journeyRows: [],
+    }
+    const html = renderToStaticMarkup(<CauseAnalysis cause={cause} deepReadState="applied" />)
+    expect(html).not.toContain('开放假说')
+  })
+})

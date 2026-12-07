@@ -25,6 +25,8 @@ import { buildRecommendationsData } from '../../../lib/topicAnalysis/v2/recommen
  *     conclusion: object,
  *     cause: object,
  *     evidencePanel: object,
+ *     deepReadState?: 'applied' | 'failed' | 'unavailable' | 'invalid_output',
+ *     deepReadError?: string,
  *   },
  *   actionItems?: object[],
  *   onTicketClick?: (id: string) => void,
@@ -53,7 +55,12 @@ export default function TopicReportV2View({ reportV2, actionItems = [], onTicket
     <div className="space-y-4">
       <ConclusionCard conclusion={reportV2.conclusion} spikeMonth={reportV2.evidencePanel?.spikeMonth} periodLabel={reportV2.periodLabel} />
       <VoiceOfCustomer voice={reportV2.voice} onTicketClick={onTicketClick} />
-      <CauseAnalysis cause={reportV2.cause} onTicketClick={onTicketClick} />
+      <CauseAnalysis
+        cause={reportV2.cause}
+        deepReadState={reportV2.deepReadState}
+        deepReadError={reportV2.deepReadError}
+        onTicketClick={onTicketClick}
+      />
       <RecommendationsCard recommendations={recommendations} onTicketClick={onTicketClick} />
       <EvidencePanel panel={reportV2.evidencePanel} />
     </div>
