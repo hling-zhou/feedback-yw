@@ -1155,6 +1155,15 @@ export function initBusinessSchema() {
     CREATE INDEX IF NOT EXISTS idx_patrol_diag_status ON api_patrol_diagnoses(status);
   `)
   migrateRecordsIndexColumns(db)
+  // 12-07 202 阻塞修复（A 方案）：listRecords 的 ORDER BY import_month DESC, id ASC
+  // 是混合方向复合排序，单列 idx_records_import_month 覆盖不了 → SQLite 每页对
+  // 全窗 5.7 万行（payload 均 1.4KB）做临时 B-tree 排序再 OFFSET 丢弃，44 页
+  // 分页把排序重复 44 遍（实测单页 1.74s vs 走本索引 0.014s，125 倍差）——
+  // 聚题触发后全 API 暗窗 157s 的根因（EXPLAIN: USE TEMP B-TREE FOR RIGHT PART
+  // OF ORDER BY）。全站分页请求同受益。
+  // 落点必须在 migrateRecordsIndexColumns 之后：新库 records 建表仅两列，
+  // import_month 由该迁移补列——索引先于补列会让新库启动即炸（红测两次实证）。
+  db.exec('CREATE INDEX IF NOT EXISTS idx_records_month_desc_id ON records(import_month DESC, id ASC)')
   migrateRecordsTicketIdColumn(db)
   migratePatrolDiagnosesSuggestionColumn(db)
   migratePatrolRequestsUniqueV2(db)
