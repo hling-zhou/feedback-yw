@@ -4,6 +4,7 @@ import {
   TOPIC_CLUSTER_MIN_RECORDS,
   applyClusterResult,
   buildClusterPayload,
+  cleanKeywords,
   clusterTopicsWithLlm,
   clusterTruncationAudit,
   getClusterRawTopics,
@@ -128,18 +129,20 @@ describe('llmTopicCluster 契约', () => {
 })
 
 describe('Wave3 ② keywords 闸门（聚题同次调用学出关键词）', () => {
-  it('契约扩展：topic.keywords 落装——字符串数组、去空白、每词截断 ≤20 字、去重、≤8 词', () => {
+  it('契约扩展：topic.keywords 落装——形态清洗（去空白/截断/去重/≤8）+ 质量清洗（题内零命中剔除）', () => {
     const out = applyClusterResult({
       topics: [{
         title: '带宽限速未解除',
         angle: '从限速策略核查切入',
         recordIds: ['r1', 'r2', 'r3'],
-        keywords: ['  带宽限速 ', '带宽升级', '限速未生效', '超'.repeat(30), '', 42, null, '带宽限速', '第八词', '第九词被截'],
+        keywords: ['  限速 ', '带宽', '带宽限速', '超'.repeat(30), '', 42, null, '限速', '带宽升级', '第九词被截'],
       }],
     }, REPRESENTATIVES)
-    expect(out[0].keywords).toEqual([
-      '带宽限速', '带宽升级', '限速未生效', '超'.repeat(20), '第八词', '第九词被截',
-    ])
+    // 形态层：去空白/截断 ≤20/去重/≤8 全过（cleanKeywords 直测组覆盖）；
+    // 质量层（12-07 A 档）：「限速」命中 r1/r2 原话、「带宽」命中 r1/r2/r3 → 保留；
+    // 「带宽限速」（连续子串不存在于任何原话）、「超」×20、「带宽升级」「第九词被截」
+    // 题内零命中 → 剔除。
+    expect(out[0].keywords).toEqual(['限速', '带宽'])
   })
 
   it('keywords 缺省/非数组/全非法 → 空数组（字段恒在，消费方形态稳定）', () => {
@@ -162,6 +165,38 @@ describe('Wave3 ② keywords 闸门（聚题同次调用学出关键词）', () 
     // keywords 空/记录空 → 不收（宁缺毋滥）
     expect(keywordsRecallGate({ keywords: [], recordIds: ['r1', 'r2', 'r3'] }, REPRESENTATIVES).passed).toBe(false)
     expect(keywordsRecallGate({ keywords: ['限速'], recordIds: [] }, REPRESENTATIVES).passed).toBe(false)
+  })
+
+  it('形态清洗直测：cleanKeywords——字符串数组、去空白、截断 ≤20 字、去重、≤8 词、全非法空数组', () => {
+    // 纯形态层（不涉及题内命中判定——那是 applyClusterResult 的质量清洗层职责）
+    expect(cleanKeywords(['  带宽限速 ', '带宽升级', '超'.repeat(30), '', 42, null, '带宽限速', '第八词', '第九词被截'])).toEqual([
+      '带宽限速', '带宽升级', '超'.repeat(20), '第八词', '第九词被截',
+    ])
+    expect(cleanKeywords(undefined)).toEqual([])
+    expect(cleanKeywords('乱来')).toEqual([])
+    expect(cleanKeywords([42, null, '  '])).toEqual([])
+  })
+
+  it('12-07 A 档质量清洗：题内零命中词剔除（凭空造词/泛化词信号）——离线漂移复盘', () => {
+    // 线上漂移先例：「退订释放与关联计费不透明」全量版漂成解封恢复——
+    // keywords 混入题内零命中的泛化词（解封/恢复路径类），OR 匹配吸场外噪音。
+    // 修法：每个 keyword 必须在题内代表记录原话中至少命中 1 条，零命中即剔。
+    const out = applyClusterResult({
+      topics: [{
+        title: '带宽限速未解除',
+        angle: '',
+        recordIds: ['r1', 'r2', 'r3'],
+        keywords: ['限速', '解封', '恢复路径', '带宽', '凭空词'],
+      }],
+    }, REPRESENTATIVES)
+    // 「限速」命中 r1/r2、「带宽」命中 r1/r2/r3 → 保留；
+    // 「解封」「恢复路径」「凭空词」在 r1/r2/r3 原话零命中 → 剔除
+    expect(out[0].keywords).toEqual(['限速', '带宽'])
+    // 题内原话全空（quote 缺失形态）→ 全剔（无语料支撑的词不放行）
+    const noQuote = applyClusterResult({
+      topics: [{ title: '带宽限速未解除', angle: '', recordIds: ['r1', 'r2', 'r3'], keywords: ['限速'] }],
+    }, [{ id: 'r1' }, { id: 'r2' }, { id: 'r3' }])
+    expect(noQuote[0].keywords).toEqual([])
   })
 
   it('闸门落卡：passed 才带 keywords 出双版本资格；不达标卡落 keywords: []（只保样本版）', () => {

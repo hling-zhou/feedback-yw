@@ -54,11 +54,13 @@ export function buildClusterPayload(representatives) {
 }
 
 /**
- * Wave3 ② keywords 清洗落装：字符串数组、去空白、每词截断 ≤20 字、去重、≤8 词。
+ * Wave3 ② keywords 形态清洗：字符串数组、去空白、每词截断 ≤20 字、去重、≤8 词。
  * 全非法 → 空数组（字段恒在，消费方形态稳定）。
+ * 12-07 A 档拆分：本函数只管形态，题内零命中词剔除（质量清洗）在 applyClusterResult
+ * 落装层做——两层职责分离，纯形态层可直测。
  * @param {any} raw
  */
-function cleanKeywords(raw) {
+export function cleanKeywords(raw) {
   const out = []
   const seen = new Set()
   for (const item of Array.isArray(raw) ? raw : []) {
@@ -71,6 +73,24 @@ function cleanKeywords(raw) {
     out.push(word)
   }
   return out
+}
+
+/**
+ * 12-07 A 档质量清洗：题内零命中词剔除（线上全量版漂移复盘）。
+ * 先例：「退订释放与关联计费不透明」全量版漂成「解封与恢复路径」——keywords 混入
+ * 题内代表记录原话零命中的泛化词，OR 匹配把场外同词记录（账号封禁/服务恢复）吸进
+ * 全量版语料池，二次深读读到变了味的原话，主题整个翻掉。
+ * 判据：keyword 必须在题内代表记录原话中至少命中 1 条——零命中 = 无题内语料支撑，
+ * 属凭空造词信号（与 strictLabels「只选不造」同判据族）。宁可少词（全量版召回
+ * 略降）不可脏词（主题漂移）。
+ * @param {string[]} keywords 形态清洗后的词
+ * @param {string[]} quotes 题内代表记录原话
+ * @returns {string[]} 至少命中 1 条原话的词，保序
+ */
+function keepInTopicKeywords(keywords, quotes) {
+  const pool = (quotes || []).map((q) => String(q || '')).filter(Boolean)
+  if (!pool.length) return []
+  return (keywords || []).filter((word) => pool.some((quote) => quote.includes(word)))
 }
 
 /**
@@ -101,7 +121,7 @@ export function keywordsRecallGate(topic, representatives) {
  * 12-06 序号化契约：payload 用 rN 短序号，此处映射回真实 id（映射表单源：
  * representatives 下标），白名单外的 ref / 已用 ref / 题内重复 ref 剔除。
  * @param {any} parsed
- * @param {Array<{ id: string }>} representatives
+ * @param {Array<{ id: string, quote?: string }>} representatives
  */
 export function applyClusterResult(parsed, representatives) {
   const topics = parsed?.topics
@@ -137,8 +157,13 @@ export function applyClusterResult(parsed, representatives) {
     }
     if (recordIds.length < TOPIC_CLUSTER_MIN_RECORDS) continue
     recordIds.forEach((id) => used.add(id))
-    // Wave3 ②：keywords 落装（清洗后），供报告链全量版匹配与召回闸门
-    out.push({ title, angle, recordIds, keywords: cleanKeywords(row?.keywords) })
+    // Wave3 ②：keywords 落装（形态清洗），供报告链全量版匹配与召回闸门。
+    // 12-07 A 档质量清洗：题内零命中词剔除——泛化词/凭空词是全量版主题漂移的
+    // 直接来源（线上先例：退订计费题漂成解封恢复），落装前按题内原话实测过滤。
+    const quoteByIdForKeywords = new Map((representatives || []).map((row) => [String(row?.id || ''), String(row?.quote || '')]))
+    const inTopicQuotes = recordIds.map((id) => quoteByIdForKeywords.get(id) || '')
+    const keywords = keepInTopicKeywords(cleanKeywords(row?.keywords), inTopicQuotes)
+    out.push({ title, angle, recordIds, keywords })
   }
   return out.length ? out : null
 }
@@ -207,7 +232,7 @@ export async function clusterTopicsWithLlm(representatives, settings) {
       {
         role: 'system',
         content:
-          '你是云产品体验分析师。给定一组客户反馈记录（每条有 ref 短序号、产品、问题键与原话），按客户实际诉求的语义主题聚类：把「讲同一件事」的记录归为一题，而不是按产品列或运营分类标签分组。每题给一个人话标题（不超过20字，说清什么产品上什么诉求或痛点）、一句话视角（不超过60字，点出这个专题该从什么角度切入）和一组检索关键词（不超过8个词，从本题记录的原话中提炼能召回同类记录的词，如产品词、故障词、客户会用词——禁止凭空造词）。要求：只依据记录原话聚类；不同题的记录不得重叠；单题至少3条、至多30条；最多25题；没有足够共性就少给几题。输出 JSON：{"topics":[{"title":"...","angle":"...","keywords":["..."],"recordIds":["r1","r2"]}]}。recordIds 只能引用输入记录的 ref 短序号（如 r1、r27），keywords 只能用中文或原话中出现过的词汇，禁止编造不存在的序号、记录、客户或数字。',
+          '你是云产品体验分析师。给定一组客户反馈记录（每条有 ref 短序号、产品、问题键与原话），按客户实际诉求的语义主题聚类：把「讲同一件事」的记录归为一题，而不是按产品列或运营分类标签分组。每题给一个人话标题（不超过20字，说清什么产品上什么诉求或痛点）、一句话视角（不超过60字，点出这个专题该从什么角度切入）和一组检索关键词（不超过8个词，从本题记录的原话中提炼能召回同类记录的词，如产品词、故障词、客户会用词——禁止凭空造词）。检索关键词质量要求：每个词必须是本题记录原话中出现过的字面词；禁用「恢复」「失败」「路径」等在任何产品上都高频出现的通用词单独作关键词；产品词必须列在关键词首位。要求：只依据记录原话聚类；不同题的记录不得重叠；单题至少3条、至多30条；最多25题；没有足够共性就少给几题。输出 JSON：{"topics":[{"title":"...","angle":"...","keywords":["..."],"recordIds":["r1","r2"]}]}。recordIds 只能引用输入记录的 ref 短序号（如 r1、r27），keywords 只能用中文或原话中出现过的词汇，禁止编造不存在的序号、记录、客户或数字。',
       },
       { role: 'user', content: JSON.stringify(buildClusterPayload(representatives)) },
     ],
