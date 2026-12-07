@@ -86,13 +86,15 @@ describe('TopicRecommendPanel 12-06 三要素渲染', () => {
     expect(html.match(/AI 聚题/g)?.length).toBe(1)
   })
 
-  it('抽样口径说明：头部整句后一次性透出（业务语言，不提实现；卡片不重复脚注）', () => {
+  it('样本口径说明：头部整句后一次性透出（12-07 Wave0.5 精简——删「抽样」与「全量匹配」）；卡片不重复脚注', () => {
     const html = render(<TopicRecommendPanel {...baseProps} generatedAt="2026-12-06T18:00:00.000Z" />)
-    expect(html).toContain('抽样识别')
-    expect(html).toContain('全量匹配')
-    // 抽样说明只在头部出现一次——两卡脚注已删，计数 >1 即回潮
-    expect(html.match(/抽样识别/g)?.length).toBe(1)
-    // 开场句已删（12-06 拍板：头部只留生成时间 + 精炼状态 + 抽样口径）
+    expect(html).toContain('专题与样本由系统从近 6 个月反馈中识别')
+    // 「抽样」与「全量匹配」已删——LLM 卡报告以指派集为样本，措辞不再打架（12-07 拍板）
+    expect(html).not.toContain('抽样识别')
+    expect(html).not.toContain('全量匹配')
+    // 口径说明只在头部出现一次——两卡脚注已删，计数 >1 即回潮
+    expect(html.match(/由系统从近 6 个月反馈中识别/g)?.length).toBe(1)
+    // 开场句已删（12-06 拍板：头部只留生成时间 + 精炼状态 + 口径说明）
     expect(html).not.toContain('无需选择周期')
   })
 })

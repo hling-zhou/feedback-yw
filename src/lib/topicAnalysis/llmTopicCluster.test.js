@@ -7,6 +7,7 @@ import {
   clusterTopicsWithLlm,
   clusterTruncationAudit,
   getClusterRawTopics,
+  keywordsRecallGate,
 } from './llmTopicCluster.js'
 
 /**
@@ -123,5 +124,54 @@ describe('llmTopicCluster 契约', () => {
     expect(getClusterRawTopics(rawData)).toBe(3)
     expect(getClusterRawTopics({ choices: [{ message: { content: '非 JSON' } }] })).toBe(0)
     expect(getClusterRawTopics(null)).toBe(0)
+  })
+})
+
+describe('Wave3 ② keywords 闸门（聚题同次调用学出关键词）', () => {
+  it('契约扩展：topic.keywords 落装——字符串数组、去空白、每词截断 ≤20 字、去重、≤8 词', () => {
+    const out = applyClusterResult({
+      topics: [{
+        title: '带宽限速未解除',
+        angle: '从限速策略核查切入',
+        recordIds: ['r1', 'r2', 'r3'],
+        keywords: ['  带宽限速 ', '带宽升级', '限速未生效', '超'.repeat(30), '', 42, null, '带宽限速', '第八词', '第九词被截'],
+      }],
+    }, REPRESENTATIVES)
+    expect(out[0].keywords).toEqual([
+      '带宽限速', '带宽升级', '限速未生效', '超'.repeat(20), '第八词', '第九词被截',
+    ])
+  })
+
+  it('keywords 缺省/非数组/全非法 → 空数组（字段恒在，消费方形态稳定）', () => {
+    const mk = (keywords) => applyClusterResult({
+      topics: [{ title: '带宽限速未解除', angle: '', recordIds: ['r1', 'r2', 'r3'], keywords }],
+    }, REPRESENTATIVES)
+    expect(mk(undefined)[0].keywords).toEqual([])
+    expect(mk('乱来')[0].keywords).toEqual([])
+    expect(mk([42, null, '  '])[0].keywords).toEqual([])
+  })
+
+  it('闸门纯函数：keywordsRecallGate——对代表记录实测召回 ≥50% 才收', () => {
+    // r1/r2/r3 原话全含「限速」→ 全召回
+    const hit = keywordsRecallGate({ keywords: ['限速'], recordIds: ['r1', 'r2', 'r3'] }, REPRESENTATIVES)
+    expect(hit.passed).toBe(true)
+    // 只 r6 原话含「CPU」→ 1/3 召回 <50% → 不收
+    const miss = keywordsRecallGate({ keywords: ['CPU'], recordIds: ['r1', 'r2', 'r6'] }, REPRESENTATIVES)
+    expect(miss.passed).toBe(false)
+    expect(miss.recallRatio).toBe(1 / 3)
+    // keywords 空/记录空 → 不收（宁缺毋滥）
+    expect(keywordsRecallGate({ keywords: [], recordIds: ['r1', 'r2', 'r3'] }, REPRESENTATIVES).passed).toBe(false)
+    expect(keywordsRecallGate({ keywords: ['限速'], recordIds: [] }, REPRESENTATIVES).passed).toBe(false)
+  })
+
+  it('闸门落卡：passed 才带 keywords 出双版本资格；不达标卡落 keywords: []（只保样本版）', () => {
+    // 全含「限速」的题 → 落卡带 keywords
+    const good = applyClusterResult({
+      topics: [{ title: '带宽限速未解除', angle: '', recordIds: ['r1', 'r2', 'r3'], keywords: ['限速'] }],
+    }, REPRESENTATIVES)
+    expect(good[0].keywords).toEqual(['限速'])
+    // 闸门函数独立可测（buildLlmTopicCard 接线在 recommendTopics.test.js）
+    const gate = keywordsRecallGate(good[0], REPRESENTATIVES)
+    expect(gate.passed).toBe(true)
   })
 })

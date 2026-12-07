@@ -24,6 +24,11 @@ export const TOPIC_CLUSTER_MIN_RECORDS = 3
 export const TOPIC_CLUSTER_MAX_RECORDS = 30
 const TITLE_MAX = 20
 const ANGLE_MAX = 60
+/** Wave3 ②：每题关键词上限 8、每词 ≤20 字（全量版匹配词，非展示文案） */
+const KEYWORD_MAX_COUNT = 8
+const KEYWORD_MAX_LEN = 20
+/** Wave3 ② 召回闸门：keywords 对代表记录实测召回 ≥50% 才出全量版（宁缺毋滥） */
+export const KEYWORDS_RECALL_THRESHOLD = 0.5
 
 function clampText(value, max) {
   const next = String(value || '').trim()
@@ -49,6 +54,49 @@ export function buildClusterPayload(representatives) {
 }
 
 /**
+ * Wave3 ② keywords 清洗落装：字符串数组、去空白、每词截断 ≤20 字、去重、≤8 词。
+ * 全非法 → 空数组（字段恒在，消费方形态稳定）。
+ * @param {any} raw
+ */
+function cleanKeywords(raw) {
+  const out = []
+  const seen = new Set()
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (out.length >= KEYWORD_MAX_COUNT) break
+    // 契约是字符串数组——非字符串项（数字/对象/null）属违约，直接剔除
+    if (typeof item !== 'string') continue
+    const word = item.trim().slice(0, KEYWORD_MAX_LEN)
+    if (!word || seen.has(word)) continue
+    seen.add(word)
+    out.push(word)
+  }
+  return out
+}
+
+/**
+ * Wave3 ② 召回闸门（纯函数）：keywords 对题内代表记录原话实测召回率。
+ * 召回 = 题内原话命中任一 keyword 的记录数 / 题内记录数。
+ * ≥50% 才 passed——「关键词连自己题的代表都召不回一半，拿去扫全量必然跑偏，
+ * 宁缺毋滥，该题只出样本版」（设计文档 §4 拍板）。
+ * @param {{ keywords?: string[], recordIds?: string[] }} topic
+ * @param {Array<{ id: string, quote: string }>} representatives
+ * @returns {{ passed: boolean, recallRatio: number }}
+ */
+export function keywordsRecallGate(topic, representatives) {
+  const keywords = (Array.isArray(topic?.keywords) ? topic.keywords : []).map(String)
+  const ids = (Array.isArray(topic?.recordIds) ? topic.recordIds : []).map(String)
+  if (!keywords.length || !ids.length) return { passed: false, recallRatio: 0 }
+  const quoteById = new Map((representatives || []).map((row) => [String(row?.id || ''), String(row?.quote || '')]))
+  let hit = 0
+  for (const id of ids) {
+    const quote = quoteById.get(id) || ''
+    if (keywords.some((word) => quote.includes(word))) hit += 1
+  }
+  const recallRatio = hit / ids.length
+  return { passed: recallRatio >= KEYWORDS_RECALL_THRESHOLD, recallRatio }
+}
+
+/**
  * 校验落装 LLM 聚题产物。非法逐项丢弃，全部非法 → null。
  * 12-06 序号化契约：payload 用 rN 短序号，此处映射回真实 id（映射表单源：
  * representatives 下标），白名单外的 ref / 已用 ref / 题内重复 ref 剔除。
@@ -66,7 +114,7 @@ export function applyClusterResult(parsed, representatives) {
   })
   const validIds = new Set(refToId.values())
 
-  /** @type {{ title: string, angle: string, recordIds: string[] }[]} */
+  /** @type {{ title: string, angle: string, recordIds: string[], keywords?: string[] }[]} */
   const out = []
   const used = new Set()
   for (const row of topics) {
@@ -89,7 +137,8 @@ export function applyClusterResult(parsed, representatives) {
     }
     if (recordIds.length < TOPIC_CLUSTER_MIN_RECORDS) continue
     recordIds.forEach((id) => used.add(id))
-    out.push({ title, angle, recordIds })
+    // Wave3 ②：keywords 落装（清洗后），供报告链全量版匹配与召回闸门
+    out.push({ title, angle, recordIds, keywords: cleanKeywords(row?.keywords) })
   }
   return out.length ? out : null
 }
@@ -158,7 +207,7 @@ export async function clusterTopicsWithLlm(representatives, settings) {
       {
         role: 'system',
         content:
-          '你是云产品体验分析师。给定一组客户反馈记录（每条有 ref 短序号、产品、问题键与原话），按客户实际诉求的语义主题聚类：把「讲同一件事」的记录归为一题，而不是按产品列或运营分类标签分组。每题给一个人话标题（不超过20字，说清什么产品上什么诉求或痛点）和一句话视角（不超过60字，点出这个专题该从什么角度切入）。要求：只依据记录原话聚类；不同题的记录不得重叠；单题至少3条、至多30条；最多25题；没有足够共性就少给几题。输出 JSON：{"topics":[{"title":"...","angle":"...","recordIds":["r1","r2"]}]}。recordIds 只能引用输入记录的 ref 短序号（如 r1、r27），禁止编造不存在的序号、记录、客户或数字。',
+          '你是云产品体验分析师。给定一组客户反馈记录（每条有 ref 短序号、产品、问题键与原话），按客户实际诉求的语义主题聚类：把「讲同一件事」的记录归为一题，而不是按产品列或运营分类标签分组。每题给一个人话标题（不超过20字，说清什么产品上什么诉求或痛点）、一句话视角（不超过60字，点出这个专题该从什么角度切入）和一组检索关键词（不超过8个词，从本题记录的原话中提炼能召回同类记录的词，如产品词、故障词、客户会用词——禁止凭空造词）。要求：只依据记录原话聚类；不同题的记录不得重叠；单题至少3条、至多30条；最多25题；没有足够共性就少给几题。输出 JSON：{"topics":[{"title":"...","angle":"...","keywords":["..."],"recordIds":["r1","r2"]}]}。recordIds 只能引用输入记录的 ref 短序号（如 r1、r27），keywords 只能用中文或原话中出现过的词汇，禁止编造不存在的序号、记录、客户或数字。',
       },
       { role: 'user', content: JSON.stringify(buildClusterPayload(representatives)) },
     ],

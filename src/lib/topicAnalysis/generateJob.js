@@ -6,6 +6,7 @@ import { loadRecordsForTopicPeriod, periodFromSnapshot } from './period.js'
 import { countTopicRecommendExclusions, filterRecordsForTopicRecommend } from './recommendScope.js'
 import { saveTopicReport } from './store.js'
 import { loadRecommendCache } from './recommendCache.js'
+import { buildTracedCustomerIndex } from './tracedCustomers.js'
 
 /** @type {Set<string>} */
 const inflightIds = new Set()
@@ -33,11 +34,15 @@ export function withReportStatus(report, patch = {}) {
  * 按系统数据重算」时标题/结论句即时落装，不再等月度调度器补；LLM 未配置或
  * 深读失败不阻断报告生成（规则层 V2 照常返回，零回归）。落装形态对齐调度器
  * 先例（topicReportV2Scheduler L92-100：cause.llm + 标题/结论句三段）。
+ * 12-07 Wave0 T2.1：tracedIndex 由调用方注入（服务端复用 buildRecommendTracedCustomerIndex
+ * 同源索引；前端经 HTTP 拉溯源清单构建）——报告链与推荐链同口径渠道排噪，
+ * 「未传」仅剩测试/极旧调用方兜底（仅满分过滤），不再放行未溯源噪音。
  * @param {{
  *   adapter: object,
  *   settings?: object,
  *   report: object,
  *   records?: object[],
+ *   tracedIndex?: import('./tracedCustomers.js').TracedCustomerIndex | null,
  * }} input
  */
 export async function runTopicReportJob(input) {
@@ -56,7 +61,12 @@ export async function runTopicReportJob(input) {
     // 12-04 口径统一（用户拍板方向 A）：custom 与 recommended 同判据——
     // 用后即评丢「10 分且无负面反馈」，投诉/咨询保留。
     // loaded 是自由形态记录数组（records 入参或加载产物）——any 注解放行过滤函数的类型联动
-    const records = filterRecordsForTopicRecommend(/** @type {any} */ (loaded))
+    // 12-07 Wave0 T2.1：tracedIndex 缺省时用「空索引对象」——推荐链同款诚实语义
+    //（buildRecommendTracedCustomerIndex 恒返回对象；未建索引≠放行未溯源噪音，
+    // 而是如实收缩样本）。显式传 null 的旧调用方维持 undefined 判定由调用方自查。
+    const tracedIndex = input.tracedIndex
+      ?? buildTracedCustomerIndex([]) // 空索引：非 callback 未溯源全剔，callback/工单保留
+    const records = filterRecordsForTopicRecommend(/** @type {any} */ (loaded), tracedIndex)
     const scopeExclusions = countTopicRecommendExclusions(/** @type {any} */ (loaded))
     // 12-05 重设计接线：LLM 聚题卡（sourceRecommendationId 溯源）带 recordIds 时
     // 指派集直进报告——不走关键词重匹配（契合度从聚题端保真到报告端）
@@ -89,9 +99,10 @@ export async function runTopicReportJob(input) {
       ...(explicitRecordIds ? { explicitRecordIds } : {}),
     }))
     reportV2.scopeExclusions = scopeExclusions
-    // 12-06 手动触发即深读：LLM 可用（浏览器模式走 /api/llm/chat 服务端代理，
-    // 调度器模式走注入 transport）→ 单报告一次深读调用，成功即落装标题/结论句；
-    // 未配置/失败 → 静默保持规则层 V2，报告不断供（对齐调度器先例的降级形态）。
+    // 12-06 手动触发即深读 + 12-07 Wave1 ⑤四态可观测：深读结果不再是「有/无」二值，
+    // 落装 deepReadState ∈ applied/failed/unavailable/invalid_output + deepReadError——
+    // 「成功但产物全非法」「失败但静默」从此可观测（12-06 部署端排障两轮才定位的教训）。
+    // 报告不断供原则不变：四态任何一态，规则层 V2 照常落库。
     const settings = /** @type {any} */ (input?.settings)
     if (isLlmAvailable(settings)) {
       try {
@@ -103,10 +114,63 @@ export async function runTopicReportJob(input) {
             reportV2.conclusion.titlePolishedByLlm = true
           }
           if (deep.headline) reportV2.conclusion.headline = deep.headline
+          reportV2.deepReadState = 'applied'
+        } else {
+          // 调用成功但产物全非法（或空引语护栏拦截）——如实标注，不冒充未配置
+          reportV2.deepReadState = 'invalid_output'
         }
       } catch (err) {
-        // 深读失败不阻断报告生成（快路径保持）——规则层 V2 照常落库
+        // 深读失败不阻断报告生成（快路径保持）——规则层 V2 照常落库，但失败可观测
+        reportV2.deepReadState = 'failed'
+        reportV2.deepReadError = String(err?.message || err)
         console.warn('[topic-report-job] LLM 深读失败，报告以规则层形态落装:', err?.message || err)
+      }
+    } else {
+      reportV2.deepReadState = 'unavailable'
+    }
+    // 12-07 Wave3 ②（D3 拍板：全量版也深读）：LLM 卡 keywords 非空（闸门已过的
+    // 出双版本资格）→ 用聚题学出的检索词扫近 6 个月全量产第二版本 reportV2Full——
+    // 样本版答「这批人说什么」，全量版答「面上规模与数字」（两版对照参考，非精确答案）。
+    const topicKeywords = Array.isArray(report.topic?.keywords)
+      ? report.topic.keywords.map(String).filter(Boolean)
+      : []
+    if (topicKeywords.length) {
+      try {
+        const fullVersion = /** @type {any} */ (await generateTopicReportV2({
+          adapter: input.adapter,
+          topic: report.topic,
+          records,
+          period,
+          periodLabel: report.period?.label || period.label,
+          keywordsMode: true,
+        }))
+        // 全量版同款四态深读（D3：全量版也深读）
+        if (isLlmAvailable(settings)) {
+          try {
+            const deepFull = await deepReadTopicWithLlm(fullVersion, settings)
+            if (deepFull) {
+              fullVersion.cause.llm = deepFull
+              if (deepFull.title) {
+                fullVersion.conclusion.title = deepFull.title
+                fullVersion.conclusion.titlePolishedByLlm = true
+              }
+              if (deepFull.headline) fullVersion.conclusion.headline = deepFull.headline
+              fullVersion.deepReadState = 'applied'
+            } else {
+              fullVersion.deepReadState = 'invalid_output'
+            }
+          } catch (err) {
+            fullVersion.deepReadState = 'failed'
+            fullVersion.deepReadError = String(err?.message || err)
+          }
+        } else {
+          fullVersion.deepReadState = 'unavailable'
+        }
+        reportV2.reportV2Full = fullVersion
+      } catch (err) {
+        // 全量版失败不阻断样本版（报告不断供原则）——如实记录可观测
+        reportV2.fullVersionError = String(err?.message || err)
+        console.warn('[topic-report-job] 全量版生成失败，样本版照常落装:', err?.message || err)
       }
     }
     const next = withReportStatus(report, {

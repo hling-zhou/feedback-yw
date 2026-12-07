@@ -40,6 +40,6 @@ export function registerTopicRecommendRoutes(app) {
       .finally(() => { manualInflight = false })
     logAuditFromRequest(request, 'topic_recommend.manual_regenerate', { result: 'accepted' })
     reply.code(202)
-    return { accepted: true, hint: '生成进行中，约数十秒后刷新页面查看' }
+    return { accepted: true, hint: '生成进行中，约数分钟后刷新页面查看' }
   })
 }

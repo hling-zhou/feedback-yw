@@ -17,6 +17,7 @@ import {
   extractCustomerIdentity,
   identityMatchesCustomerTopic,
   normalizeIdentityText,
+  recordMatchesCustomerTopic,
 } from '../customerIdentity.js'
 import { recordSourceType } from '../../../snapshots/recordScope.js'
 import { blobMatchesTopicQuery, parseTopicMatchInput, formatTopicMatchLayers } from '../matchQuery.js'
@@ -74,7 +75,10 @@ function recordSearchText(record) {
  */
 export function recordMatchesTopic(record, topic) {
   if (!record || !topic) return false
-  if (topic.type === 'customer') return identityMatchesCustomerTopic(record, topic)
+  // 12-07 Wave4 迁移修复（V1 语义对齐）：customer 分支走 recordMatchesCustomerTopic
+  // （内部 extractCustomerIdentity）——此前误传 record 给 identityMatchesCustomerTopic
+  //（期望 identity 形态）→ v2 customer 专题 recordMatchesTopic 恒 false 的潜伏 bug。
+  if (topic.type === 'customer') return recordMatchesCustomerTopic(record, topic)
   const parsed = parseTopicMatchInput(topic)
   const productHint = normalizeIdentityText(topic.product || parsed.productName)
   const product = normalizeIdentityText(record.product || record.productName)
@@ -89,6 +93,30 @@ export function recordMatchesTopic(record, topic) {
   const needle = parsed.needle
   if (!needle && !parsed.layers?.length) return topic.type === 'product_issue' ? Boolean(productHint && product) : false
   return blobMatchesTopicQuery(recordSearchText(record), parsed)
+}
+
+/**
+ * Wave3 ② 全量版 keywords 匹配：任一 keyword 命中记录原话即匹配（OR 语义）。
+ * 产品域仍硬约束（product_issue 且 topic.product 非空时产品须相符）——
+ * 与闸门复算同口径（quoteText 回退链吃到 rawText）。
+ * @param {any} record
+ * @param {any} topic
+ */
+export function recordMatchesKeywords(record, topic) {
+  if (!record || !topic) return false
+  const keywords = Array.isArray(topic.keywords) ? topic.keywords.map(String).filter(Boolean) : []
+  if (!keywords.length) return false
+  const quote = quoteText(record)
+  if (!keywords.some((word) => quote.includes(word))) return false
+  if (topic.type === 'product_issue' && topic.product) {
+    const productHint = normalizeIdentityText(topic.product)
+    const product = normalizeIdentityText(record.product || record.productName)
+    if (productHint && product && !(
+      product.includes(productHint)
+      || productHint.includes(product)
+    )) return false
+  }
+  return true
 }
 
 /** 引语回退链——最后吃到 rawText（C 段语料升级的关键：原文优先于摘要） */
@@ -156,11 +184,27 @@ export function quoteFromRecord(record) {
 
 /**
  * ②章数据采集主入口。
- * @param {{ topic: any, records?: any[], visits?: any[], period?: any }} input
+ * @param {{ topic: any, records?: any[], visits?: any[], period?: any, skipTopicMatch?: boolean }} input
+ */
+/**
+ * ②章数据采集主入口。
+ * Wave3 ②：keywordsMode=true → 走全量版 keywords 匹配（聚题学出的检索词扫全量）。
+ * @param {{ topic: any, records?: any[], visits?: any[], period?: any, skipTopicMatch?: boolean, keywordsMode?: boolean }} input
  */
 export function collectVoiceEvidence(input) {
   const topic = input.topic
-  const matched = (input.records || []).filter((record) => recordMatchesTopic(record, topic))
+  // 12-07 Wave0 双重过滤修复：LLM 指派集（explicitRecordIds 形态）已被上游语义层
+  // 筛过，此处禁再跑词汇规则二次否决（防缺陷触发规则 §28——先例：人话标题分词含
+  // 否定词，记录原话必不含 → matched=0 → 空素材「成功」报告，部署端实证）。
+  // 关键词形态（规则卡/新建专题）默认保持匹配——开关只在指派集形态由调用方开启。
+  // Wave3 ②：keywordsMode 走全量版 keywords 匹配（聚题学出的检索词扫全量，
+  // OR 语义 + 产品域硬约束），与指派集/关键词分层形态三态互斥。
+  const keywordsMode = Boolean(input.keywordsMode && Array.isArray(topic?.keywords) && topic.keywords.length)
+  const matched = input.skipTopicMatch
+    ? (input.records || [])
+    : keywordsMode
+      ? (input.records || []).filter((record) => recordMatchesKeywords(record, topic))
+      : (input.records || []).filter((record) => recordMatchesTopic(record, topic))
 
   const bySource = {}
   const quotes = []
@@ -219,11 +263,15 @@ export function collectVoiceEvidence(input) {
     sourceResonance,
     expectation: { count: expectationCount, total: quoteTotal, rate: quoteTotal ? expectationCount / quoteTotal : 0 },
     unresolvedSignals,
-    matchNote: topic.type === 'customer'
-      ? `按客户身份匹配（${customers.size ? `命中 ${customers.size} 个客户` : '无身份命中'}）`
-      : (formatTopicMatchLayers(parsedMatch?.layers)
-        ? `分层匹配（层内或、层间且）：${formatTopicMatchLayers(parsedMatch.layers)}`
-        : '按产品/问题关键词匹配（层内为或，层与层为且；允许拆开、中间夹字）'),
+    matchNote: input.skipTopicMatch
+      ? `样本由 AI 聚题指派 ${matched.length} 条（不按关键词重过滤）`
+      : keywordsMode
+        ? `关键词匹配（全量版检索词：${(topic.keywords || []).slice(0, 8).join('、')}）`
+        : topic.type === 'customer'
+          ? `按客户身份匹配（${customers.size ? `命中 ${customers.size} 个客户` : '无身份命中'}）`
+          : (formatTopicMatchLayers(parsedMatch?.layers)
+            ? `分层匹配（层内或、层间且）：${formatTopicMatchLayers(parsedMatch.layers)}`
+            : '按产品/问题关键词匹配（层内为或，层与层为且；允许拆开、中间夹字）'),
     /** 口径②消费示例：根因线索走 normalize 层（③章深读的降级素材） */
     rootCauseLeads: collectRootCauseLeads(matched),
     /** ⑤面板维度分布（problem/journey/requestScene/product——口径②后 problem 无 journeyL1 冒充） */

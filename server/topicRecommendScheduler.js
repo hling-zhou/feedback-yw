@@ -14,7 +14,7 @@ import { buildRollingMonthPeriod, currentYearMonth, TOPIC_ROLLING_MONTHS } from 
 import { loadManagedProductCatalog } from '../src/storage/productCatalogStore.js'
 import { getCatalogProducts } from '../src/lib/productCatalogLoader.js'
 import { scopeTopicAnalysisRecords } from '../src/lib/productCatalog/analysisScope.js'
-import { buildTracedCustomerIndex, tracedRowsFromJiraItems, tracedRowsFromVisits } from '../src/lib/topicAnalysis/tracedCustomers.js'
+import { buildServerTracedCustomerIndex, buildTracedCustomerIndex } from '../src/lib/topicAnalysis/tracedCustomers.js'
 import { loadVisitRecords } from '../src/lib/postUseRating/visitRecords.js'
 import { filterRecordsForTopicRecommend } from '../src/lib/topicAnalysis/recommendScope.js'
 
@@ -81,33 +81,17 @@ function writeRecommendScheduleState(patch) {
  */
 
 /**
- * 服务端构建「已溯源客户」索引（12-06 拍板①-A 数据源读取，只在本文件消费）：
- * - 省代表回访：meta post_use_visit_records_v1（loadVisitRecords 单源 normalize）；
- * - 产品部溯源：post_use_jira_items 全量（仓储 list limit:0 = 不分页）。
- * 索引构建单源 tracedCustomers.buildTracedCustomerIndex（键空间与推荐侧同判据）。
- * 任一数据源读取失败不阻断生成——该源贡献的键缺失会如实收缩样本（口径一致性优先，
- * 与 keepRecordForTopicRecommend「未建索引即剔除」同一防线）。
+ * 服务端构建「已溯源客户」索引——12-07 Wave0 T2.1 起单源化为
+ * tracedCustomers.buildServerTracedCustomerIndex（推荐链与报告链共用，防判据分叉）。
+ * 本函数保留为薄封装（既有调用点不变），数据源失败语义同单源函数。
  * @returns {Promise<import('../src/lib/topicAnalysis/tracedCustomers.js').TracedCustomerIndex>}
  */
 async function buildRecommendTracedCustomerIndex() {
-  const rows = []
-  try {
-    const visits = await loadVisitRecords({
-      getMeta: (key) => Promise.resolve(storageRepository.getMeta(key)),
-      putMeta: () => Promise.resolve(),
-    })
-    rows.push(...tracedRowsFromVisits(visits))
-  } catch (err) {
-    console.error('[topic-recommend-scheduler] 回访记录读取失败（该源不入索引）:', err?.message || err)
-  }
-  try {
-    const { postUseJiraRepository } = await import('./postUseJiraRepository.js')
-    const { items } = postUseJiraRepository.list({ limit: 0 })
-    rows.push(...tracedRowsFromJiraItems(items))
-  } catch (err) {
-    console.error('[topic-recommend-scheduler] 溯源清单读取失败（该源不入索引）:', err?.message || err)
-  }
-  return buildTracedCustomerIndex(rows)
+  const { postUseJiraRepository } = await import('./postUseJiraRepository.js')
+  return buildServerTracedCustomerIndex({
+    getMeta: (key) => storageRepository.getMeta(key),
+    listJiraItems: () => postUseJiraRepository.list({ limit: 0 }),
+  })
 }
 
 export async function generateTopicRecommendations(options = {}) {

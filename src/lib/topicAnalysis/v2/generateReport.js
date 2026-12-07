@@ -36,6 +36,8 @@ export async function loadFullRecordsForEvidence(adapter, ids) {
 
 /**
  * V2 报告数据装配（①结论 + ②原话 + ⑤证据面板，第二步形态）——③机制章、④建议章后续步骤扩展。
+ * Wave3 ②：keywordsMode=true → collectVoiceEvidence 走 keywords 匹配（全量版检索词
+ * 扫全量，OR 语义 + 产品域硬约束）；与 explicitRecordIds 指派集形态互斥。
  * @param {{
  *   adapter?: object,
  *   topic: object,
@@ -44,6 +46,7 @@ export async function loadFullRecordsForEvidence(adapter, ids) {
  *   periodLabel?: string,
  *   actionItems?: object[],
  *   explicitRecordIds?: string[],
+ *   keywordsMode?: boolean,
  * }} input
  * @returns {Promise<{
  *   version: 2,
@@ -76,6 +79,10 @@ export async function generateTopicReportV2(input) {
     topic,
     records,
     period: input.period,
+    // Wave0 双重过滤修复：指派集形态跳过关键词重匹配（matched=records 直取）
+    skipTopicMatch: Boolean(explicitIds),
+    // Wave3 ②：全量版 keywords 匹配（keywordsMode 与指派集互斥——指派集优先）
+    keywordsMode: !explicitIds && Boolean(input.keywordsMode),
   })
 
   // matched 子集二次拉 full 语料（保护三则内静默降级）——explicitRecordIds 形态下
@@ -94,6 +101,10 @@ export async function generateTopicReportV2(input) {
         topic,
         records: reMatched,
         period: input.period,
+        // Wave0 第二调用点：full 语料重建同样跳过指派集的二次过滤
+        skipTopicMatch: Boolean(explicitIds),
+        // Wave3 ②：full 重建同款 keywords 匹配态保持
+        keywordsMode: !explicitIds && Boolean(input.keywordsMode),
       })
       corpus = 'full'
       fullRecordCount = reMatched.length

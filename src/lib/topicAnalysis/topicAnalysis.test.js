@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Document, Packer, Paragraph } from 'docx'
 import * as XLSX from 'xlsx'
 import { recommendTopics, topicFromUserQuery } from './recommendTopics.js'
-import { recordMatchesTopic } from './collectEvidence.js'
+import { recordMatchesTopic } from './v2/collectEvidence.js'
 import { parseTopicSupplementFile } from './parseSupplement.js'
 import { extractCustomerIdentity, matchCustomerIdentity } from './customerIdentity.js'
 import {

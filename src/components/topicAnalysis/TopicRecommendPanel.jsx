@@ -52,7 +52,7 @@ export default function TopicRecommendPanel({
           {refreshing ? ' 正在刷新推荐…' : null}
           {llmPolishing ? ' 正在用 AI 精炼理由…' : null}
           {llmPolished && !llmPolishing && !refreshing ? ' 理由已经 AI 精炼。' : null}
-          {generatedAtLabel ? ' 专题与样本由系统从近 6 个月反馈中抽样识别，纳入分析后按系统数据全量匹配。' : null}
+          {generatedAtLabel ? ' 专题与样本由系统从近 6 个月反馈中识别。' : null}
         </Typography.Text>
         <Space size={8} wrap>
           {onRefresh ? (

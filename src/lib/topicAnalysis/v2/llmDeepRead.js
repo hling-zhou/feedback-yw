@@ -17,6 +17,11 @@ import {
 const TITLE_MAX = 24
 const HEADLINE_MAX = 60
 const NARRATIVE_MAX = 250
+const OPEN_HYPOTHESIS_MAX = 3
+/** ④章 LLM 开放建议上限（12-07 拍板：允许 5 条，非必须写满——「宁缺毋滥」语义） */
+const OPEN_RECOMMENDATION_MAX = 5
+/** 建议动作文本上限：与 statement 同族叙事长度（NARRATIVE_MAX 同源） */
+const RECOMMENDATION_TEXT_MAX = 120
 
 function clampText(value, max) {
   const next = String(value || '').trim()
@@ -50,6 +55,8 @@ export function buildDeepReadPayload(report) {
       key: item.key,
       statement: item.statement,
       quoteIds: item.quoteIds,
+      // Wave1 ④（D4 拉齐）：数字以文本结论形态进 payload，LLM 只转述不重算
+      countText: item.count ? `${item.count} 条记录佐证` : '',
     })),
     rootCauseLeads: voice.rootCauseLeads || [],
     quoteClusters: (voice.quoteClusters || []).slice(0, 5).map((c) => ({ key: c.key, count: c.count })),
@@ -111,11 +118,45 @@ export function applyDeepReadResult(parsed, report) {
     if (!seen.has(base.id)) orderedHypotheses.push({ ...base, llmPolished: false })
   }
 
+  // Wave1 ③锚定开放假说（局限一解法）：LLM 可提维度外机制假说——
+  // 开放「提什么」不开放「拿什么当证据」：必须锚引语白名单、≤3 条、statement 截断。
+  const openHypotheses = []
+  const seenOpenStatements = new Set()
+  for (const row of Array.isArray(deep.openHypotheses) ? deep.openHypotheses : []) {
+    if (openHypotheses.length >= OPEN_HYPOTHESIS_MAX) break
+    const statement = clampText(row?.statement, NARRATIVE_MAX)
+    if (!statement || seenOpenStatements.has(statement)) continue
+    const evidenceIds = (Array.isArray(row?.evidenceIds) ? row.evidenceIds : [])
+      .map((id) => String(id || '').trim())
+      .filter((id) => quoteIdSet.has(id))
+    if (evidenceIds.length === 0) continue
+    seenOpenStatements.add(statement)
+    openHypotheses.push({ statement, evidenceIds, isHypothesis: true })
+  }
+
+  // 12-07 ④章拍板：LLM 可提维度外行动建议——开放「提什么」不开放「拿什么当证据」：
+  // 必须锚真实记录 id 白名单、≤5 条（允许 5 条非必须写满）、text 截断、去重、标注 AI 建议。
+  const openRecommendations = []
+  const seenOpenRecTexts = new Set()
+  for (const row of Array.isArray(deep.openRecommendations) ? deep.openRecommendations : []) {
+    if (openRecommendations.length >= OPEN_RECOMMENDATION_MAX) break
+    const text = clampText(row?.text, RECOMMENDATION_TEXT_MAX)
+    if (!text || seenOpenRecTexts.has(text)) continue
+    const evidenceIds = (Array.isArray(row?.evidenceIds) ? row.evidenceIds : [])
+      .map((id) => String(id || '').trim())
+      .filter((id) => quoteIdSet.has(id))
+    if (evidenceIds.length === 0) continue
+    seenOpenRecTexts.add(text)
+    openRecommendations.push({ text, evidenceIds, isAiSuggested: true })
+  }
+
   return {
     title,
     headline,
     evidenceIds,
     hypotheses: orderedHypotheses,
+    openHypotheses,
+    openRecommendations,
     llmApplied: true,
   }
 }
@@ -127,6 +168,10 @@ export function applyDeepReadResult(parsed, report) {
  */
 export async function deepReadTopicWithLlm(report, settings) {
   if (!isLlmAvailable(settings) || !report) return null
+  // Wave0 空引语护栏：quotes 空时 evidenceIds 白名单必空，headline 无从锚引语，
+  // 产物必 null——不发调用直接返（省 token；12-06 部署端实证：空素材 payload
+  // 照发 8192 token 调用纯属浪费）。
+  if (!(report.voice?.quotes || []).length) return null
   const data = await llmChatCompletion(settings, {
     temperature: 0.2,
     // 11-18 实测：推理型模型 reasoning 与正文共享预算，8192 稳定
@@ -134,7 +179,7 @@ export async function deepReadTopicWithLlm(report, settings) {
     messages: [
       {
         role: 'system',
-        content: '你是云产品体验分析师。基于输入的规则专题报告做三件事：一、给专题起一个人话标题（不超过24字，说清产品与问题）；二、写一句话结论（不超过60字，必须能在输入原话中找到依据）；三、对机制假说按解释力排序并改写陈述（150到250字，必须标明这是假设）。输出 JSON：{"deep":{"title":"...","headline":"...","evidenceIds":["输入原话的 id"],"hypotheses":[{"id":"仅重排输入 id","statement":"..."}]}}。禁止发明数字、工单、客户或新假说。',
+        content: '你是云产品体验分析师。基于输入的规则专题报告做五件事：一、给专题起一个人话标题（不超过24字，说清产品与问题）；二、写一句话结论（不超过60字，必须能在输入原话中找到依据）；三、对机制假说按解释力排序并改写陈述（150到250字，必须标明这是假设）；四、如果输入原话暗示了候选机制之外的机制，可提出至多3条开放假说（每条150到250字、必须标注这是假设、必须锚定输入原话的 id）；五、如果原话与假说支撑明确的改进动作，可提出至多5条行动建议（每条不超过120字、必须锚定输入原话的 id 作为依据；建议是具体的可执行动作，不是复述问题；没有充分依据就输出空数组）。输出 JSON：{"deep":{"title":"...","headline":"...","evidenceIds":["输入原话的 id"],"hypotheses":[{"id":"仅重排输入 id","statement":"..."}],"openHypotheses":[{"statement":"...","evidenceIds":["输入原话的 id"]}],"openRecommendations":[{"text":"...","evidenceIds":["输入原话的 id"]}]}}。禁止发明数字、工单、客户或新假说。开放假说与建议没有依据就输出空数组。',
       },
       { role: 'user', content: JSON.stringify(buildDeepReadPayload(report)) },
     ],

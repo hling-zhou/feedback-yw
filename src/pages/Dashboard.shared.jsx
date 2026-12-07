@@ -1,3 +1,11 @@
+/**
+ * @param {{
+ *   title?: import('react').ReactNode,
+ *   desc?: import('react').ReactNode,
+ *   hint?: import('react').ReactNode,
+ *   action?: import('react').ReactNode,
+ * }} props
+ */
 export function PageHeader({ title, desc, hint, action }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-3">

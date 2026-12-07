@@ -10,6 +10,7 @@ import { loadManagedProductCatalog } from '../src/storage/productCatalogStore.js
 import { getCatalogProducts } from '../src/lib/productCatalogLoader.js'
 import { scopeTopicAnalysisRecords } from '../src/lib/productCatalog/analysisScope.js'
 import { filterRecordsForTopicRecommend } from '../src/lib/topicAnalysis/recommendScope.js'
+import { buildServerTracedCustomerIndex } from '../src/lib/topicAnalysis/tracedCustomers.js'
 import { loadTopicReports, saveTopicReport } from '../src/lib/topicAnalysis/store.js'
 
 /**
@@ -80,7 +81,15 @@ async function deepReadSingleReport(report, settings) {
   })
   await loadManagedProductCatalog(storageRepository)
   const scoped = scopeTopicAnalysisRecords(all, getCatalogProducts())
-  const records = filterRecordsForTopicRecommend(scoped)
+  // 12-07 Wave0 T2.1：报告链接入 tracedIndex 渠道排噪（与推荐链同口径单源）——
+  // 此前不传索引走 C 分支（仅满分过滤），未溯源的官网/短信/选项类用后即评噪音
+  // 全部漏进月度深读报告。
+  const { postUseJiraRepository } = await import('./postUseJiraRepository.js')
+  const tracedIndex = await buildServerTracedCustomerIndex({
+    getMeta: (key) => storageRepository.getMeta(key),
+    listJiraItems: () => postUseJiraRepository.list({ limit: 0 }),
+  })
+  const records = filterRecordsForTopicRecommend(scoped, tracedIndex)
   const next = await generateTopicReportV2({
     adapter: storageRepository,
     topic: report.topic,
@@ -88,15 +97,26 @@ async function deepReadSingleReport(report, settings) {
     period,
     periodLabel: period.label,
   })
+  // 12-07 Wave1 ⑤：四态可观测（与 generateJob 同款枚举单源）
+  next.deepReadState = 'unavailable'
   if (settings) {
-    const deep = await deepReadTopicWithLlm(next, settings)
-    if (deep) {
-      next.cause.llm = deep
-      if (deep.title) {
-        next.conclusion.title = deep.title
-        next.conclusion.titlePolishedByLlm = true
+    try {
+      const deep = await deepReadTopicWithLlm(next, settings)
+      if (deep) {
+        next.cause.llm = deep
+        if (deep.title) {
+          next.conclusion.title = deep.title
+          next.conclusion.titlePolishedByLlm = true
+        }
+        if (deep.headline) next.conclusion.headline = deep.headline
+        next.deepReadState = 'applied'
+      } else {
+        next.deepReadState = 'invalid_output'
       }
-      if (deep.headline) next.conclusion.headline = deep.headline
+    } catch (err) {
+      next.deepReadState = 'failed'
+      next.deepReadError = String(err?.message || err)
+      console.warn('[topic-report-v2-scheduler] LLM 深读失败，报告以规则层形态落装:', err?.message || err)
     }
   }
   return next

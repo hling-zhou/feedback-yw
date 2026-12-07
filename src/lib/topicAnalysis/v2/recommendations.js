@@ -53,18 +53,40 @@ export function buildRecommendationsData({ topic, cause, actionItems = [], voice
     })
   }
 
-  // 假说验证建议：③章假说（LLM 排序优先）逐条给验证入口
+  // 12-07 拍板：假说不逐条复读（③章已单源展示 statement）——聚合为一行
+  // 「按优先级验证机制假说」，依据入口保留（全部假说佐证并集，锚 id 不复制文本）。
   const hypotheses = cause?.llm?.llmApplied ? cause.llm.hypotheses : (cause?.hypotheses || [])
-  for (const hyp of hypotheses) {
-    if (items.length >= 4) break
-    if (!hyp?.supportRecordIds?.length) continue
+  const supportedHypotheses = hypotheses.filter((hyp) => hyp?.supportRecordIds?.length)
+  if (supportedHypotheses.length) {
+    const sourceIds = [...new Set(supportedHypotheses.flatMap((hyp) => hyp.supportRecordIds))]
     items.push({
-      id: `rec-verify-${hyp.id}`,
+      id: 'rec-verify-hypotheses',
       type: 'investigate',
-      title: `验证假说：${hyp.key || ''}`.trim(),
-      why: hyp.statement || '',
-      text: `从佐证记录（${hyp.supportRecordIds.length} 条）入手复核该假说是否成立，再决定是否立项。`,
-      sourceIds: hyp.supportRecordIds.slice(0, 4),
+      title: '按优先级验证机制假说',
+      why: `${supportedHypotheses.length} 条假说待验证，排序与陈述见「为什么发生」章。`,
+      text: '从佐证记录入口逐条复核假说是否成立，再决定是否立项。',
+      sourceIds: sourceIds.slice(0, 4),
+    })
+  }
+
+  // 12-07 ④章拍板：LLM 开放建议——开放「提什么」不开放「拿什么当证据」。
+  // openRecommendations 已在深读层锚真实记录 id 白名单（≤5 条、去重、AI 标注），
+  // 这里只做消费侧兜底：仍过滤无 sourceIds 项，逐条落 AI 建议行，排在规则层建议之后。
+  const openRecommendations = cause?.llm?.llmApplied && Array.isArray(cause.llm.openRecommendations)
+    ? cause.llm.openRecommendations
+    : []
+  for (const rec of openRecommendations) {
+    const text = String(rec?.text || '').trim()
+    const sourceIds = (Array.isArray(rec?.evidenceIds) ? rec.evidenceIds : []).map((id) => String(id || '').trim()).filter(Boolean)
+    if (!text || !sourceIds.length) continue
+    items.push({
+      id: `rec-ai-${items.length}`,
+      type: 'ai_recommend',
+      title: 'AI 建议',
+      why: '',
+      text,
+      sourceIds,
+      isAiSuggested: true,
     })
   }
 

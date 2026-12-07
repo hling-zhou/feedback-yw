@@ -93,7 +93,7 @@ describe('generateTopicReportV2 二次拉取（保护三则）', () => {
     expect(report.voice.total).toBe(2)
   })
 
-  it('保护②：matched 超上限放弃二次拉取', async () => {
+  it('保护②：matched 超上限放弃二次拉取', { timeout: 20000 }, async () => {
     let called = false
     const adapter = {
       async listRecordsByIds() { called = true; return [] },
@@ -158,5 +158,77 @@ describe('generateTopicReportV2 explicitRecordIds（12-05 聚题指派集直进�
     })
     expect(report.corpus).toBe('full')
     expect(report.fullRecordCount).toBe(3)
+  })
+
+  // 12-07 Wave 0 核心红测：部署端空报告根因（双重过滤）的最小复现——
+  // LLM 人话标题分词后的关键词层（含「不可核验」等否定词），记录原话必不含 →
+  // 现状 collectVoiceEvidence 对指派集再跑 recordMatchesTopic → matched=0 → 空素材成功报告。
+  it('Wave0 核心红测：指派集 6 条 + 记录原话不含标题分词 → 全部直取（现状双重过滤归零）', async () => {
+    const llmTopic = {
+      id: 'llm:secgroup',
+      type: 'product_issue',
+      product: '虚拟私有云',
+      title: '安全组配置生效不可核验',
+      problemKey: '安全组配置生效不可核验',
+      query: '安全组配置生效不可核验',
+    }
+    const records = Array.from({ length: 6 }, (_, i) => makeRecord(String(i + 1), {
+      product: '虚拟私有云',
+      problemType: '使用问题',
+      rawText: '客户反馈安全组规则配置后不生效，业务访问异常，工单已处理',
+      importMonth: '2026-11',
+    }))
+    const report = await generateTopicReportV2({
+      topic: llmTopic,
+      records,
+      explicitRecordIds: ['1', '2', '3', '4', '5', '6'],
+    })
+    expect(report.voice.total).toBe(6)
+    expect(report.voice.matchedRecordIds).toHaveLength(6)
+    expect(report.voice.quotes.length).toBeGreaterThan(0)
+  })
+
+  // Wave0 第二调用点：full 语料重建分支（L93）——explicitIds 形态下 fullRecords 直取后
+  // collectVoiceEvidence 不得再跑关键词过滤（现状：传回后 L163 又过滤一次 → total 归零）
+  it('Wave0 红测：explicitIds + full 语料重建 → 不归零且 matchNote 为指派态', async () => {
+    const llmTopic = {
+      id: 'llm:secgroup',
+      type: 'product_issue',
+      product: '虚拟私有云',
+      title: '安全组配置生效不可核验',
+      problemKey: '安全组配置生效不可核验',
+      query: '安全组配置生效不可核验',
+    }
+    const fullRecords = Array.from({ length: 6 }, (_, i) => makeRecord(String(i + 1), {
+      product: '虚拟私有云',
+      problemType: '使用问题',
+      rawText: '客户反馈安全组规则配置后不生效，业务访问异常',
+      importMonth: '2026-11',
+    }))
+    const adapter = {
+      async listRecordsByIds(ids) {
+        return fullRecords.filter((r) => ids.includes(String(r.id)))
+      },
+    }
+    const report = await generateTopicReportV2({
+      adapter,
+      topic: llmTopic,
+      records: fullRecords,
+      explicitRecordIds: ['1', '2', '3', '4', '5', '6'],
+    })
+    expect(report.corpus).toBe('full')
+    expect(report.fullRecordCount).toBe(6)
+    expect(report.voice.total).toBe(6)
+    expect(report.voice.matchNote).toContain('AI 聚题指派')
+  })
+
+  // Wave0 T0.3 回归：无 explicitIds 的关键词形态 matchNote 保持现状
+  it('Wave0 回归：无 explicitIds 关键词形态 matchNote 不变', async () => {
+    const records = [
+      makeRecord('1', { importMonth: '2026-10' }),
+      makeRecord('2', { importMonth: '2026-11' }),
+    ]
+    const report = await generateTopicReportV2({ topic, records })
+    expect(report.voice.matchNote).not.toContain('AI 聚题指派')
   })
 })

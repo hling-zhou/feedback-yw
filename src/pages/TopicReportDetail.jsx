@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Alert, Button, Popconfirm, Space, Spin, Tag, Typography, Upload } from 'antd'
+import { Alert, Button, Popconfirm, Space, Spin, Tabs, Tag, Typography, Upload } from 'antd'
 import { DeleteOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import { PageHeader } from './Dashboard.shared.jsx'
 import TopicReportV2View from '../components/topicAnalysis/TopicReportV2/TopicReportV2View.jsx'
 import FeedbackDrawer from '../components/FeedbackDrawer.jsx'
 import { hasPermission } from '../domain/auth/permissions.js'
+import { formatLocalDateTime } from '../lib/dateTimeDisplay.js'
 import { useInsights } from '../context/InsightsContext.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useFeedbacks } from '../context/FeedbackContext.jsx'
@@ -19,6 +20,7 @@ import {
 } from '../lib/topicAnalysis/constants.js'
 import { topicRequestErrorMessage } from '../lib/topicAnalysis/customTopic.js'
 import { isTopicReportJobRunning, runTopicReportJob } from '../lib/topicAnalysis/generateJob.js'
+import { buildBrowserTracedCustomerIndex } from '../lib/topicAnalysis/tracedCustomers.js'
 import { parseTopicSupplementFile } from '../lib/topicAnalysis/parseSupplement.js'
 import {
   canDeleteTopicReport,
@@ -65,7 +67,9 @@ export default function TopicReportDetail() {
     void (async () => {
       const current = await getTopicReport(adapter, reportId)
       if (!current || cancelled || isTopicReportJobRunning(current.id)) return
-      const next = await runTopicReportJob({ adapter, settings, report: current })
+      // 12-07 Wave0 T2.1：报告链与推荐链同口径渠道排噪（tracedIndex 注入）
+      const tracedIndex = await buildBrowserTracedCustomerIndex(adapter)
+      const next = await runTopicReportJob({ adapter, settings, report: current, tracedIndex })
       if (!cancelled && next) setReport(next)
     })()
     const timer = setInterval(() => {
@@ -180,6 +184,7 @@ export default function TopicReportDetail() {
           TOPIC_TYPE_LABELS[report.type] || report.type,
           TOPIC_ORIGIN_LABELS[report.origin] || '',
           report.period?.label || '',
+          report.updatedAt ? `更新于 ${formatLocalDateTime(report.updatedAt)}` : '',
           topicReportCreatedByLabel(report, user),
           topicReportUpdatedByLabel(report, user),
         ].filter(Boolean).join(' · ')}
@@ -187,7 +192,7 @@ export default function TopicReportDetail() {
           <Space wrap>
             <Link to="/topics?tab=reports">返回列表</Link>
             <Upload accept={SUPPLEMENT_ACCEPT} showUploadList={false} disabled={generating || deleting} beforeUpload={handleImport}>
-              <Button icon={<UploadOutlined />} disabled={generating || deleting}>提供补充材料</Button>
+              <Button icon={<UploadOutlined />} disabled={generating || deleting} title="支持 Markdown（.md）、Word（.docx）、PDF、Excel（.xlsx/.xls）与纯文本（.txt）">提供补充材料</Button>
             </Upload>
             <Button
               icon={<ReloadOutlined />}
@@ -228,10 +233,31 @@ export default function TopicReportDetail() {
         />
       ) : report?.reportV2?.conclusion ? (
         // V2 入口单点切换（12-05 拍板：新报告五段结构；reportV2 由生成 job / 月度深读调度器产出）
-        <TopicReportV2View
-          reportV2={report.reportV2}
-          onTicketClick={openTicket}
-        />
+        // Wave3 ② 双版本（D3 拍板）：LLM 卡 keywords 过闸门 → reportV2Full 并存 → 双 tab
+        // 切换（样本版答「这批人说什么」，全量版答「面上规模与数字」，两版对照参考）。
+        report.reportV2.reportV2Full?.conclusion ? (
+          <Tabs
+            items={[
+              {
+                key: 'sample',
+                label: '样本深读版',
+                children: <TopicReportV2View reportV2={report.reportV2} onTicketClick={openTicket} />,
+              },
+              {
+                key: 'full',
+                label: '主题全量版',
+                children: (
+                  <TopicReportV2View reportV2={report.reportV2.reportV2Full} onTicketClick={openTicket} />
+                ),
+              },
+            ]}
+          />
+        ) : (
+          <TopicReportV2View
+            reportV2={report.reportV2}
+            onTicketClick={openTicket}
+          />
+        )
       ) : (
         <Alert
           type="info"

@@ -127,3 +127,52 @@ export function tracedRowsFromJiraItems(items) {
     productName: item?.productName || '',
   }))
 }
+
+/**
+ * 服务端「已溯源客户」索引构建（12-07 Wave0 T2.1 从 topicRecommendScheduler
+ * 单源化迁出——推荐链与报告链共用，防两链判据分叉）：
+ * - 省代表回访：meta post_use_visit_records_v1（loadVisitRecords 单源 normalize）；
+ * - 产品部溯源：post_use_jira_items 全量（仓储 list limit:0 = 不分页）。
+ * 任一数据源读取失败不阻断——该源贡献的键缺失会如实收缩样本（口径一致性优先，
+ * 与 keepRecordForTopicRecommend「未建索引即剔除」同一防线）。
+ * @param {{ getMeta: (k: string) => unknown, listJiraItems?: () => { items: object[] } | Promise<{ items: object[] }> }} sources
+ * @returns {Promise<TracedCustomerIndex>}
+ */
+export async function buildServerTracedCustomerIndex(sources) {
+  const rows = []
+  const { loadVisitRecords } = await import('../postUseRating/visitRecords.js')
+  try {
+    const visits = await loadVisitRecords({
+      getMeta: (key) => Promise.resolve(sources.getMeta(key)),
+      putMeta: () => Promise.resolve(),
+    })
+    rows.push(...tracedRowsFromVisits(visits))
+  } catch (err) {
+    console.error('[traced-index] 回访记录读取失败（该源不入索引）:', err?.message || err)
+  }
+  try {
+    const repo = await sources.listJiraItems()
+    rows.push(...tracedRowsFromJiraItems(repo?.items))
+  } catch (err) {
+    console.error('[traced-index] 溯源清单读取失败（该源不入索引）:', err?.message || err)
+  }
+  return buildTracedCustomerIndex(rows)
+}
+
+/**
+ * 前端「已溯源客户」索引构建（12-07 Wave0 T2.1，浏览器链）：
+ * 省代表回访走 adapter.getMeta（同源 meta），产品部溯源走 HTTP listAllPostUseJiraItems。
+ * 任一源失败不阻断——如实收缩（与服务端单源函数同一防线语义）。
+ * @param {{ getMeta: (k: string) => Promise<unknown> }} adapter
+ * @returns {Promise<TracedCustomerIndex>}
+ */
+export async function buildBrowserTracedCustomerIndex(adapter) {
+  return buildServerTracedCustomerIndex({
+    getMeta: (key) => adapter.getMeta(key),
+    listJiraItems: async () => {
+      const { listAllPostUseJiraItems } = await import('../postUseJiraClient.js')
+      const items = await listAllPostUseJiraItems()
+      return { items }
+    },
+  })
+}

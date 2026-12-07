@@ -27,7 +27,6 @@ import { formatLocalDateTime } from '../lib/dateTimeDisplay.js'
 import { apiFetch } from '../lib/apiClient.js'
 import {
   TOPIC_ANALYSIS_DEMO_LABEL,
-  TOPIC_ANALYSIS_DEMO_NOTE,
   TOPIC_ORIGIN_LABELS,
   TOPIC_REPORT_STATUS_LABELS,
   TOPIC_TYPE_LABELS,
@@ -64,6 +63,7 @@ import {
   topicReportUpdatedByLabel,
 } from '../lib/topicAnalysis/reportActors.js'
 import { isTopicReportJobRunning, runTopicReportJob } from '../lib/topicAnalysis/generateJob.js'
+import { buildBrowserTracedCustomerIndex } from '../lib/topicAnalysis/tracedCustomers.js'
 import {
   createTopicReport,
   deleteTopicReport,
@@ -208,7 +208,7 @@ export default function TopicAnalysis() {
     try {
       await apiFetch('/api/topic-recommend/regenerate', { method: 'POST' })
       accepted = true
-      message.success('已请求服务端生成，进行中（含 LLM 润色约需数十秒），完成后自动呈现')
+      message.success('已请求服务端生成，进行中（含 LLM 润色约需数分钟），完成后自动呈现')
     } catch (err) {
       if (err?.status === 409) {
         message.info('已有一次生成在进行中，请稍候…')
@@ -254,7 +254,10 @@ export default function TopicAnalysis() {
   useEffect(() => {
     if (!adapter || !storageReady || !generatingKey) return undefined
     let cancelled = false
-    const startJobs = (list) => {
+    const startJobs = async (list) => {
+      // 12-07 Wave0 T2.1：报告链与推荐链同口径渠道排噪（tracedIndex 注入）——
+      // 每轮 generating 批次建一次索引，批内共享
+      const tracedIndex = await buildBrowserTracedCustomerIndex(adapter)
       for (const report of list) {
         if (topicReportStatus(report) !== 'generating' || isTopicReportJobRunning(report.id)) continue
         void runTopicReportJob({
@@ -262,6 +265,7 @@ export default function TopicAnalysis() {
           settings,
           report,
           records: report.origin === 'recommended' ? recordsRef.current : undefined,
+          tracedIndex,
         }).then((next) => {
           if (!next?.id || cancelled) return
           setReports((prev) => mergeTopicReports([next], prev))
@@ -272,7 +276,7 @@ export default function TopicAnalysis() {
     void loadTopicReports(adapter).then((list) => {
       if (cancelled || !Array.isArray(list)) return
       setReports((prev) => mergeTopicReports(list, prev))
-      startJobs(list)
+      void startJobs(list)
     })
     const timer = setInterval(() => {
       void loadTopicReports(adapter).then((next) => {
@@ -437,8 +441,7 @@ export default function TopicAnalysis() {
             <Tag color="orange" className="ml-2 align-middle">{TOPIC_ANALYSIS_DEMO_LABEL}</Tag>
           </span>
         }
-        desc="系统推荐近 6 个月值得深入的专题；纳入或新建后，在专题报告中查看完整分析并可补充材料。"
-        hint={TOPIC_ANALYSIS_DEMO_NOTE}
+        desc="系统从近 6 个月反馈中识别值得深入的专题；纳入分析或新建后生成报告。"
         action={tab === 'reports' ? (
           <Button type="primary" icon={<PlusOutlined />} onClick={openCreateModal}>
             新建专题
@@ -449,8 +452,8 @@ export default function TopicAnalysis() {
       <Alert
         type="info"
         showIcon
-        message="Beta 版"
-        description={`系统推荐固定使用近 6 个月（${rollingPeriod.label}），按近期 3 个月与更早 3 个月对比——对比是指同一专题在两个时段的条数/负向占比是否有明显变化，用于识别「近期加重」或「近期收敛」的信号。用后即评 10 分且无负面反馈的记录跳过。新建专题时才选择周期，不会改工作台的洞察周期。`}
+        message="数据口径说明"
+        description={`推荐数据固定近 6 个月（${rollingPeriod.label}）：对比近期 3 个月与更早 3 个月的条数与负向占比，识别「近期加重 / 收敛」信号。用后即评跳过满分好评（10 分且无负面反馈）；非回访渠道仅保留已溯源客户的记录。新建专题时才可选周期，不影响工作台洞察周期。`}
       />
 
       <Tabs
@@ -641,7 +644,7 @@ export default function TopicAnalysis() {
                 </>
               ) : (
                 <>
-                  <Form.Item label="产品（可改，多个用顿号分隔）">
+                  <Form.Item label="产品（可改，多个用顿号分隔）" extra="只分析「产品与规格」中已开启分析的产品；未开启的产品不进专题。">
                     <Input
                       value={topicLabelListToInput(interpretation.products)}
                       onChange={(event) => setInterpretation((prev) => ({

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyUnresolvedOverlay,
   buildClusterRepresentatives,
+  buildLlmTopicCard,
   compactRecommendCardsForCache,
   isDirtyCustomerName,
   recommendTopics,
@@ -451,5 +452,38 @@ describe('buildClusterRepresentatives 全量池等比配额（12-06 重设计）
     }))
     const reps = buildClusterRepresentatives(pools, pools.flatMap((p) => p.records))
     expect(reps.length).toBeLessThanOrEqual(480)
+  })
+})
+
+describe('Wave3 ② buildLlmTopicCard keywords 闸门接线', () => {
+  const window = { recent: ['2026-06', '2026-07', '2026-08'], baseline: ['2026-03', '2026-04', '2026-05'] }
+  // 原话全含「限速」→ 闸门过的题
+  const records = [
+    ticket({ id: 'rec-1', rawText: '申请 500M 带宽被限速，业务受影响' }),
+    ticket({ id: 'rec-2', rawText: '带宽升级后依然被限速' }),
+    ticket({ id: 'rec-3', rawText: '限速一直未解除，要求核查' }),
+    ticket({ id: 'rec-4', rawText: '云主机无法开机' }),
+  ]
+
+  it('闸门通过：keywords 落卡（出双版本资格）', () => {
+    const topic = { title: '带宽限速未解除', angle: '', recordIds: ['rec-1', 'rec-2', 'rec-3'], keywords: ['限速'] }
+    const card = buildLlmTopicCard(topic, records, window, '近6个月', [])
+    expect(card).toBeTruthy()
+    expect(card.keywords).toEqual(['限速'])
+  })
+
+  it('闸门不过：keywords 清空落卡（只保样本版）——卡本身不丢', () => {
+    // 「CPU」只命中 1/3 记录 → 召回 <50% → keywords 清空
+    const topic = { title: '带宽限速未解除', angle: '', recordIds: ['rec-1', 'rec-2', 'rec-3'], keywords: ['CPU'] }
+    const card = buildLlmTopicCard(topic, records, window, '近6个月', [])
+    expect(card).toBeTruthy()
+    expect(card.keywords).toEqual([])
+  })
+
+  it('keywords 缺省 → 空数组落卡（老卡形态兼容）', () => {
+    const topic = { title: '带宽限速未解除', angle: '', recordIds: ['rec-1', 'rec-2', 'rec-3'] }
+    const card = buildLlmTopicCard(topic, records, window, '近6个月', [])
+    expect(card).toBeTruthy()
+    expect(card.keywords).toEqual([])
   })
 })

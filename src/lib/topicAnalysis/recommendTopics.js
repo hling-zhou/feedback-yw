@@ -23,7 +23,7 @@ import {
   normalizeIdentityText,
 } from './customerIdentity.js'
 import { filterRecordsForTopicRecommend } from './recommendScope.js'
-import { TOPIC_CLUSTER_MIN_RECORDS } from './llmTopicCluster.js'
+import { KEYWORDS_RECALL_THRESHOLD, TOPIC_CLUSTER_MIN_RECORDS } from './llmTopicCluster.js'
 import { FEEDBACK_REASON_PLACEHOLDERS } from '../postUseRating/reasonTaxonomy.js'
 import { buildFeedbacksTicketFilterHref } from '../feedbackFilters.js'
 
@@ -598,8 +598,29 @@ export function buildClusterRepresentatives(cards, allRecords) {
 }
 
 /**
+ * Wave3 ② keywords 召回闸门复算（落卡侧）：对题内记录按代表同款文本口径
+ * （compactText(customerQuote || ... || rawText)）实测召回率，≥50% 才保留
+ * keywords（出双版本资格）；不达标清空（只保样本版，卡本身不丢）。
+ * @param {{ keywords?: string[] }} topic
+ * @param {any[]} rows 题内已解析记录（与聚题侧 quote 口径同源）
+ */
+function gateKeywordsForCard(topic, rows) {
+  const keywords = Array.isArray(topic?.keywords) ? topic.keywords.map(String).filter(Boolean) : []
+  if (!keywords.length || !rows.length) return []
+  let hit = 0
+  for (const row of rows) {
+    const quote = compactText(row?.customerQuote || row?.painPoint || row?.problemSummary || row?.commentText || row?.lowScoreReason || row?.rawText || row?.customerRequest || '')
+    if (keywords.some((word) => quote.includes(word))) hit += 1
+  }
+  return hit / rows.length >= KEYWORDS_RECALL_THRESHOLD ? keywords : []
+}
+
+/**
  * Phase 3 复算落卡：按 LLM 指派的记录集全量重算统计（数字不经过 LLM）。
- * @param {{ title: string, angle: string, recordIds: string[] }} topic LLM 聚题产物
+ * Wave3 ② keywords 闸门接线：keywords 对题内记录原话复算召回 ≥50% 才落卡——
+ * 「关键词连自己题的代表都召不回一半，拿去扫全量必然跑偏，宁缺毋滥，
+ * 该题只出样本版」（设计文档 §4 拍板）。不达标卡落 keywords: []。
+ * @param {{ title: string, angle: string, recordIds: string[], keywords?: string[] }} topic LLM 聚题产物
  * @param {object[]} allRecords 全量过滤后记录
  * @param {{ recent: string[], baseline: string[] }} window
  * @param {string} periodLabel
@@ -622,6 +643,8 @@ export function buildLlmTopicCard(topic, allRecords, window, periodLabel, action
     query: topic.title,
     llmGenerated: true,
     angle: topic.angle || '',
+    // Wave3 ②：召回闸门复算（与聚题侧 buildClusterRepresentatives 同款文本口径）
+    keywords: gateKeywordsForCard(topic, rows),
   }
   const analysis = analyzeTopicGroup(rows, window, card, actionItems)
   const intro = topic.angle
