@@ -1,0 +1,507 @@
+/**
+ * 竞对保障·数据不一致清理——数据层。
+ * 设计真源：docs/DESIGN-竞对保障数据不一致清理.md（2026-12-07 定稿）。
+ *
+ * 职责：
+ *  - 主表 competitor_dirty_records 的导入（新去重键 INSERT OR IGNORE）、查询、状态机、统计；
+ *  - 配置三把 meta（IMAP 邮箱 / 关注账号三组 / main_type→产品映射）读写；
+ *  - 优先级按关注账号配置动态计算（不落库，改动即时生效）。
+ *
+ * 建表在 businessDb.initBusinessSchema 主 exec 内（幂等），本文件不建表。
+ */
+import { getDb } from './db.js'
+import { storageRepository } from './storageRepository.js'
+
+export const META_KEY_DIRTY_EMAIL_CONFIG = 'competitor_dirty_email_config_v1'
+export const META_KEY_DIRTY_WATCHED_ACCOUNTS = 'competitor_dirty_watched_accounts_v1'
+export const META_KEY_DIRTY_TYPE_PRODUCT_MAP = 'competitor_dirty_type_product_map_v1'
+export const META_KEY_DIRTY_REPORT_CONFIG = 'competitor_dirty_report_config_v1'
+
+export const DIRTY_STATUS_VALUES = /** @type {const} */ (['pending', 'ignored', 'cleaned', 'uncleanable'])
+export const DIRTY_STATUS_LABELS = { pending: '待处理', ignored: '不予处理', cleaned: '已清理', uncleanable: '无法清理' }
+export const DIRTY_PRIORITY_ORDER = { high: 0, medium: 1, low: 2 }
+
+/** IMAP 邮箱配置（授权码页面粘贴，不硬编码；默认值见设计 §2.2）。 */
+export const DEFAULT_DIRTY_EMAIL_CONFIG = /** @type {DirtyEmailConfig} */ ({
+  enabled: false,
+  imapHost: 'imap.cmss.chinamobile.com',
+  imapPort: 993,
+  imapUser: 'zhangnan1@cmss.chinamobile.com',
+  imapTls: true,
+  imapAuthCode: '',
+  subjectKeyword: '竞品账号不一致数据',
+})
+
+/** 关注账号三组（01:05 拍板：低组显式可维护；三组都未命中兜底=低）。初始值 = 需求原文。 */
+export const DEFAULT_DIRTY_WATCHED_ACCOUNTS = {
+  high: ['csb_zhuanxiang_test_yuyun2', 'zlglb_hyyzz_test_hejing01'],
+  medium: ['csb_iass_test_chengyueying', 'zlglb_hyyzz_test_zhangruncheng02'],
+  low: [],
+}
+
+/** main_type → 产品映射（22:25~22:27 需求方逐项拍板，样例 234 条全量核对）。 */
+export const DEFAULT_DIRTY_TYPE_PRODUCT_MAP = {
+  安全组: '虚拟私有云',
+  网络: '虚拟私有云',
+  路由器: '虚拟私有云',
+  port: '虚拟私有云',
+  子网: '虚拟私有云',
+  对等连接: '虚拟私有云',
+  az_connections: '虚拟私有云',
+  共享带宽: '弹性公网IP',
+  QOS_POLICER: '弹性公网IP',
+  QOS_IP_POLICER: '弹性公网IP',
+  独立带宽: '弹性公网IP',
+  fip_dummy: '弹性公网IP',
+  专线: '云组网',
+}
+
+/** 提醒邮件配置（00:46 拍板：落库即发无固定时间，无 sendTime 字段）。 */
+export const DEFAULT_DIRTY_REPORT_CONFIG = {
+  enabled: false,
+  groupIds: [],
+  channelId: '',
+  includeQuiet: true,
+}
+
+/**
+ * @typedef {{
+ *   enabled: boolean, imapHost: string, imapPort: number, imapUser: string,
+ *   imapTls: boolean, imapAuthCode: string, subjectKeyword: string,
+ * }} DirtyEmailConfig
+ * @typedef {{ poolId: string, group: string, type: string, mainType: string, resid: string,
+ *   resname: string, reason: string, userName: string, userId: string,
+ *   resourceCreateTime: string, customerName: string, customerId: string,
+ *   poolName: string, region: string, raw: Record<string, unknown> }} DirtyRecordInput
+ */
+
+function norm(v) {
+  if (v === null || v === undefined) return ''
+  return String(v)
+}
+
+/**
+ * 新去重键（23:58 两轮合成拍板）：
+ * pool_id|resid|resname|user_id|type|reason|资源创建时间。
+ * @param {DirtyRecordInput} input
+ */
+export function buildDirtyDedupKey(input) {
+  return [
+    norm(input.poolId),
+    norm(input.resid),
+    norm(input.resname),
+    norm(input.userId),
+    norm(input.type),
+    norm(input.reason),
+    norm(input.resourceCreateTime),
+  ].join('|')
+}
+
+/**
+ * 从 95 列原始行提取"资源创建时间"（21 个 *_create_time 中非空值；多值用 | 连接）。
+ * 生产方格式对照：附件表头 user_create_time/user_modify_time 之外全为底层创建时间列。
+ * @param {Record<string, unknown>} raw
+ */
+export function extractResourceCreateTime(raw) {
+  const keys = Object.keys(raw).filter((k) => k.endsWith('_create_time') && k !== 'user_create_time' && k !== 'user_modify_time')
+  keys.sort()
+  const vals = keys.map((k) => (raw[k] === null || raw[k] === undefined ? '' : String(raw[k]))).filter(Boolean)
+  return vals.join('|')
+}
+
+/** @returns {DirtyEmailConfig} */
+export function readDirtyEmailConfig() {
+  const parsed = storageRepository.getMeta(META_KEY_DIRTY_EMAIL_CONFIG)
+  if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_DIRTY_EMAIL_CONFIG }
+  const c = /** @type {Record<string, unknown>} */ (parsed)
+  return {
+    enabled: c.enabled === true,
+    imapHost: typeof c.imapHost === 'string' && c.imapHost ? c.imapHost : DEFAULT_DIRTY_EMAIL_CONFIG.imapHost,
+    imapPort: Number(c.imapPort) > 0 ? Number(c.imapPort) : DEFAULT_DIRTY_EMAIL_CONFIG.imapPort,
+    imapUser: typeof c.imapUser === 'string' && c.imapUser ? c.imapUser : DEFAULT_DIRTY_EMAIL_CONFIG.imapUser,
+    imapTls: c.imapTls !== false,
+    imapAuthCode: typeof c.imapAuthCode === 'string' ? c.imapAuthCode : '',
+    subjectKeyword: typeof c.subjectKeyword === 'string' && c.subjectKeyword ? c.subjectKeyword : DEFAULT_DIRTY_EMAIL_CONFIG.subjectKeyword,
+  }
+}
+
+/** @param {DirtyEmailConfig} config */
+export function saveDirtyEmailConfig(config) {
+  storageRepository.putMeta(META_KEY_DIRTY_EMAIL_CONFIG, { ...config, version: 1, updatedAt: new Date().toISOString() })
+}
+
+/** @returns {{ high: string[], medium: string[], low: string[] }} */
+export function readDirtyWatchedAccounts() {
+  const parsed = storageRepository.getMeta(META_KEY_DIRTY_WATCHED_ACCOUNTS)
+  if (!parsed || typeof parsed !== 'object') return cloneWatched(DEFAULT_DIRTY_WATCHED_ACCOUNTS)
+  const c = /** @type {Record<string, unknown>} */ (parsed)
+  const arr = (v, fallback) => (Array.isArray(v) ? v.map(String) : fallback)
+  return {
+    high: arr(c.high, DEFAULT_DIRTY_WATCHED_ACCOUNTS.high),
+    medium: arr(c.medium, DEFAULT_DIRTY_WATCHED_ACCOUNTS.medium),
+    low: arr(c.low, []),
+  }
+}
+
+function cloneWatched(w) {
+  return { high: [...w.high], medium: [...w.medium], low: [...w.low] }
+}
+
+/** @param {{ high: string[], medium: string[], low: string[] }} watched */
+export function saveDirtyWatchedAccounts(watched) {
+  const seen = new Set()
+  const uniq = (list) => {
+    const out = []
+    for (const item of list.map(String)) {
+      const key = item.trim()
+      if (!key || seen.has(`${key}\u0000`)) continue
+      seen.add(`${key}\u0000`)
+      out.push(key)
+    }
+    return out
+  }
+  storageRepository.putMeta(META_KEY_DIRTY_WATCHED_ACCOUNTS, {
+    high: uniq(watched.high),
+    medium: uniq(watched.medium),
+    low: uniq(watched.low),
+    version: 1,
+    updatedAt: new Date().toISOString(),
+  })
+}
+
+/**
+ * 解析单账号优先级：高>中>低；三组都未命中兜底=低（需求原文"其他都为低"）。
+ * @param {string} userName
+ * @param {{ high: string[], medium: string[], low: string[] }} watched
+ * @returns {'high' | 'medium' | 'low'}
+ */
+export function resolveDirtyPriority(userName, watched) {
+  const name = norm(userName)
+  if (name && watched.high.includes(name)) return 'high'
+  if (name && watched.medium.includes(name)) return 'medium'
+  return 'low'
+}
+
+/** @returns {Record<string, string>} */
+export function readDirtyTypeProductMap() {
+  const parsed = storageRepository.getMeta(META_KEY_DIRTY_TYPE_PRODUCT_MAP)
+  if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_DIRTY_TYPE_PRODUCT_MAP }
+  const out = { ...DEFAULT_DIRTY_TYPE_PRODUCT_MAP }
+  const c = /** @type {Record<string, unknown>} */ (parsed)
+  for (const [k, v] of Object.entries(c)) {
+    if (k === 'version' || k === 'updatedAt') continue
+    if (typeof v === 'string' && v) out[k] = v
+    else if (v === null || v === '') delete out[k]
+  }
+  return out
+}
+
+/** @param {Record<string, string>} map */
+export function saveDirtyTypeProductMap(map) {
+  const clean = {}
+  for (const [k, v] of Object.entries(map)) {
+    if (!k) continue
+    if (typeof v === 'string' && v) clean[k] = v
+  }
+  storageRepository.putMeta(META_KEY_DIRTY_TYPE_PRODUCT_MAP, { ...clean, version: 1, updatedAt: new Date().toISOString() })
+}
+
+/**
+ * main_type → 产品；未映射进"其他"兜底 tab（不静默丢）。
+ * @param {string} mainType
+ * @param {Record<string, string>} map
+ */
+export function resolveDirtyProduct(mainType, map) {
+  const key = norm(mainType)
+  return map[key] || '其他'
+}
+
+/** @returns {{ enabled: boolean, groupIds: string[], channelId: string, includeQuiet: boolean }} */
+export function readDirtyReportConfig() {
+  const parsed = storageRepository.getMeta(META_KEY_DIRTY_REPORT_CONFIG)
+  if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_DIRTY_REPORT_CONFIG }
+  const c = /** @type {Record<string, unknown>} */ (parsed)
+  return {
+    enabled: c.enabled === true,
+    groupIds: Array.isArray(c.groupIds) ? c.groupIds.map(String) : [],
+    channelId: typeof c.channelId === 'string' ? c.channelId : '',
+    includeQuiet: c.includeQuiet !== false,
+  }
+}
+
+/** @param {{ enabled: boolean, groupIds: string[], channelId: string, includeQuiet: boolean }} config */
+export function saveDirtyReportConfig(config) {
+  storageRepository.putMeta(META_KEY_DIRTY_REPORT_CONFIG, {
+    enabled: config.enabled === true,
+    groupIds: Array.isArray(config.groupIds) ? config.groupIds.map(String) : [],
+    channelId: String(config.channelId || ''),
+    includeQuiet: config.includeQuiet !== false,
+    version: 1,
+    updatedAt: new Date().toISOString(),
+  })
+}
+
+/**
+ * 导入一批记录（邮件附件/手动上传共用同一链路，设计 §3.3）。
+ * 去重：INSERT OR IGNORE(dedup_key)。返回 { inserted, skipped, dedupKeys }。
+ * @param {DirtyRecordInput[]} inputs
+ * @param {{ pushedAt?: string, emailDate?: string, trigger?: string }} meta
+ */
+export function insertDirtyRecords(inputs, meta = {}) {
+  const db = getDb()
+  const pushedAt = meta.pushedAt || new Date().toISOString()
+  const emailDate = meta.emailDate || ''
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO competitor_dirty_records
+      (dedup_key, pool_id, "group", type, main_type, resid, resname, reason,
+       user_name, user_id, user_create_time, resource_create_time,
+       customer_name, customer_id, pool_name, region,
+       status, pushed_at, email_date, raw_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+  `)
+  let inserted = 0
+  let skipped = 0
+  const dedupKeys = []
+  for (const input of inputs) {
+    const dedupKey = buildDirtyDedupKey(input)
+    dedupKeys.push(dedupKey)
+    const raw = input.raw || {}
+    const info = stmt.run(
+      dedupKey,
+      norm(input.poolId),
+      norm(input.group),
+      norm(input.type),
+      norm(input.mainType),
+      norm(input.resid),
+      norm(input.resname),
+      norm(input.reason),
+      norm(input.userName),
+      norm(input.userId),
+      raw.user_create_time === null || raw.user_create_time === undefined ? '' : String(raw.user_create_time),
+      norm(input.resourceCreateTime),
+      norm(input.customerName),
+      norm(input.customerId),
+      norm(input.poolName),
+      norm(input.region),
+      pushedAt,
+      emailDate,
+      JSON.stringify(raw),
+    )
+    if (info.changes > 0) inserted += 1
+    else skipped += 1
+  }
+  return { inserted, skipped, total: inputs.length, dedupKeys }
+}
+
+/**
+ * 列表查询：产品 tab 筛选（映射驱动）+ 状态筛选 + 优先级排序 + pushed_at 降序分页。
+ * 优先级动态计算（关注账号配置实时），SQL 内 CASE 排序后内存补 priority 字段。
+ * @param {{ product?: string, status?: string, page?: number, pageSize?: number,
+ *           watched?: { high: string[], medium: string[], low: string[] },
+ *           typeProductMap?: Record<string, string>, priority?: string }} options
+ */
+export function listDirtyRecords(options = {}) {
+  const db = getDb()
+  const watched = options.watched || readDirtyWatchedAccounts()
+  const map = options.typeProductMap || readDirtyTypeProductMap()
+  const page = Math.max(1, Number(options.page) || 1)
+  const pageSize = Math.min(200, Math.max(1, Number(options.pageSize) || 20))
+
+  const params = []
+  /** @type {string[]} */
+  const where = []
+  if (options.product && options.product !== '全部') {
+    if (options.product === '其他') {
+      // "其他"兜底 tab = 未映射的 main_type（map 反查拿不到——map 里只有已映射键，
+      // 必须用 NOT IN 反选，否则未映射数据被 1=0 静默隐藏，违反设计"不静默丢"承诺）
+      const mappedTypes = Object.keys(map)
+      where.push(mappedTypes.length > 0 ? `main_type NOT IN (${mappedTypes.map(() => '?').join(',')})` : '1 = 1')
+      params.push(...mappedTypes)
+    } else {
+      const mainTypes = Object.keys(map).filter((k) => resolveDirtyProduct(k, map) === options.product)
+      where.push(mainTypes.length > 0 ? `main_type IN (${mainTypes.map(() => '?').join(',')})` : '1 = 0')
+      params.push(...mainTypes)
+    }
+  }
+  if (options.status && DIRTY_STATUS_VALUES.includes(options.status)) {
+    where.push('status = ?')
+    params.push(options.status)
+  }
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''
+
+  const highList = watched.high
+  const mediumList = watched.medium
+  const prioCase =
+    `CASE WHEN user_name IN (${highList.map(() => '?').join(',') || "''"}) THEN 0 ` +
+    `WHEN user_name IN (${mediumList.map(() => '?').join(',') || "''"}) THEN 1 ELSE 2 END`
+  const prioParams = [...highList, ...mediumList]
+
+  const totalRow = db.prepare(`SELECT COUNT(*) AS n FROM competitor_dirty_records ${whereSql}`).get(...params)
+  const rows = db
+    .prepare(
+      `SELECT id, pool_id, "group", type, main_type, resid, resname, reason, user_name, user_id,
+              pool_name, region, status, status_updated_by, status_updated_at, pushed_at, email_date
+       FROM competitor_dirty_records ${whereSql}
+       ORDER BY ${prioCase}, pushed_at DESC, id DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...params, ...prioParams, pageSize, (page - 1) * pageSize)
+
+  const items = rows.map((r) => ({
+    ...r,
+    priority: resolveDirtyPriority(r.user_name, watched),
+    product: resolveDirtyProduct(r.main_type, map),
+  }))
+  const filtered = options.priority ? items.filter((r) => r.priority === options.priority) : items
+  return { items: filtered, total: /** @type {{ n: number }} */ (totalRow).n, page, pageSize }
+}
+
+/**
+ * 统计聚合（页面统计卡片与提醒邮件同源同口径，设计 §7.2"数字同源"）。
+ * 返回按产品分组的五态计数 + 今日新增 + 高/中分项（product × priority × status 维度）。
+ * @param {{ watched?: { high: string[], medium: string[], low: string[] },
+ *           typeProductMap?: Record<string, string> }} options
+ */
+export function buildDirtyStats(options = {}) {
+  const db = getDb()
+  const watched = options.watched || readDirtyWatchedAccounts()
+  const map = options.typeProductMap || readDirtyTypeProductMap()
+  const todayLocal = localDateStr(new Date())
+
+  const rows = db
+    .prepare(`SELECT main_type, user_name, status, pushed_at FROM competitor_dirty_records`)
+    .all()
+  /** @type {Record<string, Record<string, number>>} product → status → count */
+  const byProduct = {}
+  /** @type {Record<string, number>} 今日新增（按产品） */
+  const todayNewByProduct = {}
+  /** @type {Record<string, { high: number, medium: number }>} 产品 → 高/中待处理 */
+  const pendingPriorityByProduct = {}
+  /** @type {Record<string, Record<string, number>>} priority → status → count（点名表用） */
+  const byPriorityStatus = {}
+  /** @type {Record<string, number>} priority → 账号 → 今日新增 */
+  const todayNewPriority = { high: 0, medium: 0, low: 0 }
+  /** @type {Record<string, Record<string, number>>} priority → {账号: 待处理数}（点名表） */
+  const namedByPriority = { high: {}, medium: {}, low: {} }
+
+  let total = 0
+  let todayNew = 0
+  const statusTotal = { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
+
+  for (const r of rows) {
+    const product = resolveDirtyProduct(r.main_type, map)
+    const priority = resolveDirtyPriority(r.user_name, watched)
+    const status = String(r.status || 'pending')
+    const isToday = String(r.pushed_at || '').slice(0, 10) === todayLocal
+
+    byProduct[product] = byProduct[product] || { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
+    byProduct[product][status] = (byProduct[product][status] || 0) + 1
+    total += 1
+    statusTotal[status] = (statusTotal[status] || 0) + 1
+
+    if (isToday) {
+      todayNew += 1
+      todayNewByProduct[product] = (todayNewByProduct[product] || 0) + 1
+      todayNewPriority[priority] = (todayNewPriority[priority] || 0) + 1
+    }
+    if (status === 'pending') {
+      pendingPriorityByProduct[product] = pendingPriorityByProduct[product] || { high: 0, medium: 0 }
+      if (priority === 'high' || priority === 'medium') {
+        pendingPriorityByProduct[product][priority] += 1
+      }
+      byPriorityStatus[priority] = byPriorityStatus[priority] || { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
+      byPriorityStatus[priority].pending += 1
+      if (priority === 'high' || priority === 'medium') {
+        namedByPriority[priority][String(r.user_name || '')] = (namedByPriority[priority][String(r.user_name || '')] || 0) + 1
+      }
+    }
+  }
+
+  return {
+    total,
+    todayNew,
+    todayNewPriority,
+    statusTotal,
+    byProduct,
+    todayNewByProduct,
+    pendingPriorityByProduct,
+    byPriorityStatus,
+    namedByPriority,
+  }
+}
+
+/**
+ * 详情（raw_json 全量 + 动态 priority/product）。
+ * @param {number} id
+ */
+export function getDirtyRecord(id) {
+  const db = getDb()
+  const row = db.prepare(`SELECT * FROM competitor_dirty_records WHERE id = ?`).get(id)
+  if (!row) return null
+  const watched = readDirtyWatchedAccounts()
+  const map = readDirtyTypeProductMap()
+  let raw = {}
+  try {
+    raw = JSON.parse(String(row.raw_json || '{}'))
+  } catch {
+    raw = {}
+  }
+  return {
+    ...row,
+    raw,
+    priority: resolveDirtyPriority(row.user_name, watched),
+    product: resolveDirtyProduct(row.main_type, map),
+  }
+}
+
+/**
+ * 处理反馈（不可改判状态机：status≠pending → 返回 null 由路由层转 409）。
+ * @param {number} id
+ * @param {'ignored' | 'cleaned' | 'uncleanable'} status
+ * @param {string} username
+ */
+export function markDirtyRecordStatus(id, status, username) {
+  const db = getDb()
+  if (!DIRTY_STATUS_VALUES.includes(status) || status === 'pending') return null
+  const info = db
+    .prepare(
+      `UPDATE competitor_dirty_records
+       SET status = ?, status_updated_by = ?, status_updated_at = ?
+       WHERE id = ? AND status = 'pending'`,
+    )
+    .run(status, String(username || ''), new Date().toISOString(), id)
+  return info.changes > 0 ? { id, status } : null
+}
+
+/**
+ * admin 重置后门（00:29 拍板：唯一回边，清空操作人/时间）。
+ * @param {number} id
+ */
+export function resetDirtyRecordToPending(id) {
+  const db = getDb()
+  const info = db
+    .prepare(
+      `UPDATE competitor_dirty_records
+       SET status = 'pending', status_updated_by = '', status_updated_at = ''
+       WHERE id = ? AND status != 'pending'`,
+    )
+    .run(id)
+  return info.changes > 0 ? { id, status: 'pending' } : null
+}
+
+/**
+ * 本地日期串（防 UTC 滑日——11-21 实锤纪律：种子/统计"今日"必须本地日期拼串）。
+ * @param {Date} date
+ */
+function localDateStr(date) {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+/** "最新数据时间"（MAX pushed_at，精确到秒展示）。 */
+export function readDirtyLatestPushedAt() {
+  const row = getDb().prepare(`SELECT MAX(pushed_at) AS latest FROM competitor_dirty_records`).get()
+  return row && row.latest ? String(row.latest) : ''
+}

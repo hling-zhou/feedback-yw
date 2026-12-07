@@ -4,6 +4,7 @@ import {
   ApiOutlined,
   BarChartOutlined,
   BugOutlined,
+  ClearOutlined,
   DashboardOutlined,
   DeploymentUnitOutlined,
   FlagOutlined,
@@ -88,6 +89,10 @@ const ALL_NAV = [
   },
   // 分组闭合线：切断「API巡检 → 问题与举措」的从属误读，两组之后的平级项是同层级模块
   { type: 'divider', key: 'divider-after-api-patrol' },
+  // 竞对·数据不一致清理（12-06 新模块：邮件拉取→产品分tab→处理反馈；默认全角色可见，写权限后端门控）
+  { type: 'leaf', key: '/competitor-dirty', label: '竞对·数据不一致清理', icon: <ClearOutlined /> },
+  // 01:09 拍板：上方 divider 收口 API巡检组，下方对称加 divider 把本模块与后续平级项分组隔开
+  { type: 'divider', key: 'divider-after-competitor-dirty' },
   { type: 'leaf', key: '/actions', label: '问题与举措', icon: <FlagOutlined /> },
   { type: 'leaf', key: '/import', label: '数据导入', icon: <ImportOutlined /> },
   { type: 'leaf', key: '/tags', label: '对象与标签', icon: <TagOutlined /> },

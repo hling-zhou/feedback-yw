@@ -1,0 +1,288 @@
+/**
+ * 竞对保障·数据不一致清理——路由守卫测试（设计 §3.2 + §5 T3 行）。
+ * 覆盖：权限矩阵（viewer 403 / editor manageTags / admin reset / import 权限）、
+ * 不可改判状态机（非 pending PATCH 409）、reset 唯一回边、
+ * email-config 脱敏回显（授权码不回明文）、import 备用通道（base64 xlsx）。
+ * 惯例对齐 patrolEmailIngestion.route.test.js：env 先行 + 动态 import + 真走 requirePermission。
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-dirty-data-route-'))
+process.env.AUTH_DATABASE_PATH = path.join(TMP_DIR, 't.db')
+process.env.SERVER_DATA_DIR = TMP_DIR
+process.env.JWT_SECRET = 'test-jwt-secret-for-dirty-data-route'
+
+const sqliteMod = await import('../db.js').catch(() => null)
+const sqliteAvailable = Boolean(sqliteMod?.getDb)
+const { getDb, closeDb } = sqliteAvailable
+  ? /** @type {typeof import('../db.js')} */ (sqliteMod)
+  : /** @type {any} */ ({})
+
+describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守卫', () => {
+  /** @type {import('fastify').FastifyInstance | null} */
+  let app = null
+  let adminToken = ''
+  let editorToken = ''
+  let viewerToken = ''
+  /** @type {any} */ let repo = null
+
+  const auth = (token) => ({ authorization: `Bearer ${token}` })
+
+  beforeAll(async () => {
+    getDb()
+    const { initBusinessSchema } = await import('../businessDb.js')
+    initBusinessSchema()
+    const { createUser } = await import('../users.js')
+    const { signAccessToken } = await import('../auth.js')
+    const admin = await createUser({ username: 't_admin', password: 'AdminPass12345!', team: '综合管理组', role: 'admin' })
+    const editor = await createUser({ username: 't_editor', password: 'EditorPass12345!', team: '综合管理组', role: 'editor' })
+    const viewer = await createUser({ username: 't_viewer', password: 'ViewerPass12345!', team: '综合管理组', role: 'viewer' })
+    adminToken = signAccessToken(admin)
+    editorToken = signAccessToken(editor)
+    viewerToken = signAccessToken(viewer)
+
+    const Fastify = (await import('fastify')).default
+    const { registerAuthHooks } = await import('../middleware.js')
+    const { registerDirtyDataRoutes } = await import('./dirtyData.js')
+    app = Fastify({ logger: false })
+    registerAuthHooks(app)
+    registerDirtyDataRoutes(app)
+    await app.ready()
+
+    repo = await import('../dirtyDataRepository.js')
+    // mock IMAP（空邮件——路由测试不重数据链路）
+    const ingestion = await import('../dirtyDataEmailIngestion.js')
+    ingestion.setImapClientFactory(() => ({
+      connect: async () => {},
+      searchAndFetch: async () => [],
+      logout: async () => {},
+    }))
+    // mock SMTP（防 send-test 真发）
+    const smtp = await import('../mail/smtp.js')
+    smtp.setMailTransportFactory(() => ({
+      sendMail: async () => ({ messageId: 'mock-route' }),
+    }))
+  })
+
+  afterAll(async () => {
+    await app?.close()
+    closeDb()
+  })
+
+  /** @returns {import('../dirtyDataRepository.js').DirtyRecordInput} */
+  const makeInput = (overrides = {}) => ({
+    poolId: 'CIDC-RP-45', group: '2',
+    type: overrides.mainType || '网络', mainType: overrides.mainType || '网络',
+    resid: overrides.resid, resname: `Subnet_${overrides.resid}`,
+    reason: overrides.reason || 'evn_beier_resource不一致',
+    userName: overrides.userName || 'route_l', userId: `CIDC-U-${overrides.resid}`,
+    resourceCreateTime: '2026-11-30 13:38:47',
+    customerName: '中移苏研-测试组', customerId: 'CIDC-A-86d4',
+    poolName: '广西-南宁3', region: '省级', raw: {},
+  })
+
+  /** 种 1 条待处理记录并返回 id。 */
+  const seedOne = async (resid) => {
+    const r = repo.insertDirtyRecords([makeInput({ resid })])
+    expect(r.inserted).toBe(1)
+    const listed = await app.inject({ method: 'GET', url: '/api/dirty-data/records?pageSize=200', headers: auth(adminToken) })
+    const item = listed.json().items.find((x) => x.resid === resid)
+    return item.id
+  }
+
+  it('① records/stats 详情查询：viewer 可读；records 列表带 priority/product 动态字段', async () => {
+    repo.saveDirtyWatchedAccounts({ high: ['route_h'], medium: [], low: [] })
+    repo.insertDirtyRecords([
+      makeInput({ resid: 'rt-1', userName: 'route_h', mainType: '网络' }),
+      makeInput({ resid: 'rt-2', userName: 'route_x', mainType: '专线' }),
+    ])
+    const res = await app.inject({ method: 'GET', url: '/api/dirty-data/records?pageSize=50', headers: auth(viewerToken) })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    expect(body.total).toBe(2)
+    const high = body.items.find((x) => x.resid === 'rt-1')
+    expect(high.priority).toBe('high')
+    expect(high.product).toBe('虚拟私有云')
+    // 排序：高优先级在前
+    expect(body.items[0].resid).toBe('rt-1')
+
+    // stats：viewer 可读，含 latestPushedAt
+    const stats = await app.inject({ method: 'GET', url: '/api/dirty-data/stats', headers: auth(viewerToken) })
+    expect(stats.statusCode).toBe(200)
+    const sb = stats.json()
+    expect(sb.stats.total).toBe(2)
+    expect(sb.stats.byPriorityStatus.high.pending).toBe(1)
+    expect(sb.latestPushedAt).toBeTruthy()
+
+    // 详情
+    const detail = await app.inject({ method: 'GET', url: `/api/dirty-data/records/${high.id}`, headers: auth(viewerToken) })
+    expect(detail.statusCode).toBe(200)
+    expect(detail.json().record.resid).toBe('rt-1')
+
+    // 不存在 → 404
+    const miss = await app.inject({ method: 'GET', url: '/api/dirty-data/records/99999', headers: auth(viewerToken) })
+    expect(miss.statusCode).toBe(404)
+  })
+
+  it('② 处理反馈（editRecord）：editor 可反馈三态；viewer 403；非法 status 400', async () => {
+    const id = await seedOne('rt-fb')
+    // viewer 无 editRecord → 403
+    const v = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(viewerToken), payload: { status: 'cleaned' } })
+    expect(v.statusCode).toBe(403)
+    // 非法 status
+    const bad = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'pending' } })
+    expect(bad.statusCode).toBe(400)
+    // editor 正常反馈 → 审计落库
+    const ok = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'cleaned' } })
+    expect(ok.statusCode).toBe(200)
+    const rec = ok.json().record
+    expect(rec.status).toBe('cleaned')
+    expect(rec.status_updated_by).toBe('t_editor')
+    expect(rec.status_updated_at).toBeTruthy()
+    const audit = getDb().prepare("SELECT COUNT(*) c FROM audit_log WHERE action='competitor_dirty.record_status_update'").get()
+    expect(/** @type {any} */ (audit).c).toBe(1)
+  })
+
+  it('③ 不可改判状态机：已反馈再 PATCH → 409；admin reset 唯一回边', async () => {
+    const id = await seedOne('rt-409')
+    // 先反馈
+    const first = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'uncleanable' } })
+    expect(first.statusCode).toBe(200)
+    // 已反馈再反馈（editor 也含 editRecord）→ 409
+    const again = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'cleaned' } })
+    expect(again.statusCode).toBe(409)
+    expect(again.json().error).toContain('不可改判')
+    // editor 不可 reset → 403（requireAdmin 硬门控）
+    const e = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/reset`, headers: auth(editorToken) })
+    expect(e.statusCode).toBe(403)
+    // admin reset → 回 pending，操作人/时间清空
+    const reset = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/reset`, headers: auth(adminToken) })
+    expect(reset.statusCode).toBe(200)
+    const rec = reset.json().record
+    expect(rec.status).toBe('pending')
+    expect(rec.status_updated_by).toBe('')
+    // pending 再 reset → 409（无需重置）
+    const resetAgain = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/reset`, headers: auth(adminToken) })
+    expect(resetAgain.statusCode).toBe(409)
+  })
+
+  it('④ email-config 脱敏：GET 不回授权码明文；POST 空授权码=不变更；viewer 可读 config', async () => {
+    // admin 写入授权码
+    const save = await app.inject({
+      method: 'POST', url: '/api/dirty-data/email-config', headers: auth(editorToken),
+      payload: { enabled: true, imapAuthCode: 'route-secret-code' },
+    })
+    expect(save.statusCode).toBe(200)
+    // viewer GET：imapUser 部分脱敏 + authCodeConfigured 标志 + 无授权码明文
+    const res = await app.inject({ method: 'GET', url: '/api/dirty-data/email-config', headers: auth(viewerToken) })
+    expect(res.statusCode).toBe(200)
+    const body = res.json()
+    expect(body.imapUser).toMatch(/^z\*{3}@/)
+    expect(body.authCodeConfigured).toBe(true)
+    expect(JSON.stringify(body)).not.toContain('route-secret-code')
+    // POST 留空授权码 → 保留原值
+    const keep = await app.inject({
+      method: 'POST', url: '/api/dirty-data/email-config', headers: auth(editorToken),
+      payload: { enabled: false, imapAuthCode: '' },
+    })
+    expect(keep.statusCode).toBe(200)
+    const c2 = repo.readDirtyEmailConfig()
+    expect(c2.imapAuthCode).toBe('route-secret-code')
+    expect(c2.enabled).toBe(false)
+    // viewer POST → 403（manageTags）
+    const v = await app.inject({ method: 'POST', url: '/api/dirty-data/email-config', headers: auth(viewerToken), payload: { enabled: true } })
+    expect(v.statusCode).toBe(403)
+  })
+
+  it('⑤ fetch 手动拉取（manageTags）：editor 可触发 no-op 拉取；viewer 403', async () => {
+    const e = await app.inject({ method: 'POST', url: '/api/dirty-data/email-ingestion/fetch', headers: auth(editorToken), payload: { force: true } })
+    expect(e.statusCode).toBe(200)
+    const body = e.json()
+    expect(body).toHaveProperty('matchedMails')
+    expect(body).toHaveProperty('totalInserted')
+    const v = await app.inject({ method: 'POST', url: '/api/dirty-data/email-ingestion/fetch', headers: auth(viewerToken), payload: {} })
+    expect(v.statusCode).toBe(403)
+    // email-status（view）
+    const status = await app.inject({ method: 'GET', url: '/api/dirty-data/email-status', headers: auth(viewerToken) })
+    expect(status.statusCode).toBe(200)
+    expect(status.json()).toHaveProperty('state')
+  })
+
+  it('⑥ watched-accounts / type-product-map：editor 可写；viewer 只读 403 写', async () => {
+    const w = await app.inject({
+      method: 'POST', url: '/api/dirty-data/watched-accounts', headers: auth(editorToken),
+      payload: { high: ['w_a'], medium: ['w_b'], low: ['w_c'] },
+    })
+    expect(w.statusCode).toBe(200)
+    expect(w.json()).toEqual({ high: ['w_a'], medium: ['w_b'], low: ['w_c'] })
+    const v = await app.inject({ method: 'POST', url: '/api/dirty-data/watched-accounts', headers: auth(viewerToken), payload: { high: [] } })
+    expect(v.statusCode).toBe(403)
+    // map
+    const m = await app.inject({
+      method: 'POST', url: '/api/dirty-data/type-product-map', headers: auth(editorToken),
+      payload: { 网络: '虚拟私有云', version: 'hacked' },
+    })
+    expect(m.statusCode).toBe(200)
+    const map = m.json()
+    expect(map['网络']).toBe('虚拟私有云')
+    expect(map).not.toHaveProperty('version')
+    const mv = await app.inject({ method: 'POST', url: '/api/dirty-data/type-product-map', headers: auth(viewerToken), payload: {} })
+    expect(mv.statusCode).toBe(403)
+  })
+
+  it('⑦ report-config 读写 + 发送测试（manageTags）', async () => {
+    const save = await app.inject({
+      method: 'POST', url: '/api/dirty-data/report-config', headers: auth(editorToken),
+      payload: { enabled: false, groupIds: ['g1'], channelId: 'ch1', includeQuiet: true },
+    })
+    expect(save.statusCode).toBe(200)
+    expect(save.json().config.enabled).toBe(false)
+    const read = await app.inject({ method: 'GET', url: '/api/dirty-data/report-config', headers: auth(viewerToken) })
+    expect(read.statusCode).toBe(200)
+    expect(read.json().config.channelId).toBe('ch1')
+    // 发送测试：enabled=false → skipped=disabled 不真发
+    const send = await app.inject({ method: 'POST', url: '/api/dirty-data/report-config/send-test', headers: auth(editorToken), payload: {} })
+    expect(send.statusCode).toBe(200)
+    expect(send.json().skipped).toBe('disabled')
+    const v = await app.inject({ method: 'POST', url: '/api/dirty-data/report-config', headers: auth(viewerToken), payload: { enabled: true } })
+    expect(v.statusCode).toBe(403)
+  })
+
+  it('⑧ import 备用通道（import 权限）：editor（含 import）上传 base64 xlsx 入库去重；viewer 403', async () => {
+    const XLSX = await import('xlsx')
+    const wb = XLSX.utils.book_new()
+    const rows = [
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: 'r1', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: 'r1', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-2', resname: 'Subnet_imp-2', reason: 'r2', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-12-01 09:00:00' },
+    ]
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'data')
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+    const fileBase64 = buf.toString('base64')
+
+    // viewer 无 import → 403
+    const v = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(viewerToken), payload: { fileBase64, filename: 'd.xlsx' } })
+    expect(v.statusCode).toBe(403)
+    // editor 有 import → 去重：3 行 2 键 → inserted 2 skipped 1
+    const ok = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64, filename: 'd.xlsx' } })
+    expect(ok.statusCode).toBe(200)
+    const body = ok.json()
+    expect(body.total).toBe(3)
+    expect(body.inserted).toBe(2)
+    expect(body.skipped).toBe(1)
+    // 审计
+    const audit = getDb().prepare("SELECT COUNT(*) c FROM audit_log WHERE action='competitor_dirty.manual_import'").get()
+    expect(/** @type {any} */ (audit).c).toBe(1)
+    // 重复导入同文件 → 全 skipped
+    const again = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64, filename: 'd.xlsx' } })
+    expect(again.json()).toMatchObject({ inserted: 0, skipped: 3 })
+    // 非法：缺 fileBase64 / 非 xlsx 文件名
+    const noBody = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { filename: 'd.xlsx' } })
+    expect(noBody.statusCode).toBe(400)
+    const badExt = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64: buf.toString('base64'), filename: 'd.txt' } })
+    expect(badExt.statusCode).toBe(400)
+  })
+})

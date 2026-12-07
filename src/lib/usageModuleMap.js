@@ -29,6 +29,7 @@ export const USAGE_MODULE_LABELS = {
   settings: '系统设置',
   operations: '运营分析',
   api_patrol: 'API 巡检',
+  competitor_dirty: '竞对·数据不一致清理',
   mcp_guide: 'MCP 数据服务',
   other: '其他',
 }
@@ -48,6 +49,7 @@ export const USAGE_PATH_RULES = [
   { prefix: '/topics', module: 'topics' },
   { prefix: '/feedbacks', module: 'feedbacks' },
   { prefix: '/api-patrol', module: 'api_patrol' },
+  { prefix: '/competitor-dirty', module: 'competitor_dirty' },
   { prefix: '/actions', module: 'actions' },
   { prefix: '/import', module: 'import' },
   { prefix: '/tags', module: 'tags' },
@@ -74,6 +76,7 @@ export const USAGE_MODULE_GROUPS = [
   'settings',
   'operations',
   'api_patrol',
+  'competitor_dirty',
   'mcp_guide',
 ]
 

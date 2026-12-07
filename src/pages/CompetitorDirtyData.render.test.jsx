@@ -1,0 +1,145 @@
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+/**
+ * 竞对·数据不一致清理页面守卫（12-06）：
+ * 真渲染冒烟（挂载不炸/页头/产品 tabs/统计卡片）+ 源码契约断言
+ * （权限门控/不可改判 409 文案/四态显示/抽屉组序/埋点/菜单注册双保险）。
+ * renderToStaticMarkup 不跑 useEffect——数据态断言走源码契约（先例 ApiPatrolDiagnosisGaps.render.test）。
+ */
+
+vi.mock('../context/AuthContext.jsx', () => ({
+  useAuth: () => ({ can: () => true, user: { id: 'u1', role: 'admin', username: 'tester' } }),
+}))
+vi.mock('../hooks/useAppMessage.js', () => ({
+  useAppMessage: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
+}))
+vi.mock('../lib/apiClient.js', () => ({
+  apiFetch: vi.fn(async () => ({
+    items: [], total: 0, page: 1, pageSize: 20,
+    stats: { total: 0, todayNew: 0, todayNewPriority: { high: 0, medium: 0, low: 0 }, statusTotal: { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }, byProduct: {}, todayNewByProduct: {}, pendingPriorityByProduct: {}, byPriorityStatus: {}, namedByPriority: {} },
+    latestPushedAt: '',
+  })),
+}))
+
+const Content = (await import('../components/competitorDirty/CompetitorDirtyDataContent.jsx')).default
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const read = (rel) => fs.readFileSync(path.join(here, rel), 'utf-8')
+const src = read('../components/competitorDirty/CompetitorDirtyDataContent.jsx')
+const shellSrc = read('../components/AppShell.jsx')
+const routerSrc = read('../router.jsx')
+const mapSrc = read('../lib/usageModuleMap.js')
+
+describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
+  it('真渲染冒烟：页头标题 + 产品四 tab + 统计五卡片 + 管理按钮组（挂载不炸）', () => {
+    const html = renderToStaticMarkup(React.createElement(Content))
+    expect(html).toContain('竞对保障 · 数据不一致清理')
+    // 产品 tabs（映射驱动 + 其他兜底）
+    expect(html).toContain('虚拟私有云')
+    expect(html).toContain('弹性公网IP')
+    expect(html).toContain('云组网')
+    expect(html).toContain('其他（未映射类型）')
+    // 统计五卡片
+    for (const label of ['总数', '待处理', '不予处理', '已清理', '无法清理']) {
+      expect(html).toContain(label)
+    }
+    // 管理按钮组（can=true 全显）
+    expect(html).toContain('手动拉取')
+    expect(html).toContain('关注的账号')
+    expect(html).toContain('IMAP 配置')
+    expect(html).toContain('提醒设置')
+    expect(html).toContain('导入(备用)')
+  })
+
+  it('源码契约①权限门控：处理反馈=editRecord；拉取/配置=manageTags；导入=import；reset=admin', () => {
+    // 07 判据表：处理操作 = 业务记录 → editRecord
+    expect(src).toContain("can('editRecord')")
+    expect(src).toContain("can('manageTags')")
+    expect(src).toContain("can('import')")
+    expect(src).toContain("user?.role === 'admin'")
+    // 三操作按钮编辑锚（pending 行 + 抽屉底部固定操作栏同三操作）
+    expect(src).toContain("doFeedback(r, 'ignored')")
+    expect(src).toContain("doFeedback(r, 'cleaned')")
+    expect(src).toContain("doFeedback(r, 'uncleanable')")
+    expect(src).toContain("doFeedback(detail, 'cleaned')")
+  })
+
+  it('源码契约②不可改判：二次确认 + 409 文案 + admin reset 后门', () => {
+    // Modal.confirm 二次确认（00:29 拍板）
+    expect(src).toContain('此操作不可撤销（唯一回边是管理员重置）')
+    expect(src).toContain('重置为待处理')
+    // PATCH status + POST reset 端点
+    expect(src).toContain("`/api/dirty-data/records/${record.id}/status`")
+    expect(src).toContain("`/api/dirty-data/records/${record.id}/reset`")
+  })
+
+  it('源码契约③四态显示（23:52 拍板）：1=绿存在 / 0=红缺失 / deleted=1=红已删除 / -1=灰—', () => {
+    expect(src).toContain('<Tag color="green">存在</Tag>')
+    expect(src).toContain('<Tag color="red">已删除</Tag>')
+    expect(src).toContain('<Tag color="red">缺失</Tag>')
+    // 四态渲染函数存在且被底层表消费
+    expect(src).toContain('renderQuadState')
+    // 21 底层清单 + neutron 三可用区
+    expect(src).toContain("'bcop_openstack'")
+    expect(src).toContain("'zy_device'")
+    expect(src).toContain('neutron_az_bell')
+    // 默认只显示有值底层 + 开关
+    expect(src).toContain('显示全部底层')
+  })
+
+  it('源码契约④抽屉组序（22:40 拍板）：①资源 ②原因 ③底层 ④账号 ⑤反馈 ⑥原始全量', () => {
+    expect(src).toContain('① 资源信息')
+    expect(src).toContain('② 巡检与不一致原因')
+    expect(src).toContain('③ 底层状态明细')
+    expect(src).toContain('④ 账号与客户')
+    expect(src).toContain('⑤ 处理反馈')
+    expect(src).toContain('⑥ 原始字段全量')
+    // 头部状态标签 + 复制全部（raw_json）
+    expect(src).toContain('复制全部')
+    expect(src).toContain('JSON.stringify(detail.raw, null, 2)')
+  })
+
+  it('源码契约⑤关注账号三组可维护（01:05 拍板）+ 优先级色 + 兜底低', () => {
+    expect(src).toContain("'high'")
+    expect(src).toContain("'medium'")
+    expect(src).toContain("'low'")
+    expect(src).toContain('未列入高/中的账号兜底也是低')
+    // 高/中/低优先级色（列表色点同色语义）
+    expect(src).toContain("high: { label: '高', color: '#d4380d' }")
+    expect(src).toContain("medium: { label: '中', color: '#d48806' }")
+  })
+
+  it('源码契约⑥拉取/导入/提醒：手动拉取+补拉前一天(force) / base64 导入 / 发送测试', () => {
+    expect(src).toContain('doFetch(false)')
+    expect(src).toContain('doFetch(true)')
+    expect(src).toContain('补拉前一天')
+    expect(src).toContain('/api/dirty-data/email-ingestion/fetch')
+    expect(src).toContain('/api/dirty-data/import')
+    expect(src).toContain('/api/dirty-data/report-config/send-test')
+  })
+
+  it('源码契约⑦注册双保险：router 路由 + AppShell 导航 leaf + 上下 divider + 埋点三处', () => {
+    expect(routerSrc).toContain("path: 'competitor-dirty'")
+    expect(shellSrc).toContain("key: '/competitor-dirty'")
+    expect(shellSrc).toContain("label: '竞对·数据不一致清理'")
+    // 01:09 拍板：菜单项下方加 divider 与上方 API巡检组收口对称
+    expect(shellSrc).toContain("divider-after-api-patrol")
+    expect(shellSrc).toContain("divider-after-competitor-dirty")
+    // 埋点三处（LABELS/RULES/GROUPS——11-21 纪律：漏登记=访问数据静默丢弃）
+    expect(mapSrc).toContain("competitor_dirty: '竞对·数据不一致清理'")
+    expect(mapSrc).toContain("{ prefix: '/competitor-dirty', module: 'competitor_dirty' }")
+    expect(mapSrc).toContain("'competitor_dirty',")
+  })
+
+  it('源码契约⑧色彩一色一义（00:03 拍板）：无法清理=橙全站唯一；表内无红橙混排', () => {
+    // STATUS_META：uncleanable=orange（唯一橙）
+    expect(src).toContain("uncleanable: { label: '无法清理', color: 'orange' }")
+    // 底层四态表只用绿/红/灰（无 orange——红橙不混排）
+    expect(src).not.toContain('Tag color="orange"')
+  })
+})

@@ -76,7 +76,9 @@ import { registerPatrolQueryRoutes } from './routes/patrolQuery.js'
 import { registerPatrolEmailIngestionRoutes } from './routes/patrolEmailIngestion.route.js'
 import { registerTopicRecommendRoutes } from './routes/topicRecommend.route.js'
 import { registerTopicReportV2Routes } from './routes/topicReportV2.route.js'
+import { registerDirtyDataRoutes } from './routes/dirtyData.js'
 import { startPatrolEmailIngestionScheduler } from './patrolEmailIngestion.js'
+import { startDirtyDataEmailScheduler } from './dirtyDataEmailIngestion.js'
 import { startInsightRefreshScheduler } from './insightRefreshScheduler.js'
 import { initSearchIndex, startSearchIndexBackfill } from './assistantSearchIndex.js'
 import { archiveUsageStats } from './usageDb.js'
@@ -135,6 +137,7 @@ registerPatrolQueryRoutes(app)
 registerPatrolEmailIngestionRoutes(app)
 registerTopicRecommendRoutes(app)
 registerTopicReportV2Routes(app)
+registerDirtyDataRoutes(app)
 
 // 初始化 AI 助手检索索引（FTS5 trigram 或 fallback），并后台幂等补齐存量记录
 initSearchIndex()
@@ -428,6 +431,8 @@ try {
   startPatrolReportScheduler()
   // Plan B 邮件拉取定时器（docs/DESIGN-API巡检.md §9：每日 09:15；同日报调度模式）
   startPatrolEmailIngestionScheduler()
+  // 竞对保障·数据不一致清理邮件拉取定时器（docs/DESIGN-竞对保障数据不一致清理.md §3.3：每日 18:00）
+  startDirtyDataEmailScheduler()
   // 写盘后自动合并重建，另在北京时间 05:00 扫描遗留待刷新周期。
   startInsightRefreshScheduler()
   // 专题推荐月度生成定时器（12-04 拍板：每月 1 号 0 点服务端生成，前端只读缓存；启动 catch-up 补跑当月缺失）

@@ -82,6 +82,19 @@ describe('同构权限一致性守卫（11-20 复盘）', () => {
     expect(src).toMatch(/const readOnly = !can\('editRecord'\)/)
     expect(src).not.toMatch(/const readOnly = !can\('manageTags'\)/)
   })
+
+  it('同构写路由权限码断言：竞对不一致记录处理反馈 PATCH 必须 editRecord（12-06 新增，07 判据表登记）', () => {
+    const src = read(join(SERVER, 'routes/dirtyData.js'))
+    expect(src).toMatch(
+      /'\/api\/dirty-data\/records\/:id\/status',\s*\{ preHandler: requirePermission\('editRecord'\) \}/,
+    )
+    // 反向断言：处理反馈写路由若回潮 manageTags 立即红（业务干将被挡门外）
+    expect(src).not.toMatch(
+      /'\/api\/dirty-data\/records\/:id\/status',\s*\{ preHandler: requirePermission\('manageTags'\) \}/,
+    )
+    // reset 后门必须 requireAdmin()（工厂调用——少括号会挂死请求，12-06 实测）
+    expect(src).toMatch(/'\/api\/dirty-data\/records\/:id\/reset',\s*\{ preHandler: requireAdmin\(\) \}/)
+  })
 })
 
 /** 共享业务组件 × 宿主 × 预期门控码（新增宿主在此登记；语义判据见 docs/conventions/07） */

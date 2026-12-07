@@ -1153,6 +1153,36 @@ export function initBusinessSchema() {
     );
     CREATE INDEX IF NOT EXISTS idx_patrol_diag_group ON api_patrol_diagnoses(failure_group_id);
     CREATE INDEX IF NOT EXISTS idx_patrol_diag_status ON api_patrol_diagnoses(status);
+
+    -- ── 竞对保障·数据不一致清理 · docs/DESIGN-竞对保障数据不一致清理.md §2.1（2026-12-08）──
+    CREATE TABLE IF NOT EXISTS competitor_dirty_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dedup_key TEXT NOT NULL UNIQUE,
+      pool_id TEXT NOT NULL DEFAULT '',
+      "group" TEXT NOT NULL DEFAULT '',
+      type TEXT NOT NULL DEFAULT '',
+      main_type TEXT NOT NULL DEFAULT '',
+      resid TEXT NOT NULL DEFAULT '',
+      resname TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT '',
+      user_name TEXT NOT NULL DEFAULT '',
+      user_id TEXT NOT NULL DEFAULT '',
+      user_create_time TEXT NOT NULL DEFAULT '',
+      resource_create_time TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_id TEXT NOT NULL DEFAULT '',
+      pool_name TEXT NOT NULL DEFAULT '',
+      region TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'ignored', 'cleaned', 'uncleanable')),
+      status_updated_by TEXT NOT NULL DEFAULT '',
+      status_updated_at TEXT NOT NULL DEFAULT '',
+      pushed_at TEXT NOT NULL DEFAULT '',
+      email_date TEXT NOT NULL DEFAULT '',
+      raw_json TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS idx_dirty_status ON competitor_dirty_records(status);
+    CREATE INDEX IF NOT EXISTS idx_dirty_pushed_at ON competitor_dirty_records(pushed_at);
+    CREATE INDEX IF NOT EXISTS idx_dirty_main_type ON competitor_dirty_records(main_type);
   `)
   migrateRecordsIndexColumns(db)
   // 12-07 202 阻塞修复（A 方案）：listRecords 的 ORDER BY import_month DESC, id ASC

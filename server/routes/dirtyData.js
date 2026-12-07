@@ -1,0 +1,292 @@
+/**
+ * 竞对保障·数据不一致清理——路由层（设计 §3.2 路由清单 + §7.1 提醒设置补充）。
+ *
+ * 权限判据（07 判据表）：
+ * - 处理反馈 = 业务记录一次性处理 → editRecord（先例：巡检失败组处理反馈）
+ * - 重置后门 → requireAdmin（项目硬编码惯例）
+ * - 拉取/配置/账号/映射/提醒设置 = 配置资产 → manageTags
+ * - Excel 手动上传导入 → import（00:21 拍板恢复的备用通道）
+ *
+ * 形态对齐 patrolEmailIngestion.route.js 先例：脱敏回显、审计、POST/PUT body 白名单。
+ */
+import { requirePermission, requireAdmin } from '../middleware.js'
+import { logAuditFromRequest } from '../audit.js'
+import {
+  buildDirtyStats,
+  getDirtyRecord,
+  listDirtyRecords,
+  markDirtyRecordStatus,
+  readDirtyEmailConfig,
+  readDirtyLatestPushedAt,
+  readDirtyReportConfig,
+  readDirtyTypeProductMap,
+  readDirtyWatchedAccounts,
+  resetDirtyRecordToPending,
+  saveDirtyEmailConfig,
+  saveDirtyReportConfig,
+  saveDirtyTypeProductMap,
+  saveDirtyWatchedAccounts,
+} from '../dirtyDataRepository.js'
+import {
+  readDirtyIngestionState,
+  runDirtyDataEmailIngestion,
+  parseDirtyXlsx,
+} from '../dirtyDataEmailIngestion.js'
+import {
+  readDirtyReportState,
+  sendDirtyReport,
+} from '../dirtyDataReportScheduler.js'
+import { insertDirtyRecords } from '../dirtyDataRepository.js'
+import { logAudit } from '../audit.js'
+
+/** 处理状态白名单（不可改判状态机的三态，pending 不可直接 PATCH）。 */
+const DIRTY_FEEDBACK_STATUSES = /** @type {const} */ (['ignored', 'cleaned', 'uncleanable'])
+
+/** xlsx 导入文件大小上限（对齐巡检邮件附件同量级，防超大附件炸内存）。 */
+const DIRTY_IMPORT_MAX_BYTES = 20 * 1024 * 1024
+
+/**
+ * @param {import('fastify').FastifyInstance} app
+ */
+export function registerDirtyDataRoutes(app) {
+  // ============================================================ 查询（view）
+  app.get('/api/dirty-data/records', { preHandler: requirePermission('view') }, async (request) => {
+    const q = /** @type {Record<string, string>} */ (request.query || {})
+    return listDirtyRecords({
+      product: q.product,
+      status: q.status,
+      priority: q.priority,
+      page: Number(q.page) || 1,
+      pageSize: Number(q.pageSize) || 20,
+    })
+  })
+
+  app.get('/api/dirty-data/records/:id', { preHandler: requirePermission('view') }, async (request, reply) => {
+    const { id } = /** @type {{ id: string }} */ (request.params)
+    const record = getDirtyRecord(Number(id))
+    if (!record) return reply.code(404).send({ error: '记录不存在' })
+    return { record }
+  })
+
+  app.get('/api/dirty-data/stats', { preHandler: requirePermission('view') }, async () => {
+    const stats = buildDirtyStats()
+    return { stats, latestPushedAt: readDirtyLatestPushedAt() }
+  })
+
+  // ============================================================ 处理反馈（editRecord）
+  app.patch(
+    '/api/dirty-data/records/:id/status',
+    { preHandler: requirePermission('editRecord') },
+    async (request, reply) => {
+      const { id } = /** @type {{ id: string }} */ (request.params)
+      const body = /** @type {{ status?: string, comment?: string }} */ (request.body || {})
+      if (!/** @type {any} */ (DIRTY_FEEDBACK_STATUSES).includes(body.status)) {
+        return reply.code(400).send({ error: 'status 仅支持 ignored / cleaned / uncleanable' })
+      }
+      const updated = markDirtyRecordStatus(Number(id), /** @type {any} */ (body.status), request.user?.username || '')
+      if (!updated) {
+        // 非 pending（已反馈）或不存在——不可改判状态机（设计 §3.2：唯一回边是 admin reset）
+        const record = getDirtyRecord(Number(id))
+        if (!record) return reply.code(404).send({ error: '记录不存在' })
+        return reply.code(409).send({ error: `该记录已反馈为「${record.status}」，不可改判；如需修正请联系管理员重置` })
+      }
+      logAuditFromRequest(request, 'competitor_dirty.record_status_update', {
+        id: Number(id), status: body.status,
+      })
+      return { record: getDirtyRecord(Number(id)) }
+    },
+  )
+
+  // ============================================================ admin 重置后门
+  app.post(
+    '/api/dirty-data/records/:id/reset',
+    { preHandler: requireAdmin() },
+    async (request, reply) => {
+      const { id } = /** @type {{ id: string }} */ (request.params)
+      const reset = resetDirtyRecordToPending(Number(id))
+      if (!reset) {
+        const record = getDirtyRecord(Number(id))
+        if (!record) return reply.code(404).send({ error: '记录不存在' })
+        return reply.code(409).send({ error: '该记录已是待处理状态，无需重置' })
+      }
+      logAuditFromRequest(request, 'competitor_dirty.record_reset', { id: Number(id) })
+      return { record: getDirtyRecord(Number(id)) }
+    },
+  )
+
+  // ============================================================ 邮件拉取（manageTags）
+  app.get('/api/dirty-data/email-status', { preHandler: requirePermission('view') }, async () => {
+    const c = readDirtyEmailConfig()
+    return {
+      enabled: c.enabled,
+      state: readDirtyIngestionState(),
+    }
+  })
+
+  app.post('/api/dirty-data/email-ingestion/fetch', { preHandler: requirePermission('manageTags') }, async (request, reply) => {
+    const body = /** @type {{ force?: boolean }} */ (request.body || {})
+    const result = await runDirtyDataEmailIngestion({ trigger: 'manual', force: body.force === true })
+    logAuditFromRequest(request, 'competitor_dirty.email_fetch', {
+      trigger: 'manual', force: body.force === true,
+      inserted: result.totalInserted, skipped: result.totalSkipped, matchedMails: result.matchedMails,
+    })
+    return result
+  })
+
+  // ============================================================ IMAP 配置（manageTags；GET 脱敏 view）
+  app.get('/api/dirty-data/email-config', { preHandler: requirePermission('view') }, async () => {
+    const c = readDirtyEmailConfig()
+    return {
+      enabled: c.enabled,
+      imapHost: c.imapHost,
+      imapPort: c.imapPort,
+      imapTls: c.imapTls,
+      imapUser: c.imapUser.replace(/^(.).*(@.*)$/, '$1***$2'),
+      subjectKeyword: c.subjectKeyword,
+      authCodeConfigured: Boolean(c.imapAuthCode),
+    }
+  })
+
+  app.post('/api/dirty-data/email-config', { preHandler: requirePermission('manageTags') }, async (request, reply) => {
+    const body = /** @type {{ enabled?: boolean, imapHost?: string, imapPort?: number, imapTls?: boolean, imapUser?: string, imapAuthCode?: string, subjectKeyword?: string }} */ (request.body || {})
+    const prev = readDirtyEmailConfig()
+    const next = {
+      ...prev,
+      enabled: body.enabled === true,
+      imapHost: typeof body.imapHost === 'string' && body.imapHost.trim() ? body.imapHost.trim() : prev.imapHost,
+      imapPort: Number(body.imapPort) > 0 ? Number(body.imapPort) : prev.imapPort,
+      imapTls: body.imapTls !== false,
+      imapUser: typeof body.imapUser === 'string' && body.imapUser.trim() ? body.imapUser.trim() : prev.imapUser,
+      // 授权码：填写则更新，留空/不传则保留原值（对齐巡检 PUT config 先例）
+      imapAuthCode: typeof body.imapAuthCode === 'string' && body.imapAuthCode.trim() ? body.imapAuthCode.trim() : prev.imapAuthCode,
+      subjectKeyword: typeof body.subjectKeyword === 'string' && body.subjectKeyword.trim() ? body.subjectKeyword.trim() : prev.subjectKeyword,
+    }
+    saveDirtyEmailConfig(next)
+    logAuditFromRequest(request, 'competitor_dirty.email_config_update', {
+      enabledChanged: prev.enabled !== next.enabled,
+      hostChanged: prev.imapHost !== next.imapHost,
+      authCodeChanged: next.imapAuthCode !== prev.imapAuthCode,
+      subjectKeyword: next.subjectKeyword,
+    })
+    return {
+      config: {
+        enabled: next.enabled,
+        imapHost: next.imapHost,
+        imapPort: next.imapPort,
+        imapTls: next.imapTls,
+        imapUser: next.imapUser.replace(/^(.).*(@.*)$/, '$1***$2'),
+        subjectKeyword: next.subjectKeyword,
+        authCodeConfigured: Boolean(next.imapAuthCode),
+      },
+    }
+  })
+
+  // ============================================================ 关注账号（manageTags）
+  app.get('/api/dirty-data/watched-accounts', { preHandler: requirePermission('view') }, async () => {
+    return readDirtyWatchedAccounts()
+  })
+
+  app.post('/api/dirty-data/watched-accounts', { preHandler: requirePermission('manageTags') }, async (request) => {
+    const body = /** @type {{ high?: string[], medium?: string[], low?: string[] }} */ (request.body || {})
+    const prev = readDirtyWatchedAccounts()
+    const next = {
+      high: Array.isArray(body.high) ? body.high.map(String) : prev.high,
+      medium: Array.isArray(body.medium) ? body.medium.map(String) : prev.medium,
+      low: Array.isArray(body.low) ? body.low.map(String) : prev.low,
+    }
+    saveDirtyWatchedAccounts(next)
+    logAuditFromRequest(request, 'competitor_dirty.watched_accounts_update', {
+      highCount: next.high.length, mediumCount: next.medium.length, lowCount: next.low.length,
+    })
+    return next
+  })
+
+  // ============================================================ 类型→产品映射（manageTags）
+  app.get('/api/dirty-data/type-product-map', { preHandler: requirePermission('view') }, async () => {
+    return readDirtyTypeProductMap()
+  })
+
+  app.post('/api/dirty-data/type-product-map', { preHandler: requirePermission('manageTags') }, async (request) => {
+    const body = /** @type {Record<string, string>} */ (request.body || {})
+    // 过滤掉版本类保留键（meta 存储自带 version/updatedAt，读取端已剥）
+    const clean = {}
+    for (const [k, v] of Object.entries(body)) {
+      if (k === 'version' || k === 'updatedAt') continue
+      if (typeof v === 'string') clean[k] = v
+    }
+    saveDirtyTypeProductMap(clean)
+    logAuditFromRequest(request, 'competitor_dirty.type_product_map_update', { entries: Object.keys(clean).length })
+    return readDirtyTypeProductMap()
+  })
+
+  // ============================================================ 提醒设置（§7.1：enabled/收件组/通道/includeQuiet + 发送测试）
+  app.get('/api/dirty-data/report-config', { preHandler: requirePermission('view') }, async () => {
+    return {
+      config: readDirtyReportConfig(),
+      state: readDirtyReportState(),
+    }
+  })
+
+  app.post('/api/dirty-data/report-config', { preHandler: requirePermission('manageTags') }, async (request) => {
+    const body = /** @type {{ enabled?: boolean, groupIds?: string[], channelId?: string, includeQuiet?: boolean }} */ (request.body || {})
+    const prev = readDirtyReportConfig()
+    const next = {
+      enabled: body.enabled === true,
+      groupIds: Array.isArray(body.groupIds) ? body.groupIds.map(String) : prev.groupIds,
+      channelId: typeof body.channelId === 'string' ? body.channelId : prev.channelId,
+      includeQuiet: body.includeQuiet !== false,
+    }
+    saveDirtyReportConfig(next)
+    logAuditFromRequest(request, 'competitor_dirty.report_config_update', {
+      enabledChanged: prev.enabled !== next.enabled,
+      groupCount: next.groupIds.length,
+      channelId: next.channelId,
+      includeQuiet: next.includeQuiet,
+    })
+    return { config: readDirtyReportConfig() }
+  })
+
+  app.post('/api/dirty-data/report-config/send-test', { preHandler: requirePermission('manageTags') }, async (request) => {
+    const result = await sendDirtyReport({ trigger: 'manual' })
+    logAuditFromRequest(request, 'competitor_dirty.report_send_test', {
+      ok: result.ok, skipped: result.skipped, error: result.error,
+    })
+    return result
+  })
+
+  // ============================================================ Excel 手动上传导入（import；00:21 拍板备用通道）
+  app.post(
+    '/api/dirty-data/import',
+    { preHandler: requirePermission('import'), bodyLimit: DIRTY_IMPORT_MAX_BYTES },
+    async (request, reply) => {
+      // base64 xlsx（对齐项目 bodyLimit JSON 形态，免 multipart 依赖——前端 XLSX.read 同包解析上传）
+      const body = /** @type {{ fileBase64?: string, filename?: string }} */ (request.body || {})
+      if (typeof body.fileBase64 !== 'string' || !body.fileBase64) {
+        return reply.code(400).send({ error: '缺少 fileBase64（xlsx 文件 base64）' })
+      }
+      const buffer = Buffer.from(body.fileBase64, 'base64')
+      if (buffer.length === 0) return reply.code(400).send({ error: '文件内容为空' })
+      if (buffer.length > DIRTY_IMPORT_MAX_BYTES) {
+        return reply.code(400).send({ error: `文件超过 ${Math.round(DIRTY_IMPORT_MAX_BYTES / 1024 / 1024)}MB 上限` })
+      }
+      if (!/\.xlsx?$/i.test(String(body.filename || ''))) {
+        return reply.code(400).send({ error: '仅支持 xlsx 文件' })
+      }
+      const records = await parseDirtyXlsx(buffer)
+      if (records.length === 0) return reply.code(400).send({ error: '未解析到数据行（首 sheet 为空）' })
+      const result = insertDirtyRecords(records, {
+        pushedAt: new Date().toISOString(),
+        trigger: 'manual_upload',
+      })
+      logAudit({
+        username: request.user?.username || 'unknown',
+        action: 'competitor_dirty.manual_import',
+        detail: {
+          filename: String(body.filename || ''), trigger: 'manual_upload',
+          inserted: result.inserted, skipped: result.skipped, total: result.total,
+        },
+      })
+      return result
+    },
+  )
+}

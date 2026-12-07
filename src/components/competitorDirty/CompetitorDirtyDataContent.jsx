@@ -1,0 +1,832 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Button, Drawer, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd'
+import { CopyOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
+import { useAppMessage } from '../../hooks/useAppMessage.js'
+import { useAuth } from '../../context/AuthContext.jsx'
+import { apiFetch } from '../../lib/apiClient.js'
+import { formatLocalDateTimeSec } from '../../lib/dateTimeDisplay.js'
+import FieldLabel from '../FieldLabel.jsx'
+import { paginationShowTotal } from '../../lib/paginationTotal.js'
+
+/**
+ * 竞对保障 · 数据不一致清理（docs/DESIGN-竞对保障数据不一致清理.md）。
+ *
+ * 结构：页头（标题+最新数据时间+操作按钮组）→ 产品 Tabs（映射驱动）→ 统计卡片×5（点击联动状态筛选）
+ *   → 列表（优先级色点 | 资源池 | group | type | resid | resname | reason | 账号 | 操作）→ 详情抽屉（六组+四态）。
+ *
+ * 权限（07 判据表）：处理反馈=editRecord（can 门控三操作按钮）；拉取/配置=manageTags；
+ *   导入备用通道=import；admin reset 后门=前端按 role==='admin' 显示（后端 requireAdmin 硬门控）。
+ *
+ * 色彩一色一义（00:03 拍板）：橙=无法清理（全站唯一保留）；红=缺失/已删除（抽屉四态）；
+ *   绿=已清理/存在；灰=不予处理/不适用。
+ */
+
+/** 处理状态展示（列表操作列 + 抽屉头部标签同色语义）。 */
+const STATUS_META = {
+  pending: { label: '待处理', color: '' },
+  ignored: { label: '不予处理', color: 'default' },
+  cleaned: { label: '已清理', color: 'green' },
+  uncleanable: { label: '无法清理', color: 'orange' },
+}
+
+const PRIORITY_META = {
+  high: { label: '高', color: '#d4380d' },
+  medium: { label: '中', color: '#d48806' },
+  low: { label: '低', color: '#4e5969' },
+}
+
+/** 21 底层清单（设计 §4.4 组3；neutron 三底层带可用区列）。 */
+const UNDERLAY_KEYS = [
+  'bcop_openstack', 'sc_core', 'sc_core_bell', 'sc_core_tianchi', 'sc_ns', 'sc_ns_bell',
+  'sc_ns_tianchi', 'sc_acc', 'sc_fcc', 'sc_fcc_bell', 'sc_fcc_nat', 'neutron_bell',
+  'neutron_ruijie', 'neutron_tianchi', 'nat', 'nfv', 'nfv_vpn', 'dedicatedconnection',
+  'tr', 'customer', 'zy_device',
+]
+const UNDERLAY_AZ = { neutron_bell: 'neutron_az_bell', neutron_ruijie: 'neutron_az_ruijie', neutron_tianchi: 'neutron_az_tianchi' }
+
+const DEFAULT_TYPE_PRODUCT_MAP = {
+  安全组: '虚拟私有云', 网络: '虚拟私有云', 路由器: '虚拟私有云', port: '虚拟私有云', 子网: '虚拟私有云',
+  对等连接: '虚拟私有云', az_connections: '虚拟私有云',
+  共享带宽: '弹性公网IP', QOS: '弹性公网IP', QOS_POLICY: '弹性公网IP', 独立带宽: '弹性公网IP', fip_dummy: '弹性公网IP',
+  专线: '云组网',
+}
+
+/** 产品 tab 顺序（映射驱动 + 其他兜底）。 */
+const PRODUCT_TABS = ['虚拟私有云', '弹性公网IP', '云组网', '其他']
+
+/**
+ * 四态值渲染（23:52 拍板）：1=绿 pill；0/deleted=1=红 pill（缺失/已删除文字区分）；-1=浅灰 —；None=—。
+ * 取值来自 xlsx raw_json：数字 1/0/-1 与字符串化 '1'/'0'/'-1' 混合，统一先 Number 归一。
+ * @param {number | string | null | undefined} value
+ * @param {{ deleted?: number | string | null | undefined }} ctx
+ */
+function renderQuadState(value, ctx = {}) {
+  const num = (x) => (x === null || x === undefined || x === '' ? null : Number(x))
+  const v = num(value)
+  if (v === 1) return <Tag color="green">存在</Tag>
+  if (v === 0) return num(ctx.deleted) === 1
+    ? <Tag color="red">已删除</Tag>
+    : <Tag color="red">缺失</Tag>
+  if (v === -1) return <span className="text-ink-400">—</span>
+  return <span className="text-ink-400">—</span> // null/undefined/空 = None
+}
+
+/** 组1/2/4 的键值行渲染（英文键原样，23:50 拍板）。 */
+function KV({ k, raw }) {
+  const v = raw?.[k]
+  const text = v === null || v === undefined || v === '' ? '—' : String(v)
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-1">
+      <span className="shrink-0 text-xs text-ink-500">{k}</span>
+      <span className="min-w-0 break-all text-right text-xs text-ink-700">{text}</span>
+    </div>
+  )
+}
+
+export default function CompetitorDirtyDataContent() {
+  const message = useAppMessage()
+  const { can, user } = useAuth()
+  const canEdit = can('editRecord')
+  const canManage = can('manageTags')
+  const canImport = can('import')
+  const isAdmin = user?.role === 'admin'
+
+  // 数据态
+  const [loading, setLoading] = useState(false)
+  const [records, setRecords] = useState([])
+  const [total, setTotal] = useState(0)
+  const [stats, setStats] = useState(null)
+  const [latestPushedAt, setLatestPushedAt] = useState('')
+  const [typeProductMap, setTypeProductMap] = useState(DEFAULT_TYPE_PRODUCT_MAP)
+
+  // 筛选态
+  const [product, setProduct] = useState('虚拟私有云')
+  const [status, setStatus] = useState('') // 空=全部
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+
+  // 抽屉/弹窗
+  const [detailId, setDetailId] = useState(null)
+  const [detail, setDetail] = useState(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [showAllUnderlays, setShowAllUnderlays] = useState(false)
+  const [fetching, setFetching] = useState(false)
+  const [watchedOpen, setWatchedOpen] = useState(false)
+  const [imapOpen, setImapOpen] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importing, setImporting] = useState(false)
+
+  // 弹窗表单态
+  const [watched, setWatched] = useState({ high: [], medium: [], low: [] })
+  const [watchedInput, setWatchedInput] = useState({ high: '', medium: '', low: '' })
+  const [imapForm] = Form.useForm()
+  const [reportForm] = Form.useForm()
+  const [mailGroups, setMailGroups] = useState([])
+  const [mailChannels, setMailChannels] = useState([])
+
+  const loadList = useCallback(async () => {
+    setLoading(true)
+    try {
+      const params = new URLSearchParams({ product, page: String(page), pageSize: String(pageSize) })
+      if (status) params.set('status', status)
+      const data = await apiFetch(`/api/dirty-data/records?${params.toString()}`)
+      setRecords(data?.items || [])
+      setTotal(data?.total || 0)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载列表失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [product, status, page, pageSize, message])
+
+  const loadStats = useCallback(async () => {
+    try {
+      const data = await apiFetch('/api/dirty-data/stats')
+      setStats(data?.stats || null)
+      setLatestPushedAt(data?.latestPushedAt || '')
+    } catch {
+      // stats 失败不阻塞列表（卡片显示 —）
+    }
+  }, [])
+
+  useEffect(() => { loadList() }, [loadList])
+  useEffect(() => { loadStats() }, [loadStats])
+
+  // 刷新映射（tab 按最新配置驱动）
+  useEffect(() => {
+    apiFetch('/api/dirty-data/type-product-map')
+      .then((map) => { if (map && typeof map === 'object' && Object.keys(map).length > 0) setTypeProductMap(map) })
+      .catch(() => {})
+  }, [])
+
+  const refreshAll = () => { loadList(); loadStats() }
+
+  // ============================================================ 处理反馈（editRecord，二次确认）
+  const doFeedback = (record, nextStatus) => {
+    const label = STATUS_META[nextStatus].label
+    Modal.confirm({
+      title: `确认标记为「${label}」？`,
+      content: '此操作不可撤销（唯一回边是管理员重置）。',
+      okText: '确认',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await apiFetch(`/api/dirty-data/records/${record.id}/status`, {
+            method: 'PATCH', body: JSON.stringify({ status: nextStatus }),
+          })
+          message.success(`已标记为「${label}」`)
+          refreshAll()
+          if (detailId === record.id) loadDetail(record.id)
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : '操作失败')
+        }
+      },
+    })
+  }
+
+  const doReset = (record) => {
+    Modal.confirm({
+      title: '重置为待处理？',
+      content: '将清空处理人与处理时间，记录回到待处理状态。',
+      okText: '重置',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await apiFetch(`/api/dirty-data/records/${record.id}/reset`, { method: 'POST', body: '{}' })
+          message.success('已重置为待处理')
+          refreshAll()
+          if (detailId === record.id) loadDetail(record.id)
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : '重置失败')
+        }
+      },
+    })
+  }
+
+  // ============================================================ 详情抽屉
+  const loadDetail = async (id) => {
+    setDetailLoading(true)
+    try {
+      const data = await apiFetch(`/api/dirty-data/records/${id}`)
+      setDetail(data?.record || null)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载详情失败')
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  const openDetail = (record) => {
+    setDetailId(record.id)
+    setShowAllUnderlays(false)
+    setDetail(null)
+    loadDetail(record.id)
+  }
+
+  const underlayRows = useMemo(() => {
+    if (!detail?.raw) return []
+    const raw = detail.raw
+    return UNDERLAY_KEYS.map((key) => ({
+      key,
+      exists: raw[`is_${key}`],
+      used: raw[`is_${key}_used`],
+      deleted: raw[`is_${key}_deleted`],
+      createTime: raw[`${key}_create_time`],
+      az: UNDERLAY_AZ[key] ? raw[UNDERLAY_AZ[key]] : null,
+    }))
+  }, [detail])
+
+  /** 有值底层 = 任一字段非 -1/None/空（默认只显示这些，开关展开全部）。 */
+  const visibleUnderlays = useMemo(() => {
+    if (showAllUnderlays) return underlayRows
+    return underlayRows.filter((r) => {
+      const has = (v) => v !== null && v !== undefined && v !== '' && v !== -1 && v !== '-1'
+      return has(r.exists) || has(r.used) || has(r.deleted) || has(r.createTime) || has(r.az)
+    })
+  }, [underlayRows, showAllUnderlays])
+
+  const copyRaw = async () => {
+    if (!detail) return
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(detail.raw, null, 2))
+      message.success('已复制原始字段（raw_json）')
+    } catch {
+      message.error('复制失败（浏览器剪贴板不可用）')
+    }
+  }
+
+  // ============================================================ 手动拉取（manageTags）
+  const doFetch = async (force) => {
+    setFetching(true)
+    try {
+      const data = await apiFetch('/api/dirty-data/email-ingestion/fetch', {
+        method: 'POST', body: JSON.stringify({ force }),
+      })
+      const { matchedMails, totalInserted, totalSkipped } = data || {}
+      if (matchedMails === 0) {
+        message.warning('未拉取到主题命中的邮件（当天窗口）')
+      } else {
+        message.success(`拉取 ${matchedMails} 封邮件：新增 ${totalInserted} 条，去重跳过 ${totalSkipped} 条`)
+      }
+      refreshAll()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '拉取失败')
+    } finally {
+      setFetching(false)
+    }
+  }
+
+  // ============================================================ 关注账号弹窗（三组可维护，01:05 拍板）
+  const openWatched = async () => {
+    try {
+      const data = await apiFetch('/api/dirty-data/watched-accounts')
+      setWatched({ high: data?.high || [], medium: data?.medium || [], low: data?.low || [] })
+      setWatchedInput({ high: '', medium: '', low: '' })
+      setWatchedOpen(true)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载关注账号失败')
+    }
+  }
+
+  const doSaveWatched = async () => {
+    try {
+      const data = await apiFetch('/api/dirty-data/watched-accounts', {
+        method: 'POST', body: JSON.stringify(watched),
+      })
+      setWatched({ high: data?.high || [], medium: data?.medium || [], low: data?.low || [] })
+      message.success('关注账号已保存（优先级即时生效）')
+      refreshAll()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存失败')
+    }
+  }
+
+  const addWatched = (group) => {
+    const name = String(watchedInput[group] || '').trim()
+    if (!name) return
+    if (watched[group].includes(name)) { message.warning('该账号已在组内'); return }
+    // 跨组冲突检测（设计 §4.5：前端保存时提示；判定取更高）
+    const otherGroups = ['high', 'medium', 'low'].filter((g) => g !== group)
+    const conflict = otherGroups.find((g) => watched[g].includes(name))
+    if (conflict) {
+      message.warning(`账号已存在于「${group === 'high' ? '高' : group === 'medium' ? '中' : '低'}」之外的其他组（判定取更高），建议先从原组删除`)
+      return
+    }
+    setWatched((prev) => ({ ...prev, [group]: [...prev[group], name] }))
+    setWatchedInput((prev) => ({ ...prev, [group]: '' }))
+  }
+
+  const removeWatched = (group, name) => {
+    setWatched((prev) => ({ ...prev, [group]: prev[group].filter((n) => n !== name) }))
+  }
+
+  // ============================================================ IMAP 配置弹窗
+  const openImap = async () => {
+    try {
+      const data = await apiFetch('/api/dirty-data/email-config')
+      imapForm.setFieldsValue({
+        enabled: data?.enabled === true,
+        imapHost: data?.imapHost || '',
+        imapPort: data?.imapPort || 993,
+        imapTls: data?.imapTls !== false,
+        imapUser: data?.imapUser || '',
+        imapAuthCode: '',
+        subjectKeyword: data?.subjectKeyword || '竞品账号不一致数据',
+      })
+      setImapOpen(true)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载 IMAP 配置失败')
+    }
+  }
+
+  const doSaveImap = async () => {
+    const values = await imapForm.validateFields()
+    try {
+      await apiFetch('/api/dirty-data/email-config', { method: 'POST', body: JSON.stringify(values) })
+      message.success('IMAP 配置已保存')
+      setImapOpen(false)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存失败')
+    }
+  }
+
+  // ============================================================ 提醒设置弹窗（§7.1）
+  const openReport = async () => {
+    try {
+      const [configRes, mailRes] = await Promise.all([
+        apiFetch('/api/dirty-data/report-config'),
+        apiFetch('/api/mail/status'),
+      ])
+      setMailGroups(mailRes?.groups || [])
+      setMailChannels(mailRes?.channels || [])
+      reportForm.setFieldsValue({
+        enabled: configRes?.config?.enabled === true,
+        groupIds: configRes?.config?.groupIds || [],
+        channelId: configRes?.config?.channelId || '',
+        includeQuiet: configRes?.config?.includeQuiet !== false,
+      })
+      setReportOpen(true)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载提醒设置失败')
+    }
+  }
+
+  const doSaveReport = async () => {
+    const values = await reportForm.validateFields()
+    try {
+      await apiFetch('/api/dirty-data/report-config', { method: 'POST', body: JSON.stringify(values) })
+      message.success('提醒设置已保存')
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存失败')
+    }
+  }
+
+  const doSendTest = async () => {
+    try {
+      const data = await apiFetch('/api/dirty-data/report-config/send-test', { method: 'POST', body: '{}' })
+      if (data?.ok) {
+        message.success(data?.skipped === 'quiet' ? '今日已全部处理完（平静日跳过发送）' : '测试邮件已发送')
+      } else {
+        message.error(`发送失败：${data?.error || '未知错误'}`)
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '发送失败')
+    }
+  }
+
+  // ============================================================ 导入弹窗（备用通道，import 权限）
+  const doImport = async (file) => {
+    setImporting(true)
+    try {
+      const XLSX = await import('xlsx')
+      const buf = await file.arrayBuffer()
+      const wb = XLSX.read(buf, { type: 'array' })
+      const first = wb.SheetNames[0]
+      if (!first) throw new Error('文件无工作表')
+      const sheet = wb.Sheets[first]
+      const rows = XLSX.utils.sheet_to_json(sheet, { defval: null, raw: false })
+      if (!rows.length) throw new Error('首 sheet 无数据行')
+      const base64 = btoa(String.fromCharCode(...new Uint8Array(buf)))
+      const data = await apiFetch('/api/dirty-data/import', {
+        method: 'POST',
+        body: JSON.stringify({ fileBase64: base64, filename: file.name }),
+      })
+      message.success(`导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条`)
+      setImportOpen(false)
+      refreshAll()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导入失败')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  // ============================================================ 统计卡片（点击→状态筛选联动）
+  const currentProductStats = useMemo(() => {
+    if (!stats) return null
+    if (product === '全部') return stats.statusTotal
+    return stats.byProduct[product] || { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
+  }, [stats, product])
+
+  const statCards = [
+    { key: '', label: '总数', value: currentProductStats ? (currentProductStats.pending + currentProductStats.ignored + currentProductStats.cleaned + currentProductStats.uncleanable) : null, color: '#1f2329' },
+    { key: 'pending', label: '待处理', value: currentProductStats?.pending, color: '#165dff' },
+    { key: 'ignored', label: '不予处理', value: currentProductStats?.ignored, color: '#86909c' },
+    { key: 'cleaned', label: '已清理', value: currentProductStats?.cleaned, color: '#52c41a' },
+    { key: 'uncleanable', label: '无法清理', value: currentProductStats?.uncleanable, color: '#d48806' },
+  ]
+
+  // ============================================================ 列表列
+  /** @type {import('antd').TableColumnsType<any>} */
+  const columns = [
+    {
+      title: '优先级', dataIndex: 'priority', key: 'priority', width: 80,
+      render: (v) => {
+        const m = PRIORITY_META[v] || PRIORITY_META.low
+        return <span style={{ color: m.color, fontWeight: 600 }}>{m.label}</span>
+      },
+    },
+    { title: '资源池', dataIndex: 'pool_name', key: 'pool_name', width: 120, ellipsis: true, render: (v) => v || '—' },
+    { title: 'group', dataIndex: 'group', key: 'group', width: 70, render: (v) => v || '—' },
+    { title: '资源类型', dataIndex: 'type', key: 'type', width: 100, ellipsis: true, render: (v) => v || '—' },
+    {
+      title: '资源 ID', dataIndex: 'resid', key: 'resid', width: 150, ellipsis: true,
+      render: (v, r) => (
+        <button type="button" className="!p-0 text-left text-[#165dff] hover:underline" onClick={() => openDetail(r)}>
+          {v || '—'}
+        </button>
+      ),
+    },
+    { title: '资源名称', dataIndex: 'resname', key: 'resname', width: 150, ellipsis: true, render: (v) => v || '—' },
+    { title: '原因', dataIndex: 'reason', key: 'reason', width: 200, ellipsis: true, render: (v) => v || '—' },
+    { title: '账号名称', dataIndex: 'user_name', key: 'user_name', width: 160, ellipsis: true, render: (v) => v || '—' },
+    {
+      title: '操作', key: 'actions', width: 200, fixed: 'right',
+      render: (r) => {
+        if (r.status === 'pending') {
+          if (!canEdit) return <Tag>待处理</Tag>
+          return (
+            <Space size={4}>
+              <Button type="link" size="small" className="!px-0" onClick={() => doFeedback(r, 'ignored')}>不予修复</Button>
+              <Button type="link" size="small" className="!px-0" onClick={() => doFeedback(r, 'cleaned')}>已清理</Button>
+              <Button type="link" size="small" className="!px-0" style={{ color: '#d48806' }} onClick={() => doFeedback(r, 'uncleanable')}>无法清理</Button>
+            </Space>
+          )
+        }
+        const m = STATUS_META[r.status] || STATUS_META.pending
+        const time = r.status_updated_at ? formatLocalDateTimeSec(r.status_updated_at) : ''
+        return (
+          <Space size={4}>
+            <Tag color={m.color}>{m.label}</Tag>
+            {r.status_updated_by ? <span className="text-xs text-ink-500">{r.status_updated_by}{time ? ` · ${time}` : ''}</span> : null}
+            {isAdmin && (
+              <Popconfirm title="重置为待处理？（清空处理人/时间）" onConfirm={() => doReset(r)}>
+                <Button type="link" size="small" className="!px-0">重置</Button>
+              </Popconfirm>
+            )}
+          </Space>
+        )
+      },
+    },
+  ]
+
+  return (
+    <div className="space-y-4">
+      <div className="page-card">
+        {/* 页头 */}
+        <div className="page-card-header">
+          <div className="min-w-0">
+            <div className="page-card-title">竞对保障 · 数据不一致清理</div>
+            <div className="mt-1 text-xs text-ink-500">
+              {latestPushedAt
+                ? `最新数据时间：${formatLocalDateTimeSec(latestPushedAt) || latestPushedAt} · 来源：每日 18:00 自动拉取「竞品账号不一致数据」邮件`
+                : '暂无数据 · 等待邮件拉取或手动导入'}
+            </div>
+          </div>
+          <Space wrap>
+            {canManage && (
+              <>
+                <Popconfirm
+                  title="手动拉取当天的邮件？"
+                  onConfirm={() => doFetch(false)}
+                >
+                  <Button icon={<ReloadOutlined />} loading={fetching}>手动拉取</Button>
+                </Popconfirm>
+                <Tooltip title="拉取窗口扩为昨天+今天（补漏前一天邮件，去重键兜底重复）">
+                  <Button loading={fetching} onClick={() => doFetch(true)}>补拉前一天</Button>
+                </Tooltip>
+              </>
+            )}
+            {canImport && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>导入(备用)</Button>}
+            {canManage && <Button onClick={openWatched}>关注的账号</Button>}
+            {canManage && <Button onClick={openImap}>IMAP 配置</Button>}
+            {canManage && <Button onClick={openReport}>提醒设置</Button>}
+          </Space>
+        </div>
+
+        {/* 产品 Tabs（映射驱动 + 其他兜底） */}
+        <Tabs
+          className="!mt-2"
+          activeKey={product}
+          onChange={(key) => { setProduct(key); setPage(1); setStatus('') }}
+          items={PRODUCT_TABS.map((p) => ({
+            key: p,
+            label: p === '其他'
+              ? '其他（未映射类型）'
+              : `${p}（${stats ? (stats.byProduct[p]?.pending || 0) + (stats.byProduct[p]?.ignored || 0) + (stats.byProduct[p]?.cleaned || 0) + (stats.byProduct[p]?.uncleanable || 0) : '—'}）`,
+          }))}
+        />
+
+        {/* 统计卡片×5（点击→状态筛选联动） */}
+        <div className="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+          {statCards.map((c) => (
+            <button
+              key={c.label}
+              type="button"
+              onClick={() => { setStatus(c.key); setPage(1) }}
+              className={`rounded-lg border p-3 text-left transition-colors ${status === c.key ? 'border-[#165dff] bg-blue-50/50' : 'border-line-100 bg-white hover:border-[#165dff]/40'}`}
+            >
+              <div className="text-xs text-ink-500">{c.label}</div>
+              <div className="mt-1 text-xl font-semibold" style={{ color: c.color }}>
+                {c.value ?? '—'}
+              </div>
+            </button>
+          ))}
+        </div>
+
+        {/* 状态筛选提示条 */}
+        {status && (
+          <div className="mt-2 flex items-center gap-2">
+            <span className="text-xs text-ink-500">状态筛选：</span>
+            <Tag closable onClose={() => { setStatus(''); setPage(1) }}>
+              {STATUS_META[status]?.label || status}
+            </Tag>
+          </div>
+        )}
+
+        {/* 列表 */}
+        <Table
+          className="!mt-2"
+          rowKey="id"
+          size="small"
+          columns={columns}
+          dataSource={records}
+          loading={loading}
+          scroll={{ x: 1200 }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            pageSizeOptions: [20, 50, 100],
+            onChange: (p, ps) => { setPage(p); setPageSize(ps) },
+            showTotal: paginationShowTotal,
+          }}
+          locale={{ emptyText: <Empty description="当前产品 tab 暂无数据" /> }}
+        />
+      </div>
+
+      {/* 详情抽屉 */}
+      <Drawer
+        open={detailId !== null}
+        onClose={() => setDetailId(null)}
+        size="large"
+        title={
+          detail ? (
+            <Space>
+              <span>{detail.resname || detail.resid || `记录 #${detail.id}`}</span>
+              <Tag color={(STATUS_META[detail.status] || STATUS_META.pending).color}>
+                {(STATUS_META[detail.status] || STATUS_META.pending).label}
+              </Tag>
+            </Space>
+          ) : '详情'
+        }
+        footer={detail && detail.status === 'pending' && canEdit ? (
+          <Space>
+            <Button onClick={() => doFeedback(detail, 'ignored')}>不予修复</Button>
+            <Button type="primary" onClick={() => doFeedback(detail, 'cleaned')}>已清理</Button>
+            <Button danger style={{ color: '#d48806', borderColor: '#d48806' }} onClick={() => doFeedback(detail, 'uncleanable')}>无法清理</Button>
+          </Space>
+        ) : null}
+      >
+        {detailLoading || !detail ? (
+          <div className="py-12 text-center text-ink-400">加载中…</div>
+        ) : (
+          <div className="space-y-4">
+            {/* 组1 资源信息 */}
+            <section>
+              <Typography.Title level={5} className="!m-0 !mb-2">① 资源信息</Typography.Title>
+              <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                {['pool_name', 'region', 'pool_id', 'group', 'type', 'main_type', 'resname', 'resid', 'main_resid', 'parent_type', 'parent_resid', 'op_name'].map((k) => <KV key={k} k={k} raw={detail.raw} />)}
+              </div>
+            </section>
+
+            {/* 组2 巡检与不一致原因 */}
+            <section>
+              <Typography.Title level={5} className="!m-0 !mb-2">② 巡检与不一致原因</Typography.Title>
+              <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                {['check_time', 'check_date', 'min_check_date', 'is_correct', 'is_field_correct', 'reason', 'extra'].map((k) => <KV key={k} k={k} raw={detail.raw} />)}
+              </div>
+            </section>
+
+            {/* 组3 底层状态明细（聚合视图 + 四态） */}
+            <section>
+              <div className="mb-2 flex items-center justify-between">
+                <Typography.Title level={5} className="!m-0">③ 底层状态明细</Typography.Title>
+                <Button type="link" size="small" className="!px-0" onClick={() => setShowAllUnderlays(!showAllUnderlays)}>
+                  {showAllUnderlays ? '只显示有值底层' : '显示全部底层'}
+                </Button>
+              </div>
+              <Table
+                size="small"
+                rowKey="key"
+                columns={[
+                  { title: '底层', dataIndex: 'key', key: 'key', width: 150, render: (v) => <span className="font-mono text-xs">{v}</span> },
+                  { title: '存在', dataIndex: 'exists', key: 'exists', width: 80, render: (v, r) => renderQuadState(v, { deleted: r.deleted }) },
+                  { title: '在用', dataIndex: 'used', key: 'used', width: 80, render: (v) => renderQuadState(v) },
+                  { title: '创建时间', dataIndex: 'createTime', key: 'createTime', render: (v) => v || <span className="text-ink-400">—</span> },
+                  { title: '可用区', dataIndex: 'az', key: 'az', width: 110, render: (v) => v || <span className="text-ink-400">—</span> },
+                ]}
+                dataSource={visibleUnderlays}
+                pagination={false}
+                locale={{ emptyText: '无底层信息' }}
+              />
+            </section>
+
+            {/* 组4 账号与客户 */}
+            <section>
+              <Typography.Title level={5} className="!m-0 !mb-2">④ 账号与客户</Typography.Title>
+              <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                {['user_name', 'user_id', 'customer_name', 'customer_id', 'customer_level', 'cust_tag', 'user_mark', 'is_user_deleted', 'user_create_time', 'user_modify_time', 'tenant_id'].map((k) => <KV key={k} k={k} raw={detail.raw} />)}
+              </div>
+            </section>
+
+            {/* 组5 处理反馈 */}
+            <section>
+              <Typography.Title level={5} className="!m-0 !mb-2">⑤ 处理反馈</Typography.Title>
+              <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                <div className="flex items-baseline justify-between gap-3 py-1">
+                  <span className="shrink-0 text-xs text-ink-500">status</span>
+                  <span className="text-xs">
+                    <Tag color={(STATUS_META[detail.status] || STATUS_META.pending).color}>
+                      {(STATUS_META[detail.status] || STATUS_META.pending).label}
+                    </Tag>
+                  </span>
+                </div>
+                <KV k="status_updated_by" raw={{ status_updated_by: detail.status_updated_by || '—' }} />
+                <KV k="status_updated_at" raw={{ status_updated_at: detail.status_updated_at ? formatLocalDateTimeSec(detail.status_updated_at) : '—' }} />
+                <KV k="来源邮件日期" raw={{ '来源邮件日期': detail.email_date || '—' }} />
+              </div>
+            </section>
+
+            {/* 组6 原始字段全量（折叠） */}
+            <section>
+              <Typography.Title level={5} className="!m-0 !mb-2 flex items-center gap-2">
+                ⑥ 原始字段全量
+                <Button type="text" size="small" icon={<CopyOutlined />} onClick={copyRaw}>复制全部</Button>
+              </Typography.Title>
+              <Typography.Paragraph className="!m-0">
+                <pre className="max-h-80 overflow-auto rounded-lg bg-ink-50 p-3 font-mono text-xs leading-relaxed">
+                  {JSON.stringify(detail.raw, null, 2)}
+                </pre>
+              </Typography.Paragraph>
+            </section>
+          </div>
+        )}
+      </Drawer>
+
+      {/* 关注账号弹窗（三组可维护） */}
+      <Modal
+        open={watchedOpen}
+        title="关注的账号（优先级动态计算，即时生效）"
+        width={640}
+        okText="保存"
+        cancelText="取消"
+        onOk={doSaveWatched}
+        onCancel={() => setWatchedOpen(false)}
+      >
+        <div className="!mt-2 space-y-4">
+          {[
+            { key: 'high', label: '高优先级', color: '#d4380d', hint: '命中即为高' },
+            { key: 'medium', label: '中优先级', color: '#d48806', hint: '命中即为中' },
+            { key: 'low', label: '低优先级', color: '#4e5969', hint: '未列入高/中的账号兜底也是低' },
+          ].map((g) => (
+            <div key={g.key}>
+              <div className="mb-1 flex items-center gap-2">
+                <span className="text-sm font-medium" style={{ color: g.color }}>{g.label}</span>
+                <span className="text-xs text-ink-400">{g.hint}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {watched[g.key].map((name) => (
+                  <Tag key={name} closable onClose={() => removeWatched(g.key, name)}>{name}</Tag>
+                ))}
+                <Input
+                  size="small"
+                  style={{ width: 180 }}
+                  placeholder="输入账号回车添加"
+                  value={watchedInput[g.key]}
+                  onChange={(e) => setWatchedInput((prev) => ({ ...prev, [g.key]: e.target.value }))}
+                  onPressEnter={() => addWatched(g.key)}
+                  onBlur={() => addWatched(g.key)}
+                />
+              </div>
+            </div>
+          ))}
+          <div className="text-xs text-ink-400">判定优先级：高 &gt; 中 &gt; 低；同账号多组出现取更高（保存前请删除原组）。</div>
+        </div>
+      </Modal>
+
+      {/* IMAP 配置弹窗 */}
+      <Modal
+        open={imapOpen}
+        title="IMAP 拉取配置（每日 18:00 自动拉取）"
+        okText="保存"
+        cancelText="取消"
+        onOk={doSaveImap}
+        onCancel={() => setImapOpen(false)}
+      >
+        <Form form={imapForm} layout="vertical" className="!mt-2">
+          <Form.Item label={<FieldLabel required>启用自动拉取</FieldLabel>} name="enabled" valuePropName="checked">
+            <Switch size="small" />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>IMAP 服务器</FieldLabel>} name="imapHost">
+            <Input placeholder="如 imap.chinamobile.com" maxLength={200} />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>端口</FieldLabel>} name="imapPort">
+            <Input type="number" placeholder="993" maxLength={10} />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>TLS</FieldLabel>} name="imapTls" valuePropName="checked">
+            <Switch size="small" />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>账号</FieldLabel>} name="imapUser">
+            <Input placeholder="zhangnan1@cmss.chinamobile.com" maxLength={200} />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>授权码</FieldLabel>} name="imapAuthCode" extra="填写则更新；留空=保留原值（回显永不显示明文）">
+            <Input.Password placeholder="留空不变更" maxLength={200} />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>主题关键词</FieldLabel>} name="subjectKeyword">
+            <Input maxLength={100} />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 提醒设置弹窗（§7.1） */}
+      <Modal
+        open={reportOpen}
+        title="处理提醒邮件设置（落库成功即发）"
+        okText="保存"
+        cancelText="取消"
+        onOk={doSaveReport}
+        onCancel={() => setReportOpen(false)}
+        footer={[
+          <Button key="test" onClick={doSendTest}>发送测试</Button>,
+          <Button key="cancel" onClick={() => setReportOpen(false)}>取消</Button>,
+          <Button key="ok" type="primary" onClick={doSaveReport}>保存</Button>,
+        ]}
+      >
+        <Form form={reportForm} layout="vertical" className="!mt-2">
+          <Form.Item label={<FieldLabel required>启用提醒</FieldLabel>} name="enabled" valuePropName="checked">
+            <Switch size="small" />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>收件人群组</FieldLabel>} name="groupIds" extra="群组在 Settings → 邮件 tab 维护">
+            <Select mode="multiple" placeholder="选择收件人群组" options={mailGroups.map((g) => ({ value: g.id, label: g.name }))} />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>发信通道</FieldLabel>} name="channelId" extra="通道在 Settings → 邮件 tab 维护">
+            <Select placeholder="选择发信通道" allowClear options={mailChannels.map((c) => ({ value: c.id, label: c.name }))} />
+          </Form.Item>
+          <Form.Item label={<FieldLabel>平静日发简报</FieldLabel>} name="includeQuiet" valuePropName="checked" extra="存量全部处理完时也发一封绿色简报（默认发）">
+            <Switch size="small" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 导入弹窗（备用通道） */}
+      <Modal
+        open={importOpen}
+        title="Excel 手动上传导入（备用通道）"
+        footer={null}
+        onCancel={() => setImportOpen(false)}
+      >
+        <div className="!mt-2 space-y-3">
+          <div className="text-xs text-ink-500">
+            邮件拉取故障时的兜底通道：解析 xlsx 首个 sheet（95 列全量入库），与邮件附件走同一条解析+去重链路。
+            文件格式与邮件附件一致；重复数据按去重键自动跳过。
+          </div>
+          <input
+            type="file"
+            accept=".xlsx,.xls"
+            disabled={importing}
+            className="block w-full cursor-pointer rounded-lg border border-line-100 p-2 text-sm"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              if (file) doImport(file)
+              e.target.value = ''
+            }}
+          />
+          {importing && <div className="text-center text-xs text-ink-400">解析并导入中…</div>}
+        </div>
+      </Modal>
+    </div>
+  )
+}

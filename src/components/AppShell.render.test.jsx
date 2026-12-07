@@ -125,16 +125,19 @@ describe('AppShell 左导航两级结构（真渲染守卫）', () => {
     }
   })
 
-  it('分组闭合线：API巡检 与 问题与举措 之间必须有 divider（层级误读修复的核心断言）', () => {
+  it('分组闭合线：API巡检 与 竞对清理 与 问题与举措 之间各有 divider（12-06 新增下沿 divider，01:09 拍板对称收口）', () => {
     const html = renderShell('/workbench')
-    expect(countDividers(html)).toBe(3)
-    // 顺序断言：异常接口溯源（API巡检组尾）→ divider → 问题与举措（首个平级项）
+    // 12-06 基线 3→4：divider-after-api-patrol / divider-after-competitor-dirty / divider-before-mcp / divider-external-links
+    expect(countDividers(html)).toBe(4)
+    // 顺序断言：异常接口溯源（API巡检组尾）→ divider → 竞对·数据不一致清理 → divider → 问题与举措
     const patrolEnd = html.indexOf('异常接口溯源')
+    const dirtyStart = html.indexOf('竞对·数据不一致清理')
     const actionsStart = html.indexOf('问题与举措')
     expect(patrolEnd).toBeGreaterThan(-1)
+    expect(dirtyStart).toBeGreaterThan(-1)
     expect(actionsStart).toBeGreaterThan(-1)
-    const between = html.slice(patrolEnd, actionsStart)
-    expect(between).toContain('ant-menu-item-divider')
+    expect(html.slice(patrolEnd, dirtyStart)).toContain('ant-menu-item-divider')
+    expect(html.slice(dirtyStart, actionsStart)).toContain('ant-menu-item-divider')
     // MCP 前的 divider 也在
     const mcpStart = html.indexOf('MCP 数据服务')
     expect(mcpStart).toBeGreaterThan(-1)

@@ -1,0 +1,248 @@
+/**
+ * T1 数据层单测：dirtyDataRepository。
+ * 覆盖：建表幂等、新去重键（23:58 拍板七字段）、去重导入、不可改判状态机、
+ * admin reset 回边、优先级动态计算（三组+兜底低）、产品映射与"其他"兜底、
+ * stats 聚合（今日新增/高/中分项/点名）、配置读写、脱敏不回明文由路由层测。
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-dirty-data-'))
+process.env.AUTH_DATABASE_PATH = path.join(tmpDir, 'test.db')
+process.env.SERVER_DATA_DIR = tmpDir
+process.env.JWT_SECRET = 'test-jwt-secret-for-dirty-data'
+
+let sqliteAvailable = false
+
+try {
+  const { closeDb, getDb } = await import('./db.js')
+  closeDb()
+  getDb()
+  closeDb()
+  sqliteAvailable = true
+} catch {
+  sqliteAvailable = false
+}
+
+describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
+  beforeAll(async () => {
+    const { closeDb, getDb } = await import('./db.js')
+    closeDb()
+    getDb()
+    const { initBusinessSchema } = await import('./businessDb.js')
+    initBusinessSchema()
+  })
+
+  afterAll(async () => {
+    const { closeDb } = await import('./db.js')
+    closeDb()
+  })
+
+  it('建表幂等：initBusinessSchema 重复执行不炸不丢数据', async () => {
+    const { initBusinessSchema } = await import('./businessDb.js')
+    const { insertDirtyRecords } = await import('./dirtyDataRepository.js')
+    initBusinessSchema()
+    const res = insertDirtyRecords([makeInput({ resid: 'dup-init-1' })])
+    expect(res.inserted).toBe(1)
+    initBusinessSchema()
+    initBusinessSchema()
+    const { listDirtyRecords } = await import('./dirtyDataRepository.js')
+    const listed = listDirtyRecords({})
+    expect(listed.total).toBe(1)
+  })
+
+  it('新去重键：七字段 pool_id|resid|resname|user_id|type|reason|资源创建时间', async () => {
+    const { buildDirtyDedupKey, extractResourceCreateTime } = await import('./dirtyDataRepository.js')
+    const key = buildDirtyDedupKey({
+      poolId: 'CIDC-RP-45', group: '2', type: '网络', mainType: '网络',
+      resid: 'abc', resname: 'Subnet_x', reason: 'evn_beier_resource不一致',
+      userName: 'u1', userId: 'CIDC-U-1',
+      resourceCreateTime: '2026-11-30 13:38:47',
+      customerName: '', customerId: '', poolName: '', region: '', raw: {},
+    })
+    expect(key).toBe('CIDC-RP-45|abc|Subnet_x|CIDC-U-1|网络|evn_beier_resource不一致|2026-11-30 13:38:47')
+
+    // user_create_time 不进键（23:58 拍板移除）——两记录仅 user_create_time 不同 → 同键
+    const a = buildDirtyDedupKey(makeInput({ resid: 'k1' }))
+    const b = buildDirtyDedupKey(makeInput({ resid: 'k1' }))
+    expect(a).toBe(b)
+
+    // 资源创建时间进键——重建（时间变了）→ 新记录
+    const rebuilt = buildDirtyDedupKey(makeInput({ resid: 'k1', resourceCreateTime: '2026-12-09 10:00:00' }))
+    expect(rebuilt).not.toBe(a)
+
+    // 提取：多底层时间用 | 连接、user_create_time/user_modify_time 排除
+    const ct = extractResourceCreateTime({
+      user_create_time: '2024-12-10 01:23:42',
+      user_modify_time: '2024-12-10 01:24:58',
+      bcop_openstack_create_time: '2026-11-30 13:38:47',
+      sc_core_create_time: null,
+      nat_create_time: '2026-10-14 14:41:46',
+    })
+    expect(ct).toBe('2026-11-30 13:38:47|2026-10-14 14:41:46')
+  })
+
+  it('去重导入：同键 INSERT OR IGNORE 跳过，不同 reason/ct 不吞', async () => {
+    const { insertDirtyRecords, listDirtyRecords } = await import('./dirtyDataRepository.js')
+    // 旧键曾误判的形态：reason None vs ';'（23:58 实测 3 组）——新键区分
+    const r1 = insertDirtyRecords([makeInput({ resid: 'd1', reason: '' })])
+    const r2 = insertDirtyRecords([makeInput({ resid: 'd1', reason: ';' })])
+    expect(r1.inserted).toBe(1)
+    expect(r2.inserted).toBe(1)
+    const r3 = insertDirtyRecords([makeInput({ resid: 'd1', reason: '' })])
+    expect(r3.inserted).toBe(0)
+    expect(r3.skipped).toBe(1)
+    const listed = listDirtyRecords({})
+    expect(listed.total).toBeGreaterThanOrEqual(2)
+  })
+
+  it('不可改判状态机：pending→三态成功，非 pending 再改返回 null（路由层转 409）', async () => {
+    const { insertDirtyRecords, markDirtyRecordStatus, listDirtyRecords } = await import('./dirtyDataRepository.js')
+    const ins = insertDirtyRecords([makeInput({ resid: 'st-1', reason: 'st' })])
+    const id = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'st-1').id
+    expect(markDirtyRecordStatus(id, 'cleaned', 'alice')).toEqual({ id, status: 'cleaned' })
+    expect(markDirtyRecordStatus(id, 'ignored', 'bob')).toBeNull()
+    expect(markDirtyRecordStatus(id, 'uncleanable', 'bob')).toBeNull()
+    expect(markDirtyRecordStatus(id, 'pending', 'bob')).toBeNull() // pending 非法目标
+    const detail = (await import('./dirtyDataRepository.js')).getDirtyRecord(id)
+    expect(detail.status).toBe('cleaned')
+    expect(detail.status_updated_by).toBe('alice')
+    void ins
+  })
+
+  it('admin reset：唯一回边 pending，清空操作人/时间；pending 行 reset 无效果', async () => {
+    const { insertDirtyRecords, markDirtyRecordStatus, resetDirtyRecordToPending, listDirtyRecords } = await import('./dirtyDataRepository.js')
+    insertDirtyRecords([makeInput({ resid: 'rs-1', reason: 'rs' })])
+    const id = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'rs-1').id
+    expect(resetDirtyRecordToPending(id)).toBeNull() // pending 非 pending 条件不满足
+    markDirtyRecordStatus(id, 'ignored', 'alice')
+    expect(resetDirtyRecordToPending(id)).toEqual({ id, status: 'pending' })
+    const detail = (await import('./dirtyDataRepository.js')).getDirtyRecord(id)
+    expect(detail.status).toBe('pending')
+    expect(detail.status_updated_by).toBe('')
+  })
+
+  it('优先级：三组动态计算 + 多组取更高 + 兜底低；配置改动即时生效', async () => {
+    const { resolveDirtyPriority, saveDirtyWatchedAccounts, readDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
+    const watched = { high: ['acct_h'], medium: ['acct_m'], low: [] }
+    expect(resolveDirtyPriority('acct_h', watched)).toBe('high')
+    expect(resolveDirtyPriority('acct_m', watched)).toBe('medium')
+    expect(resolveDirtyPriority('anybody', watched)).toBe('low') // 兜底
+    const conflict = { high: ['acct_x'], medium: ['acct_x'], low: [] }
+    expect(resolveDirtyPriority('acct_x', conflict)).toBe('high') // 高>中
+
+    saveDirtyWatchedAccounts({ high: ['saved_h'], medium: ['saved_m'], low: ['saved_l'] })
+    expect(readDirtyWatchedAccounts()).toEqual({ high: ['saved_h'], medium: ['saved_m'], low: ['saved_l'] })
+  })
+
+  it('产品映射：拍板映射 + 未映射进"其他"不丢；列表按产品筛选', async () => {
+    const { insertDirtyRecords, listDirtyRecords, resolveDirtyProduct, saveDirtyTypeProductMap, readDirtyTypeProductMap } = await import('./dirtyDataRepository.js')
+    // 默认映射 = 拍板映射（readDirtyTypeProductMap 未配置时返回 DEFAULT）
+    const defaultMap = readDirtyTypeProductMap()
+    expect(resolveDirtyProduct('网络', defaultMap)).toBe('虚拟私有云')
+    expect(resolveDirtyProduct('专线', defaultMap)).toBe('云组网')
+    expect(resolveDirtyProduct('QOS_POLICER', defaultMap)).toBe('弹性公网IP')
+    expect(resolveDirtyProduct('网络', {})).toBe('其他') // 显式空 map 走兜底（配置以传入为准）
+
+    insertDirtyRecords([
+      makeInput({ resid: 'pm-vpc', reason: 'pm1', mainType: '网络', raw: { ...makeRaw('pm-vpc'), user_create_time: '2024-01-01 00:00:00' } }),
+      makeInput({ resid: 'pm-unk', reason: 'pm2', mainType: '全新type' }),
+    ])
+    const vpc = listDirtyRecords({ product: '虚拟私有云', pageSize: 200 })
+    expect(vpc.items.some((r) => r.resid === 'pm-vpc')).toBe(true)
+    expect(vpc.items.some((r) => r.resid === 'pm-unk')).toBe(false)
+    const other = listDirtyRecords({ product: '其他', pageSize: 200 })
+    expect(other.items.some((r) => r.resid === 'pm-unk')).toBe(true)
+
+    // 页面补映射后即时归位
+    saveDirtyTypeProductMap({ 全新type: '云组网' })
+    const after = listDirtyRecords({ product: '云组网', pageSize: 200 })
+    expect(after.items.some((r) => r.resid === 'pm-unk')).toBe(true)
+  })
+
+  it('stats 聚合：五态计数 + 今日新增（总/产品/高中分项）+ 点名表数字互恰', async () => {
+    const { insertDirtyRecords, buildDirtyStats, markDirtyRecordStatus, listDirtyRecords, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
+    saveDirtyWatchedAccounts({ high: ['stat_h'], medium: ['stat_m'], low: [] })
+
+    const now = new Date()
+    // 种"今日"种子必须本地日期拼串（11-21 实锤纪律）：toISOString 是 UTC，
+    // CST 00:00-08:00 期间 UTC 日期比本地早一天，buildDirtyStats 的 localDateStr 对不上 → todayNew 恒 0
+    const pad = (n) => String(n).padStart(2, '0')
+    const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+    const oldDate = new Date(now.getTime() - 5 * 24 * 3600 * 1000)
+    const oldIso = `${oldDate.getFullYear()}-${pad(oldDate.getMonth() + 1)}-${pad(oldDate.getDate())}T00:00:00`
+    insertDirtyRecords([
+      { ...makeInput({ resid: 'sx-1', reason: 'sx1', userName: 'stat_h', mainType: '网络' }), },
+      { ...makeInput({ resid: 'sx-2', reason: 'sx2', userName: 'stat_m', mainType: '专线' }) },
+      { ...makeInput({ resid: 'sx-3', reason: 'sx3', userName: 'stat_l', mainType: '共享带宽' }) },
+    ], { pushedAt: todayIso })
+    insertDirtyRecords([makeInput({ resid: 'sx-old', reason: 'sxold', userName: 'stat_l', mainType: '网络' })], { pushedAt: oldIso })
+
+    // 今日一条已清理
+    const id2 = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'sx-2').id
+    markDirtyRecordStatus(id2, 'cleaned', 'tester')
+
+    const stats = buildDirtyStats()
+    expect(stats.total).toBeGreaterThanOrEqual(4)
+    expect(stats.todayNew).toBeGreaterThanOrEqual(3)
+    expect(stats.todayNewPriority.high).toBeGreaterThanOrEqual(1)
+    expect(stats.todayNewPriority.medium).toBeGreaterThanOrEqual(1)
+    expect(stats.byProduct['虚拟私有云'].pending).toBeGreaterThanOrEqual(1)
+    expect(stats.byProduct['云组网'].cleaned).toBeGreaterThanOrEqual(1)
+    expect(stats.pendingPriorityByProduct['虚拟私有云'].high).toBeGreaterThanOrEqual(1)
+    // 点名表：high 账号 stat_h 至少 1 条待处理
+    expect(stats.namedByPriority.high['stat_h']).toBeGreaterThanOrEqual(1)
+    // 总数 = 四态之和（设计 §4.2 卡片口径）
+    const sum = stats.statusTotal.pending + stats.statusTotal.ignored + stats.statusTotal.cleaned + stats.statusTotal.uncleanable
+    expect(sum).toBe(stats.total)
+  })
+
+  it('配置读写：IMAP 默认值、报告配置默认、latest pushed_at', async () => {
+    const { readDirtyEmailConfig, readDirtyReportConfig, readDirtyLatestPushedAt, saveDirtyReportConfig } = await import('./dirtyDataRepository.js')
+    const c = readDirtyEmailConfig()
+    expect(c.imapUser).toBe('zhangnan1@cmss.chinamobile.com')
+    expect(c.subjectKeyword).toBe('竞品账号不一致数据')
+    expect(c.imapAuthCode).toBe('')
+    expect(readDirtyReportConfig()).toEqual({ enabled: false, groupIds: [], channelId: '', includeQuiet: true })
+    saveDirtyReportConfig({ enabled: true, groupIds: ['g1'], channelId: 'ch1', includeQuiet: false })
+    expect(readDirtyReportConfig()).toEqual({ enabled: true, groupIds: ['g1'], channelId: 'ch1', includeQuiet: false })
+    expect(readDirtyLatestPushedAt()).toBeTruthy()
+  })
+})
+
+/** @returns {import('./dirtyDataRepository.js').DirtyRecordInput} */
+function makeInput(overrides = {}) {
+  const resid = overrides.resid || 'res-default'
+  return {
+    poolId: 'CIDC-RP-45',
+    group: '2',
+    type: overrides.mainType || '网络',
+    mainType: overrides.mainType || '网络',
+    resid,
+    resname: `Subnet_${resid}`,
+    reason: overrides.reason ?? '',
+    userName: overrides.userName || 'zlb_xmz_test_zhangyu01',
+    userId: 'CIDC-U-9a8e',
+    resourceCreateTime: overrides.resourceCreateTime || '2026-11-30 13:38:47',
+    customerName: '中移苏研-测试组',
+    customerId: 'CIDC-A-86d4',
+    poolName: '广西-南宁3',
+    region: '省级',
+    raw: overrides.raw || makeRaw(resid),
+  }
+}
+
+function makeRaw(resid) {
+  return {
+    pool_id: 'CIDC-RP-45',
+    group: 2,
+    type: '网络',
+    resid,
+    main_type: '网络',
+    user_create_time: '2024-12-10 01:23:42',
+    bcop_openstack_create_time: '2026-11-30 13:38:47',
+    is_bcop_openstack: 1,
+  }
+}
