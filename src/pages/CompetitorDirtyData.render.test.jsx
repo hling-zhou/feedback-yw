@@ -78,24 +78,45 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(src).toContain("`/api/dirty-data/records/${record.id}/reset`")
   })
 
-  it('源码契约③四态显示（23:52 拍板）：1=绿存在 / 0=红缺失 / deleted=1=红已删除 / -1=灰—', () => {
-    expect(src).toContain('<Tag color="green">存在</Tag>')
+  it('源码契约③四态显示（12-09 拍板收敛）：值=是/否；-1=灰—（结构性不适用）；None=灰无数据；删除独立列（已删除/未删除/-1=—/联动—）；表头带原始字段名', () => {
+    expect(src).toContain('<Tag color="green">是</Tag>')
+    expect(src).toContain('<Tag color="red">否</Tag>')
+    expect(src).toContain('无数据</span>')
+    // 「不适用」不再作为渲染值出现（12-09 拍板：-1 收敛为 —）
+    expect(src).not.toContain('>不适用</span>')
+    // 删除维度独立成列 + 三列联动（12-08/12-09 拍板⑤⑥）
+    expect(src).toContain("renderDeletedState")
     expect(src).toContain('<Tag color="red">已删除</Tag>')
-    expect(src).toContain('<Tag color="red">缺失</Tag>')
+    expect(src).toContain('未删除</span>')
+    expect(src).toContain("'删除（is_*_deleted）'")
+    expect(src).toContain("renderDeletedState(v, { exists: r.exists })")
+    expect(src).not.toContain("renderQuadState(v, { deleted: r.deleted })")
+    // 表头标注原始字段（12-08 拍板④）
+    expect(src).toContain("'存在（is_*）'")
+    expect(src).toContain("'在用（is_*_used）'")
+    // 在用列联动（12-08 拍板③）：is_*=-1 时 used=0 是上游联动占位 → 在用格显示「—」、行过滤不算有值
+    expect(src).toContain("renderQuadState(v, { exists: r.exists })")
+    expect(src).toContain('联动占位')
     // 四态渲染函数存在且被底层表消费
     expect(src).toContain('renderQuadState')
     // 21 底层清单 + neutron 三可用区
     expect(src).toContain("'bcop_openstack'")
     expect(src).toContain("'zy_device'")
     expect(src).toContain('neutron_az_bell')
-    // 默认只显示有值底层 + 开关
-    expect(src).toContain('显示全部底层')
+    // 默认只显示有值行 + 开关（12-08 拍板去「底层」字样）
+    expect(src).toContain('显示全部')
   })
 
-  it('源码契约④抽屉组序（22:40 拍板）：①资源 ②原因 ③底层 ④账号 ⑤反馈 ⑥原始全量', () => {
+  it('源码契约④抽屉组序（22:40 拍板）：①资源 ②原因 ③明细 ④账号 ⑤反馈 ⑥原始全量', () => {
     expect(src).toContain('① 资源信息')
     expect(src).toContain('② 巡检与不一致原因')
-    expect(src).toContain('③ 底层状态明细')
+    expect(src).toContain('③ 状态明细')
+    // 状态明细规则提示 icon（12-09 拍板：标题行内 + hover 规则含联动语句，234 行全量实证定稿）
+    expect(src).toContain('InfoCircleOutlined')
+    expect(src).toContain('UNDERLAY_RULE_TOOLTIP')
+    expect(src).toContain('存在为—时本列恒为 0，同显—')
+    expect(src).toContain('存在为—时，删除列同显—（上游结构留空）')
+    expect(src).toContain('「只显示有值」：隐藏五列均无有效值的底层')
     expect(src).toContain('④ 账号与客户')
     expect(src).toContain('⑤ 处理反馈')
     expect(src).toContain('⑥ 原始字段全量')

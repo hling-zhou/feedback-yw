@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, Drawer, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd'
-import { CopyOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
+import { CopyOutlined, InfoCircleOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import { useAppMessage } from '../../hooks/useAppMessage.js'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { apiFetch } from '../../lib/apiClient.js'
@@ -57,20 +57,56 @@ const DEFAULT_TYPE_PRODUCT_MAP = {
 const PRODUCT_TABS = ['虚拟私有云', '弹性公网IP', '云组网', '其他']
 
 /**
- * 四态值渲染（23:52 拍板）：1=绿 pill；0/deleted=1=红 pill（缺失/已删除文字区分）；-1=浅灰 —；None=—。
- * 取值来自 xlsx raw_json：数字 1/0/-1 与字符串化 '1'/'0'/'-1' 混合，统一先 Number 归一。
+ * 状态明细显示规则（12-09 全量实证 234 行 × 21 底层后定稿）——Tooltip 展示真源。
+ * 排序 = 页面列序。联动两句（存在为—时在用/删除同显—）均有数据实证：
+ * exists=-1 → used 恒 0（3931 格）、deleted 恒空（3931 格）。
+ */
+const UNDERLAY_RULE_TOOLTIP = (
+  <div className="leading-6">
+    <div>存在（is_*）：1→<Tag color="green">是</Tag>；0→<Tag color="red">否</Tag>；-1→—（不适用）；空→无数据</div>
+    <div>在用（is_*_used）：1→<Tag color="green">是</Tag>；0→<Tag color="red">否</Tag>；空→无数据；存在为—时本列恒为 0，同显—</div>
+    <div>删除（is_*_deleted）：1→<Tag color="red">已删除</Tag>；0→未删除；-1→—；空→无数据</div>
+    <div>存在为—时，删除列同显—（上游结构留空）；创建时间／可用区空→—</div>
+    <div>「只显示有值」：隐藏五列均无有效值的底层</div>
+  </div>
+)
+
+/**
+ * 四态值渲染（12-09 拍板收敛）：1=绿 pill「是」；0=红 pill「否」；-1=浅灰「—」（结构性
+ * 不适用——该底层对此资源类型不参与判定，如 sc_core 全批恒 -1，无信息量不写文字）；
+ * None/空=浅灰「无数据」（上游留空未给判定——真正需要文字标注的形态）。
+ * 在用列联动（12-08 拍板③）：is_*=-1 时 used 恒为 0（样例 3931 处实证联动）——在用格显「—」。
  * @param {number | string | null | undefined} value
- * @param {{ deleted?: number | string | null | undefined }} ctx
+ * @param {{ exists?: number | string | null | undefined }} ctx
  */
 function renderQuadState(value, ctx = {}) {
   const num = (x) => (x === null || x === undefined || x === '' ? null : Number(x))
   const v = num(value)
-  if (v === 1) return <Tag color="green">存在</Tag>
-  if (v === 0) return num(ctx.deleted) === 1
-    ? <Tag color="red">已删除</Tag>
-    : <Tag color="red">缺失</Tag>
+  if (v === 1) return <Tag color="green">是</Tag>
+  if (v === 0) {
+    if (ctx.exists !== undefined && num(ctx.exists) === -1) return <span className="text-ink-400">—</span>
+    return <Tag color="red">否</Tag>
+  }
   if (v === -1) return <span className="text-ink-400">—</span>
-  return <span className="text-ink-400">—</span> // null/undefined/空 = None
+  return <span className="text-ink-400">无数据</span> // null/undefined/空
+}
+
+/**
+ * 删除列独立渲染（12-09 拍板）：1=红「已删除」/ 0=灰「未删除」/ -1=灰「—」（删除维度不适用，
+ * 如 bcop exists=0 行 deleted 恒 -1——不适用与未删判定以 -1 表达）/ None=灰「无数据」
+ * （exists=1 行 deleted 有留空 400 格，真实可达形态，如实标注）；
+ * 存在=-1 行删除格联动显「—」（样例实证 is=-1 时 deleted 恒 None 是结构性留空，与在用列对称）。
+ * @param {number | string | null | undefined} value
+ * @param {{ exists?: number | string | null | undefined }} ctx
+ */
+function renderDeletedState(value, ctx = {}) {
+  const num = (x) => (x === null || x === undefined || x === '' ? null : Number(x))
+  if (ctx.exists !== undefined && num(ctx.exists) === -1) return <span className="text-ink-400">—</span>
+  const v = num(value)
+  if (v === 1) return <Tag color="red">已删除</Tag>
+  if (v === 0) return <span className="text-ink-400">未删除</span>
+  if (v === -1) return <span className="text-ink-400">—</span>
+  return <span className="text-ink-400">无数据</span>
 }
 
 /** 组1/2/4 的键值行渲染（英文键原样，23:50 拍板）。 */
@@ -245,12 +281,17 @@ export default function CompetitorDirtyDataContent() {
     }))
   }, [detail])
 
-  /** 有值底层 = 任一字段非 -1/None/空（默认只显示这些，开关展开全部）。 */
+  /** 有值行 = 任一字段真实有值（默认只显示这些，开关展开全部）。
+   * 联动例外（12-08 拍板③同源）：is_*=-1 时 used 恒为 0 是上游联动生成值，不算在用列有值——
+   * 否则 -1/0 联动组合（样例 3931 处）会把每条记录的「不适用」行全数亮出，列表失去过滤意义。 */
   const visibleUnderlays = useMemo(() => {
     if (showAllUnderlays) return underlayRows
     return underlayRows.filter((r) => {
       const has = (v) => v !== null && v !== undefined && v !== '' && v !== -1 && v !== '-1'
-      return has(r.exists) || has(r.used) || has(r.deleted) || has(r.createTime) || has(r.az)
+      const existsNum = r.exists === null || r.exists === undefined || r.exists === '' ? null : Number(r.exists)
+      // 在用列：存在=-1 时 used=0 是联动占位，按无值处理
+      const usedHas = existsNum === -1 ? false : has(r.used)
+      return has(r.exists) || usedHas || has(r.deleted) || has(r.createTime) || has(r.az)
     })
   }, [underlayRows, showAllUnderlays])
 
@@ -659,9 +700,14 @@ export default function CompetitorDirtyDataContent() {
             {/* 组3 底层状态明细（聚合视图 + 四态） */}
             <section>
               <div className="mb-2 flex items-center justify-between">
-                <Typography.Title level={5} className="!m-0">③ 底层状态明细</Typography.Title>
+                <Typography.Title level={5} className="!m-0 flex items-center gap-1">
+                  ③ 状态明细
+                  <Tooltip title={UNDERLAY_RULE_TOOLTIP} overlayStyle={{ maxWidth: 480 }}>
+                    <InfoCircleOutlined className="text-ink-400 cursor-help" />
+                  </Tooltip>
+                </Typography.Title>
                 <Button type="link" size="small" className="!px-0" onClick={() => setShowAllUnderlays(!showAllUnderlays)}>
-                  {showAllUnderlays ? '只显示有值底层' : '显示全部底层'}
+                  {showAllUnderlays ? '只显示有值' : '显示全部'}
                 </Button>
               </div>
               <Table
@@ -669,8 +715,9 @@ export default function CompetitorDirtyDataContent() {
                 rowKey="key"
                 columns={[
                   { title: '底层', dataIndex: 'key', key: 'key', width: 150, render: (v) => <span className="font-mono text-xs">{v}</span> },
-                  { title: '存在', dataIndex: 'exists', key: 'exists', width: 80, render: (v, r) => renderQuadState(v, { deleted: r.deleted }) },
-                  { title: '在用', dataIndex: 'used', key: 'used', width: 80, render: (v) => renderQuadState(v) },
+                  { title: '存在（is_*）', dataIndex: 'exists', key: 'exists', width: 90, render: (v) => renderQuadState(v) },
+                  { title: '在用（is_*_used）', dataIndex: 'used', key: 'used', width: 110, render: (v, r) => renderQuadState(v, { exists: r.exists }) },
+                  { title: '删除（is_*_deleted）', dataIndex: 'deleted', key: 'deleted', width: 120, render: (v, r) => renderDeletedState(v, { exists: r.exists }) },
                   { title: '创建时间', dataIndex: 'createTime', key: 'createTime', render: (v) => v || <span className="text-ink-400">—</span> },
                   { title: '可用区', dataIndex: 'az', key: 'az', width: 110, render: (v) => v || <span className="text-ink-400">—</span> },
                 ]}
