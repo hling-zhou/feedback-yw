@@ -27,6 +27,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataReportScheduler 提醒邮件', () =>
   /** @type {any} */ let mod = null
   /** @type {any} */ let restoreTransport = null
   /** @type {any} */ let smtp = null
+  /** @type {any} */ let mailRepo = null
   let channelId = ''
   /** @type {string[]} */ let groupIds = []
   /** @type {any} */ let repo = null
@@ -48,7 +49,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataReportScheduler 提醒邮件', () =>
     }))
     restoreTransport = () => smtp.setMailTransportFactory(undefined)
     // 发信通道 + 收件人群组（两组跨组重复邮箱，验证合并）
-    const mailRepo = await import('./mailRepository.js')
+    mailRepo = await import('./mailRepository.js')
     const channel = mailRepo.createMailChannel({
       dataSourceType: 'other', name: '竞对提醒通道', host: 'smtp.test.local', port: 465, secure: true,
       username: 'dirty@test.local', fromAddress: 'dirty@test.local', password: 'secret',
@@ -194,6 +195,23 @@ describe.skipIf(!sqliteAvailable)('dirtyDataReportScheduler 提醒邮件', () =>
     expect(sent.length).toBe(1)
     expect(sent[0].subject).toBe(`【竞对保障】数据不一致处理简报 · ${localDateStr()} · 已全部处理完毕`)
     expect(sent[0].html).toContain('已全部处理完毕')
+  })
+
+  it('⑥b sendDirtyReport 接线公共地址：setPublicAppUrl 后邮件 html 含直达链接；未配置则纯文本', async () => {
+    // 未配置公共地址 → 纯文本无 <a href>（先例同 patrolReportBuilder：配置驱动，缺省降级）
+    mod.saveDirtyReportConfig({ enabled: true, groupIds, channelId, includeQuiet: true })
+    await mod.sendDirtyReport({ trigger: 'ingestion' })
+    expect(sent.length).toBe(1)
+    expect(sent[0].html).not.toContain('<a href')
+    // 配置后 → 处理入口渲染为直达链接（getPublicAppUrl 接线，12-08 修复）
+    mailRepo.setPublicAppUrl('http://portal.test.local')
+    const r = await mod.sendDirtyReport({ trigger: 'ingestion' })
+    expect(r.ok).toBe(true)
+    expect(sent.length).toBe(2)
+    // 平静日模板：处理入口 = 纯页面链接（点名表行内带查询串的链接是非平静日形态）
+    expect(sent[1].html).toContain('<a href="http://portal.test.local/competitor-dirty"')
+    // 清理：不留公共地址污染其他用例
+    mailRepo.setPublicAppUrl('')
   })
 
   it('⑦ sendDirtyReport：收件人群组为空 → ok=false 状态+审计落 error', async () => {

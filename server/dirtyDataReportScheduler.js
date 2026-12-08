@@ -10,7 +10,7 @@
  * 审计），内脏不同：存量催办口径（"至今还有多少没处理"），数字与页面 stats 同源。
  */
 import { logAudit } from './audit.js'
-import { getMailChannelById, listMailGroups } from './mailRepository.js'
+import { getMailChannelById, getPublicAppUrl, listMailGroups } from './mailRepository.js'
 import { sendSmtpMail, setMailTransportFactory } from './mail/smtp.js'
 import { storageRepository } from './storageRepository.js'
 import {
@@ -219,7 +219,7 @@ export async function sendDirtyReport(options = {}) {
     const subject = digest.quiet
       ? `【竞对保障】数据不一致处理简报 · ${digest.date} · 已全部处理完毕`
       : `【竞对保障】数据不一致待处理提醒 · ${digest.date} · 待处理 ${digest.pending} 条`
-    const html = renderDirtyDigestHtml(digest)
+    const html = renderDirtyDigestHtml(digest, { appUrl: getPublicAppUrl() })
     const text = `竞对保障提醒：存量 ${digest.total} 条，待处理 ${digest.pending} 条，今日新增 ${digest.todayNew} 条。`
     await sendSmtpMail(channel, { to: recipients.to, cc: recipients.cc, subject, html, text })
     writeDirtyReportState({ lastSentAt: new Date().toISOString(), lastResult: 'ok', lastTrigger: trigger })
