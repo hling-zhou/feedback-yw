@@ -4,6 +4,7 @@ import { CopyOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import { useAppMessage } from '../../hooks/useAppMessage.js'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { apiFetch } from '../../lib/apiClient.js'
+import { copyTextToClipboard } from '../../lib/clipboard.js'
 import { formatLocalDateTimeSec } from '../../lib/dateTimeDisplay.js'
 import FieldLabel from '../FieldLabel.jsx'
 import { paginationShowTotal } from '../../lib/paginationTotal.js'
@@ -248,12 +249,10 @@ export default function CompetitorDirtyDataContent() {
 
   const copyRaw = async () => {
     if (!detail) return
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(detail.raw, null, 2))
-      message.success('已复制原始字段（raw_json）')
-    } catch {
-      message.error('复制失败（浏览器剪贴板不可用）')
-    }
+    // 走公共工具：execCommand 兜底，WebView/受限环境下 navigator.clipboard 常不可用（先例 ApiKeyPanel/McpGuide）
+    const ok = await copyTextToClipboard(JSON.stringify(detail.raw, null, 2))
+    if (ok) message.success('已复制原始字段（raw_json）')
+    else message.error('复制失败，请手动复制')
   }
 
   // ============================================================ 手动拉取（manageTags）
@@ -441,13 +440,13 @@ export default function CompetitorDirtyDataContent() {
   /** @type {import('antd').TableColumnsType<any>} */
   const columns = [
     {
-      title: '优先级', dataIndex: 'priority', key: 'priority', width: 80,
+      title: '优先级', dataIndex: 'priority', key: 'priority', width: 65,
       render: (v) => {
         const m = PRIORITY_META[v] || PRIORITY_META.low
         return <span style={{ color: m.color, fontWeight: 600 }}>{m.label}</span>
       },
     },
-    { title: '资源池', dataIndex: 'pool_name', key: 'pool_name', width: 120, ellipsis: true, render: (v) => v || '—' },
+    { title: '资源池', dataIndex: 'pool_name', key: 'pool_name', width: 95, ellipsis: true, render: (v) => v || '—' },
     { title: 'group', dataIndex: 'group', key: 'group', width: 70, render: (v) => v || '—' },
     { title: '资源类型', dataIndex: 'type', key: 'type', width: 100, ellipsis: true, render: (v) => v || '—' },
     {
@@ -460,7 +459,7 @@ export default function CompetitorDirtyDataContent() {
     },
     { title: '资源名称', dataIndex: 'resname', key: 'resname', width: 150, ellipsis: true, render: (v) => v || '—' },
     { title: '原因', dataIndex: 'reason', key: 'reason', width: 200, ellipsis: true, render: (v) => v || '—' },
-    { title: '账号名称', dataIndex: 'user_name', key: 'user_name', width: 160, ellipsis: true, render: (v) => v || '—' },
+    { title: '账号名称', dataIndex: 'user_name', key: 'user_name', width: 215, ellipsis: true, render: (v) => v || '—' },
     {
       title: '操作', key: 'actions', width: 200, fixed: 'right',
       render: (r) => {
@@ -573,7 +572,7 @@ export default function CompetitorDirtyDataContent() {
           columns={columns}
           dataSource={records}
           loading={loading}
-          scroll={{ x: 1200 }}
+          scroll={{ x: 1250 }}
           pagination={{
             current: page,
             pageSize,
