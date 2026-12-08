@@ -384,8 +384,12 @@ export default function CompetitorDirtyDataContent() {
   const doSendTest = async () => {
     try {
       const data = await apiFetch('/api/dirty-data/report-config/send-test', { method: 'POST', body: '{}' })
-      if (data?.ok) {
-        message.success(data?.skipped === 'quiet' ? '今日已全部处理完（平静日跳过发送）' : '测试邮件已发送')
+      if (data?.ok && !data?.skipped) {
+        message.success('测试邮件已发送，请查收（含收件人与抄送人）')
+      } else if (data?.skipped === 'disabled') {
+        message.warning('提醒未启用：请先打开「启用提醒」开关并点「保存」，再发送测试')
+      } else if (data?.skipped === 'quiet') {
+        message.info('今日已全部处理完（平静日跳过发送）；如需测试可勾选「平静日发简报」')
       } else {
         message.error(`发送失败：${data?.error || '未知错误'}`)
       }

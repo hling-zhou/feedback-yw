@@ -78,7 +78,8 @@ import { registerTopicRecommendRoutes } from './routes/topicRecommend.route.js'
 import { registerTopicReportV2Routes } from './routes/topicReportV2.route.js'
 import { registerDirtyDataRoutes } from './routes/dirtyData.js'
 import { startPatrolEmailIngestionScheduler } from './patrolEmailIngestion.js'
-import { startDirtyDataEmailScheduler } from './dirtyDataEmailIngestion.js'
+import { startDirtyDataEmailScheduler, setDirtyReportTrigger } from './dirtyDataEmailIngestion.js'
+import { maybeSendDirtyReportAfterIngestion } from './dirtyDataReportScheduler.js'
 import { startInsightRefreshScheduler } from './insightRefreshScheduler.js'
 import { initSearchIndex, startSearchIndexBackfill } from './assistantSearchIndex.js'
 import { archiveUsageStats } from './usageDb.js'
@@ -432,6 +433,9 @@ try {
   // Plan B 邮件拉取定时器（docs/DESIGN-API巡检.md §9：每日 09:15；同日报调度模式）
   startPatrolEmailIngestionScheduler()
   // 竞对保障·数据不一致清理邮件拉取定时器（docs/DESIGN-竞对保障数据不一致清理.md §3.3：每日 18:00）
+  // 落库成功即发接线（§7.1 00:46 拍板）：报告触发器注入拉取模块——不接线则拉取/导入成功后
+  // 提醒邮件永远不触发（12-08 排障实锤：全链其余就绪，仅缺此注入）
+  setDirtyReportTrigger(maybeSendDirtyReportAfterIngestion)
   startDirtyDataEmailScheduler()
   // 写盘后自动合并重建，另在北京时间 05:00 扫描遗留待刷新周期。
   startInsightRefreshScheduler()
