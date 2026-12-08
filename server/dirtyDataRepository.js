@@ -294,11 +294,13 @@ export function insertDirtyRecords(inputs, meta = {}) {
 }
 
 /**
- * 列表查询：产品 tab 筛选（映射驱动）+ 状态筛选 + 优先级排序 + pushed_at 降序分页。
+ * 列表查询：产品 tab 筛选（映射驱动）+ 状态/优先级筛选 + 复合搜索（模糊 LIKE）+ 优先级排序 + pushed_at 降序分页。
  * 优先级动态计算（关注账号配置实时），SQL 内 CASE 排序后内存补 priority 字段。
+ * priority 与搜索条件一律落 SQL WHERE（先过滤后分页——分页后内存过滤会让 total 虚高、每页条数不齐）。
  * @param {{ product?: string, status?: string, page?: number, pageSize?: number,
  *           watched?: { high: string[], medium: string[], low: string[] },
- *           typeProductMap?: Record<string, string>, priority?: string }} options
+ *           typeProductMap?: Record<string, string>, priority?: string,
+ *           search?: { type?: string, resid?: string, userName?: string } }} options
  */
 export function listDirtyRecords(options = {}) {
   const db = getDb()
@@ -327,6 +329,28 @@ export function listDirtyRecords(options = {}) {
     where.push('status = ?')
     params.push(options.status)
   }
+  // 优先级筛选落 SQL：高/中 = 关注账号显式匹配，低 = 不在关注名单（动态计算同口径）
+  if (options.priority === 'high' || options.priority === 'medium') {
+    const list = options.priority === 'high' ? watched.high : watched.medium
+    if (list.length > 0) {
+      where.push(`user_name IN (${list.map(() => '?').join(',')})`)
+      params.push(...list)
+    } else {
+      where.push('1 = 0') // 空名单：无高/中记录，语义正确（非静默丢）
+    }
+  } else if (options.priority === 'low') {
+    const all = [...watched.high, ...watched.medium]
+    if (all.length > 0) {
+      where.push(`user_name NOT IN (${all.map(() => '?').join(',')})`)
+      params.push(...all)
+    }
+    // 关注名单全空 → 全部都是低优先级，不加条件
+  }
+  // 复合搜索（模糊 LIKE，先例 patrolQuery requestId 形态）
+  const s = options.search || {}
+  if (s.type) { where.push('type LIKE ?'); params.push(`%${s.type}%`) }
+  if (s.resid) { where.push('resid LIKE ?'); params.push(`%${s.resid}%`) }
+  if (s.userName) { where.push('user_name LIKE ?'); params.push(`%${s.userName}%`) }
   const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''
 
   const highList = watched.high
@@ -352,8 +376,7 @@ export function listDirtyRecords(options = {}) {
     priority: resolveDirtyPriority(r.user_name, watched),
     product: resolveDirtyProduct(r.main_type, map),
   }))
-  const filtered = options.priority ? items.filter((r) => r.priority === options.priority) : items
-  return { items: filtered, total: /** @type {{ n: number }} */ (totalRow).n, page, pageSize }
+  return { items, total: /** @type {{ n: number }} */ (totalRow).n, page, pageSize }
 }
 
 /**

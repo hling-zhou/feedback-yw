@@ -6,6 +6,7 @@ import { useAuth } from '../../context/AuthContext.jsx'
 import { apiFetch } from '../../lib/apiClient.js'
 import { copyTextToClipboard } from '../../lib/clipboard.js'
 import { formatLocalDateTimeSec } from '../../lib/dateTimeDisplay.js'
+import DirtyCompositeFilter from './DirtyCompositeFilter.jsx'
 import FieldLabel from '../FieldLabel.jsx'
 import { paginationShowTotal } from '../../lib/paginationTotal.js'
 
@@ -103,6 +104,7 @@ export default function CompetitorDirtyDataContent() {
   // 筛选态
   const [product, setProduct] = useState('虚拟私有云')
   const [status, setStatus] = useState('') // 空=全部
+  const [search, setSearch] = useState(/** @type {Record<string, string>} */ ({}))
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
 
@@ -131,6 +133,11 @@ export default function CompetitorDirtyDataContent() {
     try {
       const params = new URLSearchParams({ product, page: String(page), pageSize: String(pageSize) })
       if (status) params.set('status', status)
+      // 复合搜索 → 后端 LIKE 模糊匹配（12-08 拍板）
+      if (search.priority) params.set('priority', search.priority)
+      if (search.type) params.set('search_type', search.type)
+      if (search.resid) params.set('search_resid', search.resid)
+      if (search.userName) params.set('search_user_name', search.userName)
       const data = await apiFetch(`/api/dirty-data/records?${params.toString()}`)
       setRecords(data?.items || [])
       setTotal(data?.total || 0)
@@ -139,7 +146,7 @@ export default function CompetitorDirtyDataContent() {
     } finally {
       setLoading(false)
     }
-  }, [product, status, page, pageSize, message])
+  }, [product, status, search, page, pageSize, message])
 
   const loadStats = useCallback(async () => {
     try {
@@ -471,9 +478,9 @@ export default function CompetitorDirtyDataContent() {
           if (!canEdit) return <Tag>待处理</Tag>
           return (
             <Space size={4}>
-              <Button type="link" size="small" className="!px-0" onClick={() => doFeedback(r, 'ignored')}>不予修复</Button>
-              <Button type="link" size="small" className="!px-0" onClick={() => doFeedback(r, 'cleaned')}>已清理</Button>
-              <Button type="link" size="small" className="!px-0" style={{ color: '#d48806' }} onClick={() => doFeedback(r, 'uncleanable')}>无法清理</Button>
+              <Button type="link" size="small" className="!px-0" onClick={(e) => { e.stopPropagation(); doFeedback(r, 'ignored') }}>不予处理</Button>
+              <Button type="link" size="small" className="!px-0" onClick={(e) => { e.stopPropagation(); doFeedback(r, 'cleaned') }}>已清理</Button>
+              <Button type="link" size="small" className="!px-0" style={{ color: '#d48806' }} onClick={(e) => { e.stopPropagation(); doFeedback(r, 'uncleanable') }}>无法清理</Button>
             </Space>
           )
         }
@@ -568,6 +575,18 @@ export default function CompetitorDirtyDataContent() {
           </div>
         )}
 
+        {/* 复合搜索行（12-08 拍板）：搜索条件 chips + 刷新按钮同排居右 */}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <DirtyCompositeFilter
+            filters={search}
+            onFiltersChange={(next) => { setSearch(next); setPage(1) }}
+            onClearFilters={() => { setSearch({}); setPage(1) }}
+          />
+          <Tooltip title="刷新列表">
+            <Button icon={<ReloadOutlined />} onClick={refreshAll} />
+          </Tooltip>
+        </div>
+
         {/* 列表 */}
         <Table
           className="!mt-2"
@@ -577,6 +596,10 @@ export default function CompetitorDirtyDataContent() {
           dataSource={records}
           loading={loading}
           scroll={{ x: 1250 }}
+          onRow={(r) => ({
+            onClick: () => openDetail(r),
+            style: { cursor: 'pointer' },
+          })}
           pagination={{
             current: page,
             pageSize,
@@ -607,7 +630,7 @@ export default function CompetitorDirtyDataContent() {
         }
         footer={detail && detail.status === 'pending' && canEdit ? (
           <Space>
-            <Button onClick={() => doFeedback(detail, 'ignored')}>不予修复</Button>
+            <Button onClick={() => doFeedback(detail, 'ignored')}>不予处理</Button>
             <Button type="primary" onClick={() => doFeedback(detail, 'cleaned')}>已清理</Button>
             <Button danger style={{ color: '#d48806', borderColor: '#d48806' }} onClick={() => doFeedback(detail, 'uncleanable')}>无法清理</Button>
           </Space>

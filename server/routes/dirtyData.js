@@ -58,6 +58,11 @@ export function registerDirtyDataRoutes(app) {
       priority: q.priority,
       page: Number(q.page) || 1,
       pageSize: Number(q.pageSize) || 20,
+      search: {
+        type: String(q.search_type || '').trim() || undefined,
+        resid: String(q.search_resid || '').trim() || undefined,
+        userName: String(q.search_user_name || '').trim() || undefined,
+      },
     })
   })
 
