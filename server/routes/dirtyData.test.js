@@ -114,7 +114,7 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     expect(stats.statusCode).toBe(200)
     const sb = stats.json()
     expect(sb.stats.total).toBe(2)
-    expect(sb.stats.byPriorityStatus.high.pending).toBe(1)
+    expect(sb.stats.byPriorityStatus.high.unassessed).toBe(1)
     expect(sb.latestPushedAt).toBeTruthy()
 
     // 详情
@@ -127,29 +127,50 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     expect(miss.statusCode).toBe(404)
   })
 
-  it('② 处理反馈（editRecord）：editor 可反馈三态；viewer 403；非法 status 400', async () => {
+  it('② 两段式处理（editRecord）：editor 可评估+反馈；viewer 403；非法值 400；必填校验', async () => {
     const id = await seedOne('rt-fb')
-    // viewer 无 editRecord → 403
+    // viewer 无 editRecord → 403（评估与结果同码门控）
     const v = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(viewerToken), payload: { status: 'cleaned' } })
     expect(v.statusCode).toBe(403)
     // 非法 status
     const bad = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'pending' } })
     expect(bad.statusCode).toBe(400)
-    // editor 正常反馈 → 审计落库
-    const ok = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'cleaned' } })
+    // 12-09 两段式：未评估直接反馈结果 → 409（须先评估纳入）
+    const premature = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'cleaned' } })
+    expect(premature.statusCode).toBe(409)
+    expect(premature.json().error).toContain('尚未评估')
+    // 非法 decision → 400
+    const badAssess = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/assess`, headers: auth(editorToken), payload: { decision: 'xxx' } })
+    expect(badAssess.statusCode).toBe(400)
+    // 不予清理必填备注 → 400
+    const ignoreNoNote = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/assess`, headers: auth(editorToken), payload: { decision: 'ignore' } })
+    expect(ignoreNoNote.statusCode).toBe(400)
+    // editor 评估纳入 → 200，状态仍 pending + assess_decision=include
+    const assess = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/assess`, headers: auth(editorToken), payload: { decision: 'include', note: '需要清理，需要账号负责人授权。' } })
+    expect(assess.statusCode).toBe(200)
+    expect(assess.json().record.assess_decision).toBe('include')
+    expect(assess.json().record.status).toBe('pending')
+    // editor 正常反馈结果 → 审计落库
+    const ok = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'cleaned', note: '已完成清理' } })
     expect(ok.statusCode).toBe(200)
     const rec = ok.json().record
     expect(rec.status).toBe('cleaned')
     expect(rec.status_updated_by).toBe('t_editor')
     expect(rec.status_updated_at).toBeTruthy()
+    expect(rec.status_note).toBe('已完成清理')
     const audit = getDb().prepare("SELECT COUNT(*) c FROM audit_log WHERE action='competitor_dirty.record_status_update'").get()
     expect(/** @type {any} */ (audit).c).toBe(1)
   })
 
-  it('③ 不可改判状态机：已反馈再 PATCH → 409；admin reset 唯一回边', async () => {
+  it('③ 不可改判状态机：已反馈再 PATCH → 409；admin reset 唯一回边（清评估段）', async () => {
     const id = await seedOne('rt-409')
-    // 先反馈
-    const first = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'uncleanable' } })
+    // 两段式：先评估纳入（uncleanable 必填备注）
+    const assess = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/assess`, headers: auth(editorToken), payload: { decision: 'include' } })
+    expect(assess.statusCode).toBe(200)
+    // 无备注 uncleanable → 400
+    const noNote = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'uncleanable' } })
+    expect(noNote.statusCode).toBe(400)
+    const first = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'uncleanable', note: '负责人离职无人授权' } })
     expect(first.statusCode).toBe(200)
     // 已反馈再反馈（editor 也含 editRecord）→ 409
     const again = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'cleaned' } })
@@ -158,12 +179,14 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     // editor 不可 reset → 403（requireAdmin 硬门控）
     const e = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/reset`, headers: auth(editorToken) })
     expect(e.statusCode).toBe(403)
-    // admin reset → 回 pending，操作人/时间清空
+    // admin reset → 回 pending 未评估，操作人/时间/评估段全清
     const reset = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/reset`, headers: auth(adminToken) })
     expect(reset.statusCode).toBe(200)
     const rec = reset.json().record
     expect(rec.status).toBe('pending')
     expect(rec.status_updated_by).toBe('')
+    expect(rec.assess_decision).toBeNull()
+    expect(rec.assess_by).toBe('')
     // pending 再 reset → 409（无需重置）
     const resetAgain = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/reset`, headers: auth(adminToken) })
     expect(resetAgain.statusCode).toBe(409)

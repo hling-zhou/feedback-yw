@@ -93,7 +93,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataReportScheduler 提醒邮件', () =>
     poolName: '广西-南宁3', region: '省级', raw: {},
   })
 
-  /** 种 4 条：高/中/低待处理各 1 + 低已清理 1（全部今日）。 */
+  /** 种 4 条：高/中/低待评估各 1 + 低已清理 1（全部今日；12-09 五态：结果反馈前须评估纳入）。 */
   const seedPending = () => {
     repo.insertDirtyRecords([
       makeInput({ resid: 'rp-h', userName: 'rep_h', mainType: '网络' }),
@@ -102,7 +102,8 @@ describe.skipIf(!sqliteAvailable)('dirtyDataReportScheduler 提醒邮件', () =>
       makeInput({ resid: 'rp-c', userName: 'rep_l', mainType: '网络' }),
     ], { pushedAt: localTodayIso() })
     const cleaned = repo.listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'rp-c')
-    repo.markDirtyRecordStatus(cleaned.id, 'cleaned', 'tester')
+    repo.markDirtyRecordAssess(cleaned.id, { decision: 'include' }, 'tester')
+    repo.markDirtyRecordStatus(cleaned.id, 'cleaned', 'tester', { note: '已完成清理' })
   }
 
   const localDateStr = () => {
@@ -145,23 +146,23 @@ describe.skipIf(!sqliteAvailable)('dirtyDataReportScheduler 提醒邮件', () =>
     seedPending()
     const d = mod.buildDirtyDigest()
     const html = mod.renderDirtyDigestHtml(d)
-    // 总览行
+    // 总览行（12-09 五态：待处理 = 待评估/待清理两阶段合计，行内带分解）
     expect(html).toContain('数据不一致待处理提醒')
-    expect(html).toContain(`待处理 <strong style="color:#d4380d;">3</strong> 条`)
+    expect(html).toContain(`待处理 <strong style="color:#d4380d;">3</strong> 条（待评估 3 / 待清理 0）`)
     expect(html).toContain('今日新增 <strong>4</strong> 条（高 1 / 中 1）')
     // 点名表：高/中账号（条数），低只报数
     expect(html).toContain('高/中优先级待处理 2 条')
     expect(html).toContain('rep_h（1）')
     expect(html).toContain('rep_m（1）')
     expect(html).toContain('（不点名，只报数）')
-    // 产品表：今日新增与高/中分项
+    // 产品表：今日新增与高/中分项（待清理列）
     expect(html).toContain('2（今日新增 2）')
     expect(html).toContain('高 1 / 中 1')
     // appUrl 缺省 → 纯文本无链接
     expect(html).not.toContain('<a href')
-    // 带 appUrl → 直达链接
+    // 带 appUrl → 直达链接（12-09 五态深链：unassessed/included）
     const html2 = mod.renderDirtyDigestHtml(d, { appUrl: 'http://x.test/' })
-    expect(html2).toContain('<a href="http://x.test/competitor-dirty?priority=high&amp;status=pending"')
+    expect(html2).toContain('<a href="http://x.test/competitor-dirty?priority=high&amp;status=unassessed"')
   })
 
   it('④ HTML 平静日：绿色简报、无点名表', () => {

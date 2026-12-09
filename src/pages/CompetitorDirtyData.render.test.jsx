@@ -36,7 +36,7 @@ const routerSrc = read('../router.jsx')
 const mapSrc = read('../lib/usageModuleMap.js')
 
 describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
-  it('真渲染冒烟：页头标题 + 产品四 tab + 统计五卡片 + 管理按钮组（挂载不炸）', () => {
+  it('真渲染冒烟：页头标题 + 产品四 tab + 统计六卡片（五态） + 管理按钮组（挂载不炸）', () => {
     const html = renderToStaticMarkup(React.createElement(Content))
     expect(html).toContain('竞对保障 · 数据不一致清理')
     // 产品 tabs（映射驱动 + 其他兜底）
@@ -44,8 +44,8 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(html).toContain('弹性公网IP')
     expect(html).toContain('云组网')
     expect(html).toContain('其他（未映射类型）')
-    // 统计五卡片
-    for (const label of ['总数', '待处理', '不予处理', '已清理', '无法清理']) {
+    // 统计六卡片（12-09 五态流程：待评估/待清理/已清理/无法清理/不予清理）
+    for (const label of ['总数', '待评估', '待清理', '已清理', '无法清理', '不予清理']) {
       expect(html).toContain(label)
     }
     // 管理按钮组（can=true 全显）
@@ -56,25 +56,28 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(html).toContain('导入(备用)')
   })
 
-  it('源码契约①权限门控：处理反馈=editRecord；拉取/配置=manageTags；导入=import；reset=admin', () => {
+  it('源码契约①权限门控：评估/结果反馈=editRecord；拉取/配置=manageTags；导入=import；reset=admin', () => {
     // 07 判据表：处理操作 = 业务记录 → editRecord
     expect(src).toContain("can('editRecord')")
     expect(src).toContain("can('manageTags')")
     expect(src).toContain("can('import')")
     expect(src).toContain("user?.role === 'admin'")
-    // 三操作按钮编辑锚（pending 行 + 抽屉底部固定操作栏同三操作）
-    expect(src).toContain("doFeedback(r, 'ignored')")
-    expect(src).toContain("doFeedback(r, 'cleaned')")
-    expect(src).toContain("doFeedback(r, 'uncleanable')")
-    expect(src).toContain("doFeedback(detail, 'cleaned')")
+    // 两段式操作锚（评估/结果都在抽屉处理区，12-09 拍板列表去操作）
+    expect(src).toContain('onSubmit={doAssess}')
+    expect(src).toContain('onSubmit={doResult}')
+    expect(src).not.toContain('doFeedback(')
   })
 
-  it('源码契约②不可改判：二次确认 + 409 文案 + admin reset 后门', () => {
-    // Modal.confirm 二次确认（00:29 拍板）
-    expect(src).toContain('此操作不可撤销（唯一回边是管理员重置）')
-    expect(src).toContain('重置为待处理')
-    // PATCH status + POST reset 端点
-    expect(src).toContain("`/api/dirty-data/records/${record.id}/status`")
+  it('源码契约②两段式状态机（12-09）：assess 路由 + include 前置 + 必填校验 + admin reset 后门', () => {
+    const serverSrc = read('../../server/routes/dirtyData.js')
+    // 评估 → 结果串行：assess 路由存在且校验 ignore 必填
+    expect(src).toContain('`/api/dirty-data/records/${record.id}/assess`')
+    expect(serverSrc).toContain("decision !== 'include' && body.decision !== 'ignore'")
+    expect(serverSrc).toContain('不予清理必须填写备注')
+    // 结果段：uncleanable 必填 + 未评估拒绝
+    expect(serverSrc).toContain('无法清理必须填写备注')
+    expect(serverSrc).toContain('该记录尚未评估，请先在评估区提交「纳入清理」')
+    // admin reset 后门保留
     expect(src).toContain("`/api/dirty-data/records/${record.id}/reset`")
   })
 

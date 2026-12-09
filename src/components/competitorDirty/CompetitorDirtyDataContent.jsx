@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button, Drawer, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd'
+import { Button, Drawer, Empty, Form, Input, Modal, Popconfirm, Radio, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd'
 import { CopyOutlined, InfoCircleOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import { useAppMessage } from '../../hooks/useAppMessage.js'
 import { useAuth } from '../../context/AuthContext.jsx'
@@ -23,12 +23,28 @@ import { paginationShowTotal } from '../../lib/paginationTotal.js'
  *   绿=已清理/存在；灰=不予处理/不适用。
  */
 
-/** 处理状态展示（列表操作列 + 抽屉头部标签同色语义）。 */
+/** 处理状态展示（列表状态列 + 抽屉头部标签同色语义；12-09 五态流程重设计）。
+ * pending 按评估段投影：未评估=待评估（蓝）、assess_decision=include=待清理（青）；
+ * 三终态不变。renderDirtyStatusTag 是列表/抽屉共用渲染单源。 */
 const STATUS_META = {
   pending: { label: '待处理', color: '' },
-  ignored: { label: '不予处理', color: 'default' },
+  unassessed: { label: '待评估', color: 'blue' },
+  included: { label: '待清理', color: 'processing' },
+  ignored: { label: '不予清理', color: 'default' },
   cleaned: { label: '已清理', color: 'green' },
   uncleanable: { label: '无法清理', color: 'orange' },
+}
+
+/** 记录 → 五态业务码（status + assess_decision 联合投影）。 */
+function dirtyPhase(r) {
+  const s = String(r?.status || 'pending')
+  if (s !== 'pending') return s
+  return r?.assess_decision === 'include' ? 'included' : 'unassessed'
+}
+
+function renderDirtyStatusTag(r) {
+  const meta = STATUS_META[dirtyPhase(r)] || STATUS_META.unassessed
+  return <Tag color={meta.color}>{meta.label}</Tag>
 }
 
 const PRIORITY_META = {
@@ -109,14 +125,104 @@ function renderDeletedState(value, ctx = {}) {
   return <span className="text-ink-400">无数据</span>
 }
 
-/** 组1/2/4 的键值行渲染（英文键原样，23:50 拍板）。 */
+/** 组1/2/4 的键值行渲染（英文键原样，23:50 拍板；值左对齐 18:56 拍板）。 */
 function KV({ k, raw }) {
   const v = raw?.[k]
   const text = v === null || v === undefined || v === '' ? '—' : String(v)
   return (
     <div className="flex items-baseline justify-between gap-3 py-1">
       <span className="shrink-0 text-xs text-ink-500">{k}</span>
-      <span className="min-w-0 break-all text-right text-xs text-ink-700">{text}</span>
+      <span className="min-w-0 break-all text-xs text-ink-700">{text}</span>
+    </div>
+  )
+}
+
+/** 评估区（12-09 拍板）：单选纳入/不予清理 + 备注；默认选纳入 + 预填授权文案。
+ * ignore 必填用红 * + placeholder + 提交校验表达；切单选联动备注框。 */
+const ASSESS_INCLUDE_DEFAULT_NOTE = '需要清理，需要账号负责人授权。'
+
+function AssessZone({ record, onSubmit }) {
+  const [decision, setDecision] = useState('include')
+  const [note, setNote] = useState(ASSESS_INCLUDE_DEFAULT_NOTE)
+  const [submitting, setSubmitting] = useState(false)
+  const handleSelect = (v) => {
+    setDecision(v)
+    setNote(v === 'include' ? ASSESS_INCLUDE_DEFAULT_NOTE : '')
+  }
+  const submit = async () => {
+    if (decision === 'ignore' && !note.trim()) return
+    setSubmitting(true)
+    const ok = await onSubmit(record, decision, note.trim())
+    setSubmitting(false)
+    if (!ok && decision === 'ignore') setNote('')
+  }
+  return (
+    <div className="mt-3 rounded-lg bg-blue-50 p-3">
+      <div className="text-sm font-medium">评估</div>
+      <div className="mt-2">
+        <Radio.Group value={decision} onChange={(e) => handleSelect(e.target.value)}>
+          <Radio value="include">纳入清理</Radio>
+          <Radio value="ignore">
+            不予清理{decision === 'ignore' ? <span className="ml-0.5 text-red-500">*</span> : null}
+          </Radio>
+        </Radio.Group>
+      </div>
+      <div className="mt-2">
+        <FieldLabel required={decision === 'ignore'}>备注</FieldLabel>
+        <Input.TextArea
+          rows={2}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={decision === 'ignore' ? '请输入不清理的原因' : ''}
+        />
+      </div>
+      <Button type="primary" className="!mt-3" loading={submitting} disabled={decision === 'ignore' && !note.trim()} onClick={submit}>
+        提交评估
+      </Button>
+    </div>
+  )
+}
+
+/** 结果反馈区（12-09 拍板）：仅评估纳入后可见；单选已清理/无法清理 + 备注。
+ * cleaned 预填「已完成清理」可改；uncleanable 必填。 */
+function ResultZone({ record, onSubmit }) {
+  const [status, setStatus] = useState('cleaned')
+  const [note, setNote] = useState('已完成清理')
+  const [submitting, setSubmitting] = useState(false)
+  const handleSelect = (v) => {
+    setStatus(v)
+    setNote(v === 'cleaned' ? '已完成清理' : '')
+  }
+  const submit = async () => {
+    if (status === 'uncleanable' && !note.trim()) return
+    setSubmitting(true)
+    const ok = await onSubmit(record, status, note.trim())
+    setSubmitting(false)
+    if (!ok && status === 'uncleanable') setNote('')
+  }
+  return (
+    <div className="mt-3 rounded-lg bg-blue-50 p-3">
+      <div className="text-sm font-medium">清理结果反馈</div>
+      <div className="mt-2">
+        <Radio.Group value={status} onChange={(e) => handleSelect(e.target.value)}>
+          <Radio value="cleaned">已清理</Radio>
+          <Radio value="uncleanable">
+            无法清理{status === 'uncleanable' ? <span className="ml-0.5 text-red-500">*</span> : null}
+          </Radio>
+        </Radio.Group>
+      </div>
+      <div className="mt-2">
+        <FieldLabel required={status === 'uncleanable'}>备注</FieldLabel>
+        <Input.TextArea
+          rows={2}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={status === 'uncleanable' ? '请输入无法清理的原因' : ''}
+        />
+      </div>
+      <Button type="primary" className="!mt-3" loading={submitting} disabled={status === 'uncleanable' && !note.trim()} onClick={submit}>
+        反馈结果
+      </Button>
     </div>
   )
 }
@@ -138,11 +244,21 @@ export default function CompetitorDirtyDataContent() {
   const [typeProductMap, setTypeProductMap] = useState(DEFAULT_TYPE_PRODUCT_MAP)
 
   // 筛选态
+  const urlQuery = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null
   const [product, setProduct] = useState('虚拟私有云')
-  const [status, setStatus] = useState('') // 空=全部
+  const [status, setStatus] = useState(() => {
+    // 邮件 digest 深链（12-09）：?status=unassessed|included|ignored|cleaned|uncleanable
+    const s = urlQuery?.get('status') || ''
+    return ['unassessed', 'included', 'ignored', 'cleaned', 'uncleanable'].includes(s) ? s : ''
+  }) // 空=全部
   const [search, setSearch] = useState(/** @type {Record<string, string>} */ ({}))
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
+  // 深链优先级（?priority=high|medium）——与 status 组合直达 digest 清单
+  const [priorityFromUrl] = useState(() => {
+    const p = urlQuery?.get('priority') || ''
+    return ['high', 'medium'].includes(p) ? p : ''
+  })
 
   // 抽屉/弹窗
   const [detailId, setDetailId] = useState(null)
@@ -170,7 +286,7 @@ export default function CompetitorDirtyDataContent() {
       const params = new URLSearchParams({ product, page: String(page), pageSize: String(pageSize) })
       if (status) params.set('status', status)
       // 复合搜索 → 后端 LIKE 模糊匹配（12-08 拍板）
-      if (search.priority) params.set('priority', search.priority)
+      if (search.priority || priorityFromUrl) params.set('priority', search.priority || priorityFromUrl)
       if (search.type) params.set('search_type', search.type)
       if (search.resid) params.set('search_resid', search.resid)
       if (search.userName) params.set('search_user_name', search.userName)
@@ -182,7 +298,7 @@ export default function CompetitorDirtyDataContent() {
     } finally {
       setLoading(false)
     }
-  }, [product, status, search, page, pageSize, message])
+  }, [product, status, search, page, pageSize, priorityFromUrl, message])
 
   const loadStats = useCallback(async () => {
     try {
@@ -206,27 +322,36 @@ export default function CompetitorDirtyDataContent() {
 
   const refreshAll = () => { loadList(); loadStats() }
 
-  // ============================================================ 处理反馈（editRecord，二次确认）
-  const doFeedback = (record, nextStatus) => {
-    const label = STATUS_META[nextStatus].label
-    Modal.confirm({
-      title: `确认标记为「${label}」？`,
-      content: '此操作不可撤销（唯一回边是管理员重置）。',
-      okText: '确认',
-      cancelText: '取消',
-      onOk: async () => {
-        try {
-          await apiFetch(`/api/dirty-data/records/${record.id}/status`, {
-            method: 'PATCH', body: JSON.stringify({ status: nextStatus }),
-          })
-          message.success(`已标记为「${label}」`)
-          refreshAll()
-          if (detailId === record.id) loadDetail(record.id)
-        } catch (err) {
-          message.error(err instanceof Error ? err.message : '操作失败')
-        }
-      },
-    })
+  // ============================================================ 两段式处理（editRecord，12-09 五态流程）
+  // 评估段：include（预填授权文案可改，非必填）/ ignore（必填原因）
+  const doAssess = async (record, decision, note) => {
+    try {
+      await apiFetch(`/api/dirty-data/records/${record.id}/assess`, {
+        method: 'PATCH', body: JSON.stringify({ decision, note }),
+      })
+      message.success(decision === 'include' ? '已纳入清理' : '已记录不予清理')
+      refreshAll()
+      if (detailId === record.id) loadDetail(record.id)
+      return true
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '操作失败')
+      return false
+    }
+  }
+  // 结果段：cleaned（预填已完成清理可改，非必填）/ uncleanable（必填原因）
+  const doResult = async (record, status, note) => {
+    try {
+      await apiFetch(`/api/dirty-data/records/${record.id}/status`, {
+        method: 'PATCH', body: JSON.stringify({ status, note }),
+      })
+      message.success(status === 'cleaned' ? '已标记为「已清理」' : '已标记为「无法清理」')
+      refreshAll()
+      if (detailId === record.id) loadDetail(record.id)
+      return true
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '操作失败')
+      return false
+    }
   }
 
   const doReset = (record) => {
@@ -477,15 +602,16 @@ export default function CompetitorDirtyDataContent() {
   const currentProductStats = useMemo(() => {
     if (!stats) return null
     if (product === '全部') return stats.statusTotal
-    return stats.byProduct[product] || { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
+    return stats.byProduct[product] || { unassessed: 0, included: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
   }, [stats, product])
 
   const statCards = [
-    { key: '', label: '总数', value: currentProductStats ? (currentProductStats.pending + currentProductStats.ignored + currentProductStats.cleaned + currentProductStats.uncleanable) : null, color: '#1f2329' },
-    { key: 'pending', label: '待处理', value: currentProductStats?.pending, color: '#165dff' },
-    { key: 'ignored', label: '不予处理', value: currentProductStats?.ignored, color: '#86909c' },
+    { key: '', label: '总数', value: currentProductStats ? (currentProductStats.unassessed + currentProductStats.included + currentProductStats.ignored + currentProductStats.cleaned + currentProductStats.uncleanable) : null, color: '#1f2329' },
+    { key: 'unassessed', label: '待评估', value: currentProductStats?.unassessed, color: '#165dff' },
+    { key: 'included', label: '待清理', value: currentProductStats?.included, color: '#13c2c2' },
     { key: 'cleaned', label: '已清理', value: currentProductStats?.cleaned, color: '#52c41a' },
     { key: 'uncleanable', label: '无法清理', value: currentProductStats?.uncleanable, color: '#d48806' },
+    { key: 'ignored', label: '不予清理', value: currentProductStats?.ignored, color: '#86909c' },
   ]
 
   // ============================================================ 列表列
@@ -513,32 +639,18 @@ export default function CompetitorDirtyDataContent() {
     { title: '原因', dataIndex: 'reason', key: 'reason', width: 200, ellipsis: true, render: (v) => v || '—' },
     { title: '账号名称', dataIndex: 'user_name', key: 'user_name', width: 215, ellipsis: true, render: (v) => v || '—' },
     {
-      title: '操作', key: 'actions', width: 200, fixed: 'right',
-      render: (r) => {
-        if (r.status === 'pending') {
-          if (!canEdit) return <Tag>待处理</Tag>
-          return (
-            <Space size={4}>
-              <Button type="link" size="small" className="!px-0" onClick={(e) => { e.stopPropagation(); doFeedback(r, 'ignored') }}>不予处理</Button>
-              <Button type="link" size="small" className="!px-0" onClick={(e) => { e.stopPropagation(); doFeedback(r, 'cleaned') }}>已清理</Button>
-              <Button type="link" size="small" className="!px-0" style={{ color: '#d48806' }} onClick={(e) => { e.stopPropagation(); doFeedback(r, 'uncleanable') }}>无法清理</Button>
-            </Space>
-          )
-        }
-        const m = STATUS_META[r.status] || STATUS_META.pending
-        const time = r.status_updated_at ? formatLocalDateTimeSec(r.status_updated_at) : ''
-        return (
-          <Space size={4}>
-            <Tag color={m.color}>{m.label}</Tag>
-            {r.status_updated_by ? <span className="text-xs text-ink-500">{r.status_updated_by}{time ? ` · ${time}` : ''}</span> : null}
-            {isAdmin && (
-              <Popconfirm title="重置为待处理？（清空处理人/时间）" onConfirm={() => doReset(r)}>
-                <Button type="link" size="small" className="!px-0">重置</Button>
-              </Popconfirm>
-            )}
-          </Space>
-        )
-      },
+      // 状态列（12-09 拍板：列表去操作，状态五态 Tag；操作全收进抽屉处理区）
+      title: '状态', key: 'status', width: 110, fixed: 'right',
+      render: (r) => (
+        <Space size={4}>
+          {renderDirtyStatusTag(r)}
+          {isAdmin && r.status !== 'pending' && (
+            <Popconfirm title="重置为待评估？（清空评估与结果反馈）" onConfirm={() => doReset(r)}>
+              <Button type="link" size="small" className="!px-0">重置</Button>
+            </Popconfirm>
+          )}
+        </Space>
+      ),
     },
   ]
 
@@ -663,19 +775,10 @@ export default function CompetitorDirtyDataContent() {
           detail ? (
             <Space>
               <span>{detail.resname || detail.resid || `记录 #${detail.id}`}</span>
-              <Tag color={(STATUS_META[detail.status] || STATUS_META.pending).color}>
-                {(STATUS_META[detail.status] || STATUS_META.pending).label}
-              </Tag>
+              {renderDirtyStatusTag(detail)}
             </Space>
           ) : '详情'
         }
-        footer={detail && detail.status === 'pending' && canEdit ? (
-          <Space>
-            <Button onClick={() => doFeedback(detail, 'ignored')}>不予处理</Button>
-            <Button type="primary" onClick={() => doFeedback(detail, 'cleaned')}>已清理</Button>
-            <Button danger style={{ color: '#d48806', borderColor: '#d48806' }} onClick={() => doFeedback(detail, 'uncleanable')}>无法清理</Button>
-          </Space>
-        ) : null}
       >
         {detailLoading || !detail ? (
           <div className="py-12 text-center text-ink-400">加载中…</div>
@@ -735,22 +838,29 @@ export default function CompetitorDirtyDataContent() {
               </div>
             </section>
 
-            {/* 组5 处理反馈 */}
+            {/* 组5 处理反馈（12-09 五态流程：信息回显 KV + 底部操作区） */}
             <section>
               <Typography.Title level={5} className="!m-0 !mb-2">⑤ 处理反馈</Typography.Title>
               <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
                 <div className="flex items-baseline justify-between gap-3 py-1">
-                  <span className="shrink-0 text-xs text-ink-500">status</span>
-                  <span className="text-xs">
-                    <Tag color={(STATUS_META[detail.status] || STATUS_META.pending).color}>
-                      {(STATUS_META[detail.status] || STATUS_META.pending).label}
-                    </Tag>
-                  </span>
+                  <span className="shrink-0 text-xs text-ink-500">状态</span>
+                  <span className="text-xs">{renderDirtyStatusTag(detail)}</span>
                 </div>
-                <KV k="status_updated_by" raw={{ status_updated_by: detail.status_updated_by || '—' }} />
-                <KV k="status_updated_at" raw={{ status_updated_at: detail.status_updated_at ? formatLocalDateTimeSec(detail.status_updated_at) : '—' }} />
-                <KV k="来源邮件日期" raw={{ '来源邮件日期': detail.email_date || '—' }} />
+                {detail.assess_decision ? (
+                  <KV k="评估决策" raw={{ 评估决策: `${detail.assess_decision === 'include' ? '纳入清理' : '不予清理'} · ${detail.assess_by || '—'}${detail.assess_at ? ` · ${formatLocalDateTimeSec(detail.assess_at)}` : ''}` }} />
+                ) : null}
+                {detail.assess_decision ? <KV k="评估备注" raw={{ 评估备注: detail.assess_note || '—' }} /> : null}
+                {detail.status !== 'pending' ? <KV k="结果反馈人" raw={{ 结果反馈人: detail.status_updated_by || '—' }} /> : null}
+                {detail.status !== 'pending' ? <KV k="结果备注" raw={{ 结果备注: detail.status_note || '—' }} /> : null}
               </div>
+
+              {/* 处理区（浅蓝底；一个状态同一时刻最多一个 zone；无说明文字，规则靠交互表达） */}
+              {canEdit && detail.status === 'pending' && !detail.assess_decision && (
+                <AssessZone key={`assess-${detail.id}`} record={detail} onSubmit={doAssess} />
+              )}
+              {canEdit && detail.status === 'pending' && detail.assess_decision === 'include' && (
+                <ResultZone key={`result-${detail.id}`} record={detail} onSubmit={doResult} />
+              )}
             </section>
 
             {/* 组6 原始字段全量（折叠） */}

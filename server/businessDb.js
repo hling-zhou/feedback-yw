@@ -531,6 +531,30 @@ function migratePatrolGroupActionColumns(db) {
 }
 
 /**
+ * 竞对·数据不一致清理：评估/结果两段式字段（12-09 五态流程重设计）。
+ * assess_* = 评估段（纳入/不予 + 备注）；status_note = 结果段备注（status_updated_* 沿用为结果段人/时间）。
+ */
+function migrateDirtyAssessColumns(db) {
+  const cols = db.prepare('PRAGMA table_info(competitor_dirty_records)').all()
+  const names = new Set(cols.map((c) => c.name))
+  if (!names.has('assess_decision')) {
+    db.exec("ALTER TABLE competitor_dirty_records ADD COLUMN assess_decision TEXT")
+  }
+  if (!names.has('assess_note')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN assess_note TEXT')
+  }
+  if (!names.has('assess_by')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN assess_by TEXT')
+  }
+  if (!names.has('assess_at')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN assess_at TEXT')
+  }
+  if (!names.has('status_note')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN status_note TEXT')
+  }
+}
+
+/**
  * 11-18 人工修正根因列迁移：api_patrol_failure_groups 加 root_cause_l1_manual/root_cause_l2_manual/real_root_cause 三列。
  * 人工修正值独立存储不覆盖 LLM 判定（root_cause_l1/l2 保持原判）——两值并存可对比，
  * 是后续统计 LLM 准确率的数据基础；real_root_cause 补历史丢数据洞（前端旧版收了但 UPDATE 没存）。
@@ -1199,6 +1223,7 @@ export function initBusinessSchema() {
   migratePatrolRequestsUniqueV2(db)
   migrateIssueLinksVerdictV2(db)
   migratePatrolGroupActionColumns(db)
+  migrateDirtyAssessColumns(db)
   migratePatrolGroupManualCauseColumns(db)
   migratePatrolDiagnosesFiveSegColumns(db)
   // 记录变更游标与工单写入同事务提交。触发器覆盖单条、批量、替换和删除入口。

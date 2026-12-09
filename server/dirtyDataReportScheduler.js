@@ -41,28 +41,34 @@ function writeDirtyReportState(state) {
  */
 export function buildDirtyDigest(options = {}) {
   const stats = options.stats || buildDirtyStats()
-  const pending = stats.statusTotal.pending
+  // 五态（12-09）：pending 拆待评估/待清理；提醒口径 = 未到终态的都算待处理（两阶段之和）
+  const unassessed = stats.statusTotal.unassessed || 0
+  const included = stats.statusTotal.included || 0
+  const pending = unassessed + included
   const quiet = pending === 0
 
   /** @type {{ priority: 'high' | 'medium' | 'low', pending: number, accounts: Array<{ name: string, count: number }> }[]} */
   const priorityRows = (['high', 'medium', 'low']).map((p) => {
-    const pendingN = stats.byPriorityStatus[p]?.pending || 0
+    const b = stats.byPriorityStatus[p] || {}
+    const pendingN = (b.unassessed || 0) + (b.included || 0)
     const accounts = Object.entries(stats.namedByPriority[p] || {})
       .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
+      .sort((a, b2) => b2.count - a.count)
     return { priority: p, pending: pendingN, accounts }
   })
 
-  /** @type {Array<{ product: string, total: number, todayNew: number, pending: number, pendingHigh: number, pendingMedium: number, cleaned: number, uncleanable: number, ignored: number }>} */
+  /** @type {Array<{ product: string, total: number, todayNew: number, pending: number, unassessed: number, included: number, pendingHigh: number, pendingMedium: number, cleaned: number, uncleanable: number, ignored: number }>} */
   const productRows = Object.keys(stats.byProduct)
     .map((product) => {
       const s = stats.byProduct[product]
       const hp = stats.pendingPriorityByProduct[product] || { high: 0, medium: 0 }
       return {
         product,
-        total: s.pending + s.ignored + s.cleaned + s.uncleanable,
+        total: (s.unassessed || 0) + (s.included || 0) + s.ignored + s.cleaned + s.uncleanable,
         todayNew: stats.todayNewByProduct[product] || 0,
-        pending: s.pending,
+        pending: (s.unassessed || 0) + (s.included || 0),
+        unassessed: s.unassessed || 0,
+        included: s.included || 0,
         pendingHigh: hp.high,
         pendingMedium: hp.medium,
         cleaned: s.cleaned,
@@ -72,11 +78,15 @@ export function buildDirtyDigest(options = {}) {
     })
     .sort((a, b) => b.total - a.total)
 
-  const highMediumPending = (stats.byPriorityStatus.high?.pending || 0) + (stats.byPriorityStatus.medium?.pending || 0)
+  const hb = stats.byPriorityStatus.high || {}
+  const mb = stats.byPriorityStatus.medium || {}
+  const highMediumPending = (hb.unassessed || 0) + (hb.included || 0) + (mb.unassessed || 0) + (mb.included || 0)
   return {
     date: localDateStr(new Date()),
     total: stats.total,
     pending,
+    unassessed,
+    included,
     todayNew: stats.todayNew,
     todayNewPriority: stats.todayNewPriority,
     quiet,
@@ -130,7 +140,7 @@ export function renderDirtyDigestHtml(digest, options = {}) {
   } else {
     lines.push(`<p style="margin:0 0 12px;padding:8px 10px;background:#f7f8fa;border-left:3px solid #534ab7;border-radius:0 6px 6px 0;">`)
     lines.push(`<strong>竞对保障 · 数据不一致待处理提醒</strong> · ${esc(digest.date)}<br>`)
-    lines.push(`存量记录共 <strong>${digest.total}</strong> 条，其中待处理 <strong style="color:#d4380d;">${digest.pending}</strong> 条；今日新增 <strong>${digest.todayNew}</strong> 条${todayNewDetail}。`)
+    lines.push(`存量记录共 <strong>${digest.total}</strong> 条，其中待处理 <strong style="color:#d4380d;">${digest.pending}</strong> 条（待评估 ${digest.unassessed} / 待清理 ${digest.included}）；今日新增 <strong>${digest.todayNew}</strong> 条${todayNewDetail}。`)
     lines.push(`</p>`)
   }
 
@@ -150,17 +160,18 @@ export function renderDirtyDigestHtml(digest, options = {}) {
       lines.push(`<tr><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;color:${color};font-weight:600;">${PRIORITY_LABELS[row.priority]}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${row.pending}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${accounts}</td></tr>`)
     }
     lines.push(`</table>`)
-    lines.push(`<p style="margin:0 0 12px;font-size:12px;color:#4e5969;">直达清单：${link('/competitor-dirty?priority=high&status=pending', '高优先级待处理')} · ${link('/competitor-dirty?priority=medium&status=pending', '中优先级待处理')}</p>`)
+    lines.push(`<p style="margin:0 0 12px;font-size:12px;color:#4e5969;">直达清单：${link('/competitor-dirty?priority=high&status=unassessed', '高优先级待评估')} · ${link('/competitor-dirty?priority=medium&status=unassessed', '中优先级待评估')} · ${link('/competitor-dirty?priority=high&status=included', '高优先级待清理')} · ${link('/competitor-dirty?priority=medium&status=included', '中优先级待清理')}</p>`)
   }
 
   // ③ 产品分布表（总数带今日新增；待处理带高/中分项——00:34 拍板）
   lines.push(`<table style="border-collapse:collapse;font-size:12px;margin:0 0 12px;">`)
-  lines.push(`<tr><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">产品</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">总数(今日新增)</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">待处理</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">已清理</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">无法清理</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">不予处理</th></tr>`)
+  lines.push(`<tr><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">产品</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">总数(今日新增)</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">待评估</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">待清理</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">已清理</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">无法清理</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">不予清理</th></tr>`)
   for (const row of digest.productRows) {
     const totalCell = row.todayNew > 0 ? `${row.total}（今日新增 ${row.todayNew}）` : String(row.total)
+    const unassessedCell = String(row.unassessed)
     const hm = row.pendingHigh + row.pendingMedium
-    const pendingCell = hm > 0 ? `${row.pending}（<span style="color:#d4380d;">高 ${row.pendingHigh} / 中 ${row.pendingMedium}</span>）` : String(row.pending)
-    lines.push(`<tr><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${esc(row.product)}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${totalCell}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${pendingCell}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${row.cleaned}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${row.uncleanable}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${row.ignored}</td></tr>`)
+    const includedCell = hm > 0 ? `${row.included}（<span style="color:#d4380d;">高 ${row.pendingHigh} / 中 ${row.pendingMedium}</span>）` : String(row.included)
+    lines.push(`<tr><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${esc(row.product)}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${totalCell}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${unassessedCell}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${includedCell}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${row.cleaned}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${row.uncleanable}</td><td style="padding:4px 10px;border-bottom:1px solid #f0f1f2;">${row.ignored}</td></tr>`)
   }
   lines.push(`</table>`)
 

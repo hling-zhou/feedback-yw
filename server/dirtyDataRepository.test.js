@@ -98,30 +98,43 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     expect(listed.total).toBeGreaterThanOrEqual(2)
   })
 
-  it('不可改判状态机：pending→三态成功，非 pending 再改返回 null（路由层转 409）', async () => {
-    const { insertDirtyRecords, markDirtyRecordStatus, listDirtyRecords } = await import('./dirtyDataRepository.js')
+  it('两段式状态机（12-09）：未评估反馈 null → 评估 include → 结果三态；非 pending 再改 null', async () => {
+    const { insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus, listDirtyRecords } = await import('./dirtyDataRepository.js')
     const ins = insertDirtyRecords([makeInput({ resid: 'st-1', reason: 'st' })])
     const id = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'st-1').id
-    expect(markDirtyRecordStatus(id, 'cleaned', 'alice')).toEqual({ id, status: 'cleaned' })
+    // 未评估直接反馈 → null（路由层 409）
+    expect(markDirtyRecordStatus(id, 'cleaned', 'alice')).toBeNull()
+    // 评估纳入 → pending 不变 + include
+    expect(markDirtyRecordAssess(id, { decision: 'include', note: '需要清理，需要账号负责人授权。' }, 'alice')).toEqual({ id, status: 'pending', decision: 'include' })
+    // 已评估再评估 → null（评估锁死）
+    expect(markDirtyRecordAssess(id, { decision: 'ignore' }, 'bob')).toBeNull()
+    // 结果反馈成功；非 pending 再改 null；pending 非法目标 null
+    expect(markDirtyRecordStatus(id, 'cleaned', 'alice', { note: '已完成清理' })).toEqual({ id, status: 'cleaned' })
     expect(markDirtyRecordStatus(id, 'ignored', 'bob')).toBeNull()
     expect(markDirtyRecordStatus(id, 'uncleanable', 'bob')).toBeNull()
-    expect(markDirtyRecordStatus(id, 'pending', 'bob')).toBeNull() // pending 非法目标
+    expect(markDirtyRecordStatus(id, 'pending', 'bob')).toBeNull()
     const detail = (await import('./dirtyDataRepository.js')).getDirtyRecord(id)
     expect(detail.status).toBe('cleaned')
     expect(detail.status_updated_by).toBe('alice')
+    expect(detail.status_note).toBe('已完成清理')
+    expect(detail.assess_decision).toBe('include')
     void ins
   })
 
-  it('admin reset：唯一回边 pending，清空操作人/时间；pending 行 reset 无效果', async () => {
-    const { insertDirtyRecords, markDirtyRecordStatus, resetDirtyRecordToPending, listDirtyRecords } = await import('./dirtyDataRepository.js')
+  it('评估出口即终态（12-09）：ignore → status=ignored；admin reset：唯一回边清评估段；pending 行 reset 无效果', async () => {
+    const { insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus, resetDirtyRecordToPending, listDirtyRecords } = await import('./dirtyDataRepository.js')
     insertDirtyRecords([makeInput({ resid: 'rs-1', reason: 'rs' })])
     const id = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'rs-1').id
     expect(resetDirtyRecordToPending(id)).toBeNull() // pending 非 pending 条件不满足
-    markDirtyRecordStatus(id, 'ignored', 'alice')
+    // 评估 ignore（备注由路由层必填校验，repository 直收）→ 直达终态 ignored
+    expect(markDirtyRecordAssess(id, { decision: 'ignore', note: '账号已回收' }, 'alice')).toEqual({ id, status: 'ignored', decision: 'ignore' })
+    expect(markDirtyRecordStatus(id, 'cleaned', 'bob')).toBeNull() // 终态不可再动
     expect(resetDirtyRecordToPending(id)).toEqual({ id, status: 'pending' })
     const detail = (await import('./dirtyDataRepository.js')).getDirtyRecord(id)
     expect(detail.status).toBe('pending')
     expect(detail.status_updated_by).toBe('')
+    expect(detail.assess_decision).toBeNull() // 评估段一并清回未评估
+    expect(detail.assess_by).toBe('')
   })
 
   it('优先级：三组动态计算 + 多组取更高 + 兜底低；配置改动即时生效', async () => {
@@ -163,7 +176,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
   })
 
   it('stats 聚合：五态计数 + 今日新增（总/产品/高中分项）+ 点名表数字互恰', async () => {
-    const { insertDirtyRecords, buildDirtyStats, markDirtyRecordStatus, listDirtyRecords, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
+    const { insertDirtyRecords, buildDirtyStats, markDirtyRecordAssess, markDirtyRecordStatus, listDirtyRecords, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
     saveDirtyWatchedAccounts({ high: ['stat_h'], medium: ['stat_m'], low: [] })
 
     const now = new Date()
@@ -180,22 +193,23 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     ], { pushedAt: todayIso })
     insertDirtyRecords([makeInput({ resid: 'sx-old', reason: 'sxold', userName: 'stat_l', mainType: '网络' })], { pushedAt: oldIso })
 
-    // 今日一条已清理
+    // 今日一条：评估纳入 → 已清理（12-09 两段式：结果反馈前须评估）
     const id2 = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'sx-2').id
-    markDirtyRecordStatus(id2, 'cleaned', 'tester')
+    markDirtyRecordAssess(id2, { decision: 'include' }, 'tester')
+    markDirtyRecordStatus(id2, 'cleaned', 'tester', { note: '已完成清理' })
 
     const stats = buildDirtyStats()
     expect(stats.total).toBeGreaterThanOrEqual(4)
     expect(stats.todayNew).toBeGreaterThanOrEqual(3)
     expect(stats.todayNewPriority.high).toBeGreaterThanOrEqual(1)
     expect(stats.todayNewPriority.medium).toBeGreaterThanOrEqual(1)
-    expect(stats.byProduct['虚拟私有云'].pending).toBeGreaterThanOrEqual(1)
+    expect(stats.byProduct['虚拟私有云'].unassessed).toBeGreaterThanOrEqual(1) // 待评估（12-09 五态）
     expect(stats.byProduct['云组网'].cleaned).toBeGreaterThanOrEqual(1)
     expect(stats.pendingPriorityByProduct['虚拟私有云'].high).toBeGreaterThanOrEqual(1)
-    // 点名表：high 账号 stat_h 至少 1 条待处理
+    // 点名表：high 账号 stat_h 至少 1 条未到终态
     expect(stats.namedByPriority.high['stat_h']).toBeGreaterThanOrEqual(1)
-    // 总数 = 四态之和（设计 §4.2 卡片口径）
-    const sum = stats.statusTotal.pending + stats.statusTotal.ignored + stats.statusTotal.cleaned + stats.statusTotal.uncleanable
+    // 总数 = 五态之和（12-09 卡片口径）
+    const sum = stats.statusTotal.unassessed + stats.statusTotal.included + stats.statusTotal.ignored + stats.statusTotal.cleaned + stats.statusTotal.uncleanable
     expect(sum).toBe(stats.total)
   })
 

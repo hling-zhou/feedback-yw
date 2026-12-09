@@ -325,9 +325,17 @@ export function listDirtyRecords(options = {}) {
       params.push(...mainTypes)
     }
   }
-  if (options.status && DIRTY_STATUS_VALUES.includes(options.status)) {
+  // 五态筛选（12-09）：unassessed=待评估（pending+未评估）、included=待清理（pending+已纳入）；
+  // 旧四态码仍直收（ignored/cleaned/uncleanable；pending 向后兼容 = 两种 pending 全收）
+  if (options.status && options.status !== 'pending' && DIRTY_STATUS_VALUES.includes(options.status)) {
     where.push('status = ?')
     params.push(options.status)
+  } else if (options.status === 'unassessed') {
+    where.push("status = 'pending' AND (assess_decision IS NULL OR assess_decision = '')")
+  } else if (options.status === 'included') {
+    where.push("status = 'pending' AND assess_decision = 'include'")
+  } else if (options.status === 'pending') {
+    where.push("status = 'pending'")
   }
   // 优先级筛选落 SQL：高/中 = 关注账号显式匹配，低 = 不在关注名单（动态计算同口径）
   if (options.priority === 'high' || options.priority === 'medium') {
@@ -364,7 +372,8 @@ export function listDirtyRecords(options = {}) {
   const rows = db
     .prepare(
       `SELECT id, pool_id, "group", type, main_type, resid, resname, reason, user_name, user_id,
-              pool_name, region, status, status_updated_by, status_updated_at, pushed_at, email_date
+              pool_name, region, status, status_updated_by, status_updated_at, status_note,
+              assess_decision, assess_note, assess_by, assess_at, pushed_at, email_date
        FROM competitor_dirty_records ${whereSql}
        ORDER BY ${prioCase}, pushed_at DESC, id DESC
        LIMIT ? OFFSET ?`,
@@ -392,7 +401,7 @@ export function buildDirtyStats(options = {}) {
   const todayLocal = localDateStr(new Date())
 
   const rows = db
-    .prepare(`SELECT main_type, user_name, status, pushed_at FROM competitor_dirty_records`)
+    .prepare(`SELECT main_type, user_name, status, assess_decision, pushed_at FROM competitor_dirty_records`)
     .all()
   /** @type {Record<string, Record<string, number>>} product → status → count */
   const byProduct = {}
@@ -409,31 +418,37 @@ export function buildDirtyStats(options = {}) {
 
   let total = 0
   let todayNew = 0
-  const statusTotal = { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
+  /** 五态计数（12-09）：pending 拆 unassessed（待评估）/included（待清理），三终态不变 */
+  const statusTotal = { unassessed: 0, included: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
 
   for (const r of rows) {
     const product = resolveDirtyProduct(r.main_type, map)
     const priority = resolveDirtyPriority(r.user_name, watched)
-    const status = String(r.status || 'pending')
-    const isToday = String(r.pushed_at || '').slice(0, 10) === todayLocal
+    const raw = String(r.status || 'pending')
+    // pending 行按评估段细分；旧库无 assess 列值（NULL/''）= 待评估
+    const status = raw === 'pending'
+      ? (r.assess_decision === 'include' ? 'included' : 'unassessed')
+      : raw
 
-    byProduct[product] = byProduct[product] || { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
+    byProduct[product] = byProduct[product] || { unassessed: 0, included: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
     byProduct[product][status] = (byProduct[product][status] || 0) + 1
     total += 1
     statusTotal[status] = (statusTotal[status] || 0) + 1
 
+    const isToday = String(r.pushed_at || '').slice(0, 10) === todayLocal
     if (isToday) {
       todayNew += 1
       todayNewByProduct[product] = (todayNewByProduct[product] || 0) + 1
       todayNewPriority[priority] = (todayNewPriority[priority] || 0) + 1
     }
-    if (status === 'pending') {
+    // 两种待处理阶段（待评估/待清理）都进优先级点名统计
+    if (status === 'unassessed' || status === 'included') {
       pendingPriorityByProduct[product] = pendingPriorityByProduct[product] || { high: 0, medium: 0 }
       if (priority === 'high' || priority === 'medium') {
         pendingPriorityByProduct[product][priority] += 1
       }
-      byPriorityStatus[priority] = byPriorityStatus[priority] || { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
-      byPriorityStatus[priority].pending += 1
+      byPriorityStatus[priority] = byPriorityStatus[priority] || { unassessed: 0, included: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
+      byPriorityStatus[priority][status] += 1
       if (priority === 'high' || priority === 'medium') {
         namedByPriority[priority][String(r.user_name || '')] = (namedByPriority[priority][String(r.user_name || '')] || 0) + 1
       }
@@ -478,26 +493,129 @@ export function getDirtyRecord(id) {
 }
 
 /**
- * 处理反馈（不可改判状态机：status≠pending → 返回 null 由路由层转 409）。
+ * 评估提交（12-09 五态流程：pending+未评估才可评估；ignore 必填校验在路由层）。
+ * include → status 仍 pending（待清理）；ignore → status=ignored（终态）。
  * @param {number} id
- * @param {'ignored' | 'cleaned' | 'uncleanable'} status
+ * @param {{ decision: 'include' | 'ignore', note?: string }} assess
  * @param {string} username
  */
-export function markDirtyRecordStatus(id, status, username) {
+export function markDirtyRecordAssess(id, assess, username) {
   const db = getDb()
-  if (!DIRTY_STATUS_VALUES.includes(status) || status === 'pending') return null
+  const now = new Date().toISOString()
+  const note = String(assess.note || '').trim()
+  if (assess.decision === 'ignore') {
+    const info = db
+      .prepare(
+        `UPDATE competitor_dirty_records
+         SET assess_decision = 'ignore', assess_note = ?, assess_by = ?, assess_at = ?,
+             status = 'ignored', status_updated_by = ?, status_updated_at = ?
+         WHERE id = ? AND status = 'pending' AND (assess_decision IS NULL OR assess_decision = '')`,
+      )
+      .run(note, String(username || ''), now, String(username || ''), now, id)
+    return info.changes > 0 ? { id, status: 'ignored', decision: 'ignore' } : null
+  }
+  // include：保持 pending，进入「待清理」阶段
   const info = db
     .prepare(
       `UPDATE competitor_dirty_records
-       SET status = ?, status_updated_by = ?, status_updated_at = ?
-       WHERE id = ? AND status = 'pending'`,
+       SET assess_decision = 'include', assess_note = ?, assess_by = ?, assess_at = ?
+       WHERE id = ? AND status = 'pending' AND (assess_decision IS NULL OR assess_decision = '')`,
     )
-    .run(status, String(username || ''), new Date().toISOString(), id)
+    .run(note, String(username || ''), now, id)
+  return info.changes > 0 ? { id, status: 'pending', decision: 'include' } : null
+}
+
+/**
+ * 评估回传导入（12-09 BCOP 场景）：xlsx 行 → dedup_key 匹配 → 只写评估层。
+ * 防改判：仅更新 status=pending 且未评估的行；已评估/已有结果/无匹配一律跳过并计数。
+ * 值归一由路由层注入（同义措辞宽容归一；结果层值 rejected）。
+ * @param {import('./dirtyDataEmailIngestion.js').DirtyRecordInput[]} inputs parseDirtyXlsx 产物
+ * @param {{ normValue: (v: unknown) => 'include' | 'ignore' | '' | null,
+ *           noteValue: (raw: Record<string, unknown>, cellValue: unknown) => string, importedBy: string }} ctx
+ */
+export function applyDirtyAssessImport(inputs, ctx) {
+  const db = getDb()
+  const now = new Date().toISOString()
+  const stmtRow = db.prepare('SELECT id, status, assess_decision FROM competitor_dirty_records WHERE dedup_key = ?')
+  const stmtInclude = db.prepare(
+    `UPDATE competitor_dirty_records
+     SET assess_decision = 'include', assess_note = ?, assess_by = ?, assess_at = ?
+     WHERE id = ? AND status = 'pending' AND (assess_decision IS NULL OR assess_decision = '')`,
+  )
+  const stmtIgnore = db.prepare(
+    `UPDATE competitor_dirty_records
+     SET assess_decision = 'ignore', assess_note = ?, assess_by = ?, assess_at = ?,
+         status = 'ignored', status_updated_by = ?, status_updated_at = ?
+     WHERE id = ? AND status = 'pending' AND (assess_decision IS NULL OR assess_decision = '')`,
+  )
+  let updated = 0
+  let skipped = 0
+  let rejected = 0
+  let unmatched = 0
+  let empty = 0
+  /** @type {Array<{ resid: string, value: string, reason: string }>} */
+  const rejectedList = []
+  for (const input of inputs) {
+    // 评估列：宽容探测「是否清理/清理状态/是否纳入清理」等同义列
+    const raw = /** @type {Record<string, unknown>} */ (input.raw || {})
+    let cellValue = null
+    for (const k of ['是否清理', '清理状态', '是否纳入清理', '评估结论', '是否需要清理']) {
+      if (raw[k] !== null && raw[k] !== undefined && String(raw[k]).trim() !== '') {
+        cellValue = raw[k]
+        break
+      }
+    }
+    if (cellValue === null) { empty += 1; continue } // 没填评估列 → 跳过
+    const decision = ctx.normValue(cellValue)
+    if (decision === null) {
+      rejected += 1
+      if (rejectedList.length < 50) {
+        rejectedList.push({ resid: String(input.resid || ''), value: String(cellValue).slice(0, 40), reason: '值无法识别（结果反馈请在页面操作）' })
+      }
+      continue
+    }
+    if (decision === '') { empty += 1; continue } // 空白 → 跳过
+    const dedupKey = buildDirtyDedupKey(input)
+    const row = /** @type {{ id: number, status: string, assess_decision: string | null } | undefined} */ (stmtRow.get(dedupKey))
+    if (!row) { unmatched += 1; continue }
+    if (row.status !== 'pending' || (row.assess_decision !== null && row.assess_decision !== '')) {
+      skipped += 1 // 已评估或已有结果 → 防改判跳过
+      continue
+    }
+    const note = ctx.noteValue(raw, cellValue)
+    const info = decision === 'ignore'
+      ? stmtIgnore.run(note, ctx.importedBy, now, ctx.importedBy, now, row.id)
+      : stmtInclude.run(note, ctx.importedBy, now, row.id)
+    if (info.changes > 0) updated += 1
+    else skipped += 1
+  }
+  return { updated, skipped, rejected, unmatched, empty, total: inputs.length, rejectedList }
+}
+
+/**
+ * 处理反馈（不可改判状态机：status≠pending → 返回 null 由路由层转 409）。
+ * 12-09 五态流程前置：必须已评估纳入（assess_decision=include）才可反馈结果。
+ * @param {number} id
+ * @param {'ignored' | 'cleaned' | 'uncleanable'} status
+ * @param {string} username
+ * @param {{ note?: string }} [meta]
+ */
+export function markDirtyRecordStatus(id, status, username, meta = {}) {
+  const db = getDb()
+  if (!DIRTY_STATUS_VALUES.includes(status) || status === 'pending') return null
+  const note = String(meta.note || '').trim()
+  const info = db
+    .prepare(
+      `UPDATE competitor_dirty_records
+       SET status = ?, status_updated_by = ?, status_updated_at = ?, status_note = ?
+       WHERE id = ? AND status = 'pending' AND assess_decision = 'include'`,
+    )
+    .run(status, String(username || ''), new Date().toISOString(), note, id)
   return info.changes > 0 ? { id, status } : null
 }
 
 /**
- * admin 重置后门（00:29 拍板：唯一回边，清空操作人/时间）。
+ * admin 重置后门（00:29 拍板：唯一回边，清空操作人/时间；12-09 扩展：评估段一并清回未评估）。
  * @param {number} id
  */
 export function resetDirtyRecordToPending(id) {
@@ -505,7 +623,8 @@ export function resetDirtyRecordToPending(id) {
   const info = db
     .prepare(
       `UPDATE competitor_dirty_records
-       SET status = 'pending', status_updated_by = '', status_updated_at = ''
+       SET status = 'pending', status_updated_by = '', status_updated_at = '', status_note = NULL,
+           assess_decision = NULL, assess_note = NULL, assess_by = '', assess_at = ''
        WHERE id = ? AND status != 'pending'`,
     )
     .run(id)

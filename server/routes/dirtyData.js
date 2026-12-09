@@ -12,9 +12,11 @@
 import { requirePermission, requireAdmin } from '../middleware.js'
 import { logAuditFromRequest } from '../audit.js'
 import {
+  applyDirtyAssessImport,
   buildDirtyStats,
   getDirtyRecord,
   listDirtyRecords,
+  markDirtyRecordAssess,
   markDirtyRecordStatus,
   readDirtyEmailConfig,
   readDirtyLatestPushedAt,
@@ -78,25 +80,61 @@ export function registerDirtyDataRoutes(app) {
     return { stats, latestPushedAt: readDirtyLatestPushedAt() }
   })
 
-  // ============================================================ 处理反馈（editRecord）
+  // ============================================================ 处理反馈（editRecord；12-09 五态流程：须先评估纳入）
   app.patch(
     '/api/dirty-data/records/:id/status',
     { preHandler: requirePermission('editRecord') },
     async (request, reply) => {
       const { id } = /** @type {{ id: string }} */ (request.params)
-      const body = /** @type {{ status?: string, comment?: string }} */ (request.body || {})
+      const body = /** @type {{ status?: string, note?: string }} */ (request.body || {})
       if (!/** @type {any} */ (DIRTY_FEEDBACK_STATUSES).includes(body.status)) {
         return reply.code(400).send({ error: 'status 仅支持 ignored / cleaned / uncleanable' })
       }
-      const updated = markDirtyRecordStatus(Number(id), /** @type {any} */ (body.status), request.user?.username || '')
+      // uncleanable 必填备注（12-09 拍板）；cleaned 预填默认文案在前端，可留空
+      const note = String(body.note ?? '').trim()
+      if (body.status === 'uncleanable' && !note) {
+        return reply.code(400).send({ error: '无法清理必须填写备注（原因）' })
+      }
+      const updated = markDirtyRecordStatus(Number(id), /** @type {any} */ (body.status), request.user?.username || '', { note })
       if (!updated) {
-        // 非 pending（已反馈）或不存在——不可改判状态机（设计 §3.2：唯一回边是 admin reset）
         const record = getDirtyRecord(Number(id))
         if (!record) return reply.code(404).send({ error: '记录不存在' })
+        // 待清理（已纳入）才可反馈结果——未评估行拒绝（12-09 两阶段串行拍板）
+        if (record.status === 'pending' && !record.assess_decision) {
+          return reply.code(409).send({ error: '该记录尚未评估，请先在评估区提交「纳入清理」' })
+        }
         return reply.code(409).send({ error: `该记录已反馈为「${record.status}」，不可改判；如需修正请联系管理员重置` })
       }
       logAuditFromRequest(request, 'competitor_dirty.record_status_update', {
-        id: Number(id), status: body.status,
+        id: Number(id), status: body.status, note,
+      })
+      return { record: getDirtyRecord(Number(id)) }
+    },
+  )
+
+  // ============================================================ 评估提交（editRecord；12-09 五态流程）
+  app.patch(
+    '/api/dirty-data/records/:id/assess',
+    { preHandler: requirePermission('editRecord') },
+    async (request, reply) => {
+      const { id } = /** @type {{ id: string }} */ (request.params)
+      const body = /** @type {{ decision?: string, note?: string }} */ (request.body || {})
+      if (body.decision !== 'include' && body.decision !== 'ignore') {
+        return reply.code(400).send({ error: 'decision 仅支持 include（纳入清理）/ ignore（不予清理）' })
+      }
+      // 不予清理必填备注（12-09 拍板）；纳入清理默认文案在前端，可留空
+      const note = String(body.note ?? '').trim()
+      if (body.decision === 'ignore' && !note) {
+        return reply.code(400).send({ error: '不予清理必须填写备注（不清理的原因）' })
+      }
+      const updated = markDirtyRecordAssess(Number(id), { decision: body.decision, note }, request.user?.username || '')
+      if (!updated) {
+        const record = getDirtyRecord(Number(id))
+        if (!record) return reply.code(404).send({ error: '记录不存在' })
+        return reply.code(409).send({ error: '该记录不可评估：已评估或已反馈结果；如需修正请联系管理员重置' })
+      }
+      logAuditFromRequest(request, 'competitor_dirty.record_assess', {
+        id: Number(id), decision: body.decision, note,
       })
       return { record: getDirtyRecord(Number(id)) }
     },
@@ -290,6 +328,65 @@ export function registerDirtyDataRoutes(app) {
           filename: String(body.filename || ''), trigger: 'manual_upload',
           inserted: result.inserted, skipped: result.skipped, total: result.total,
         },
+      })
+      return result
+    },
+  )
+
+  // ============================================================ 评估回传导入（12-09：BCOP 同事在 excel 填评估列回传）
+  app.post(
+    '/api/dirty-data/assess-import',
+    { preHandler: requirePermission('editRecord') },
+    async (request, reply) => {
+      const body = /** @type {{ fileBase64?: string, filename?: string }} */ (request.body || {})
+      if (typeof body.fileBase64 !== 'string' || !body.fileBase64) {
+        return reply.code(400).send({ error: '缺少 fileBase64（xlsx 文件 base64）' })
+      }
+      const buffer = Buffer.from(body.fileBase64, 'base64')
+      if (buffer.length === 0) return reply.code(400).send({ error: '文件内容为空' })
+      if (buffer.length > DIRTY_IMPORT_MAX_BYTES) {
+        return reply.code(400).send({ error: `文件超过 ${Math.round(DIRTY_IMPORT_MAX_BYTES / 1024 / 1024)}MB 上限` })
+      }
+      const records = await parseDirtyXlsx(buffer)
+      if (records.length === 0) return reply.code(400).send({ error: '未解析到数据行（首 sheet 为空）' })
+
+      // 值归一（12-09 实物定标：BCOP 回传形如「是，需要账号负责人授权」——前缀决策 + 逗号后备注）：
+      // 是/是，xxx → include（xxx 进备注）；否/否，xxx → ignore（xxx 进备注，路由层必填校验）；
+      // 结果层值（已清理/无法清理）拒收——结果须页面人工反馈
+      const parseAssessCell = (v) => {
+        const s = String(v ?? '').trim()
+        if (!s) return { decision: '' }
+        if (/^是[，,]?\s*/.test(s) || /^(纳入清理|需要清理|要清理|需要)$/i.test(s)) {
+          return { decision: 'include', note: s.replace(/^是[，,]?\s*/, '') || '' }
+        }
+        if (/^否[，,]?\s*/.test(s) || /^(不予清理|无需清理|不清理|不需要)$/i.test(s)) {
+          return { decision: 'ignore', note: s.replace(/^否[，,]?\s*/, '') || '' }
+        }
+        return null // 无法识别（含结果层值）→ rejected
+      }
+      const normValue = (v) => {
+        const p = parseAssessCell(v)
+        return p === null ? null : p.decision
+      }
+      const noteValue = (raw, cellValue) => {
+        // 优先取「是否清理」格内逗号后的备注；否则退探测备注列
+        const p = parseAssessCell(cellValue)
+        if (p && p.note) return p.note
+        for (const k of ['清理备注', '评估备注', '备注', '不清理原因', '原因说明']) {
+          const v = String(raw?.[k] ?? '').trim()
+          if (v) return v
+        }
+        return ''
+      }
+      const result = applyDirtyAssessImport(records, {
+        normValue,
+        noteValue,
+        importedBy: `import:${String(body.filename || 'assess-import')}`,
+      })
+      logAuditFromRequest(request, 'competitor_dirty.assess_import', {
+        filename: String(body.filename || ''),
+        updated: result.updated, skipped: result.skipped, rejected: result.rejected,
+        unmatched: result.unmatched, total: result.total,
       })
       return result
     },
