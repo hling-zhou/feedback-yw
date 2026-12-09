@@ -14,6 +14,7 @@ import { logAuditFromRequest } from '../audit.js'
 import {
   applyDirtyAssessImport,
   buildDirtyStats,
+  clearDirtyRecords,
   getDirtyRecord,
   listDirtyRecords,
   markDirtyRecordAssess,
@@ -157,6 +158,13 @@ export function registerDirtyDataRoutes(app) {
     },
   )
 
+  // ============================================================ admin 一键清空（12-09 拍板：数据乱了重来）
+  app.post('/api/dirty-data/clear-all', { preHandler: requireAdmin() }, async (request) => {
+    const result = clearDirtyRecords()
+    logAuditFromRequest(request, 'competitor_dirty.clear_all', { deleted: result.deleted })
+    return result
+  })
+
   // ============================================================ 邮件拉取（manageTags）
   app.get('/api/dirty-data/email-status', { preHandler: requirePermission('view') }, async () => {
     const c = readDirtyEmailConfig()
@@ -199,7 +207,10 @@ export function registerDirtyDataRoutes(app) {
       imapHost: typeof body.imapHost === 'string' && body.imapHost.trim() ? body.imapHost.trim() : prev.imapHost,
       imapPort: Number(body.imapPort) > 0 ? Number(body.imapPort) : prev.imapPort,
       imapTls: body.imapTls !== false,
-      imapUser: typeof body.imapUser === 'string' && body.imapUser.trim() ? body.imapUser.trim() : prev.imapUser,
+      // 掩码值防回存（12-09 实证：GET 脱敏回显被表单回填后原样保存，把 z***@cmss 掩码覆盖了真用户名 → 454 登录失败）：
+      // 值含 ***（GET 回显掩码形态）视为「未修改」，保留库内原值——对齐授权码「留空保留」先例
+      imapUser: typeof body.imapUser === 'string' && body.imapUser.trim() && !body.imapUser.includes('***')
+        ? body.imapUser.trim() : prev.imapUser,
       // 授权码：填写则更新，留空/不传则保留原值（对齐巡检 PUT config 先例）
       imapAuthCode: typeof body.imapAuthCode === 'string' && body.imapAuthCode.trim() ? body.imapAuthCode.trim() : prev.imapAuthCode,
       subjectKeyword: typeof body.subjectKeyword === 'string' && body.subjectKeyword.trim() ? body.subjectKeyword.trim() : prev.subjectKeyword,

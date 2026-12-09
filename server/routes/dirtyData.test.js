@@ -308,4 +308,87 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     const badExt = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64: buf.toString('base64'), filename: 'd.txt' } })
     expect(badExt.statusCode).toBe(400)
   })
+
+  it('⑨ 评估回传导入（editRecord 权限，12-09 链式）：复合值前缀归一 + 防改判 + viewer 403', async () => {
+    const XLSX = await import('xlsx')
+    const mkRow = (resid, assess) => ({
+      pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid, resname: `Subnet_${resid}`, reason: 'evn不一致',
+      user_name: 'assess_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47',
+      ...(assess === undefined ? {} : { 是否清理: assess }),
+    })
+    // 3 行：复合值是（include+备注） / 否（ignore+备注） / 空（跳过）
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
+      mkRow('as-1', '是，需要账号负责人授权'),
+      mkRow('as-2', '否，业务已下线'),
+      mkRow('as-3', null),
+    ]), 'data')
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+    const fileBase64 = buf.toString('base64')
+
+    // viewer 无 editRecord → 403
+    const v = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(viewerToken), payload: { fileBase64, filename: 'assess.xlsx' } })
+    expect(v.statusCode).toBe(403)
+
+    // 先走常规 import 种下 3 行（链式场景同款：一份文件两段）
+    const seed = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64, filename: 'assess.xlsx' } })
+    expect(seed.statusCode).toBe(200)
+    expect(seed.json().inserted).toBe(3)
+
+    // 评估回传（editor 含 editRecord）：是→include（备注拆分） / 否→ignore（status 转 ignored） / 空跳过
+    const r1 = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(editorToken), payload: { fileBase64, filename: 'assess.xlsx' } })
+    expect(r1.statusCode).toBe(200)
+    expect(r1.json()).toMatchObject({ updated: 2, skipped: 0, rejected: 0, unmatched: 0, empty: 1, total: 3 })
+
+    const db = getDb()
+    const inc = /** @type {any} */ (db.prepare("SELECT assess_decision, assess_note, status FROM competitor_dirty_records WHERE resid='as-1'").get())
+    expect(inc.assess_decision).toBe('include')
+    expect(inc.assess_note).toBe('需要账号负责人授权')
+    expect(inc.status).toBe('pending')
+    const ign = /** @type {any} */ (db.prepare("SELECT assess_decision, assess_note, status FROM competitor_dirty_records WHERE resid='as-2'").get())
+    expect(ign.assess_decision).toBe('ignore')
+    expect(ign.assess_note).toBe('业务已下线')
+    expect(ign.status).toBe('ignored')
+
+    // 防改判：重复回传 → 已评估 2 行全 skipped
+    const r2 = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(editorToken), payload: { fileBase64, filename: 'assess.xlsx' } })
+    expect(r2.json()).toMatchObject({ updated: 0, skipped: 2, empty: 1 })
+
+    // 结果层值拒收：已清理/无法清理 → rejected（结果须页面人工反馈）
+    const wb2 = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb2, XLSX.utils.json_to_sheet([
+      { ...mkRow('as-1'), 是否清理: '已清理' },
+    ]), 'data')
+    const r3 = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(editorToken), payload: { fileBase64: XLSX.write(wb2, { type: 'buffer', bookType: 'xlsx' }).toString('base64'), filename: 'result.xlsx' } })
+    expect(r3.json()).toMatchObject({ rejected: 1, updated: 0 })
+  })
+
+  it('⑩ admin 一键清空（12-09）：清表 + ingestion state 重置；editor/viewer 403', async () => {
+    const db = getDb()
+    const before = /** @type {any} */ (db.prepare('SELECT COUNT(*) c FROM competitor_dirty_records').get()).c
+    expect(before).toBeGreaterThan(0)
+    // state 先写成「今天已拉」形态，验证清空会重置（防重启 catchUp 跳过补拉）
+    db.prepare("UPDATE meta SET value = json_set(value, '$.lastFetchDate', '2099-01-01') WHERE key = 'competitor_dirty_email_ingestion_state_v1'").run()
+
+    // editor 无 admin → 403
+    const e = await app.inject({ method: 'POST', url: '/api/dirty-data/clear-all', headers: auth(editorToken) })
+    expect(e.statusCode).toBe(403)
+    // viewer → 403
+    const v = await app.inject({ method: 'POST', url: '/api/dirty-data/clear-all', headers: auth(viewerToken) })
+    expect(v.statusCode).toBe(403)
+
+    // admin → 清空
+    const ok = await app.inject({ method: 'POST', url: '/api/dirty-data/clear-all', headers: auth(adminToken) })
+    expect(ok.statusCode).toBe(200)
+    const body = ok.json()
+    expect(body.deleted).toBe(before)
+    // 表已空 + state 已重置（lastFetchDate 为空 → 重启 catchUp 不误判）
+    const after = /** @type {any} */ (db.prepare('SELECT COUNT(*) c FROM competitor_dirty_records').get()).c
+    expect(after).toBe(0)
+    const state = /** @type {any} */ (db.prepare("SELECT value FROM meta WHERE key = 'competitor_dirty_email_ingestion_state_v1'").get())
+    expect(JSON.parse(state.value).lastFetchDate).toBe('')
+    // 审计
+    const audit = /** @type {any} */ (db.prepare("SELECT COUNT(*) c FROM audit_log WHERE action='competitor_dirty.clear_all'").get())
+    expect(audit.c).toBe(1)
+  })
 })

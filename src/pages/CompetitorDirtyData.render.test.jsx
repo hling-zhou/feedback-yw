@@ -21,7 +21,7 @@ vi.mock('../hooks/useAppMessage.js', () => ({
 vi.mock('../lib/apiClient.js', () => ({
   apiFetch: vi.fn(async () => ({
     items: [], total: 0, page: 1, pageSize: 20,
-    stats: { total: 0, todayNew: 0, todayNewPriority: { high: 0, medium: 0, low: 0 }, statusTotal: { pending: 0, ignored: 0, cleaned: 0, uncleanable: 0 }, byProduct: {}, todayNewByProduct: {}, pendingPriorityByProduct: {}, byPriorityStatus: {}, namedByPriority: {} },
+    stats: { total: 0, todayNew: 0, todayNewPriority: { high: 0, medium: 0, low: 0 }, statusTotal: { unassessed: 0, included: 0, ignored: 0, cleaned: 0, uncleanable: 0 }, byProduct: {}, todayNewByProduct: {}, pendingPriorityByProduct: {}, byPriorityStatus: {}, namedByPriority: {} },
     latestPushedAt: '',
   })),
 }))
@@ -165,5 +165,43 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(src).toContain("uncleanable: { label: '无法清理', color: 'orange' }")
     // 底层四态表只用绿/红/灰（无 orange——红橙不混排）
     expect(src).not.toContain('Tag color="orange"')
+  })
+
+  it('源码契约⑨三处 UI 拍板（21:27）：统计卡片一行 6 列 + ⑤组无状态行 + KV 值左对齐', () => {
+    // 1. 统计卡片一行（lg 断点 6 列摆平，不留 5 列折行）
+    expect(src).toContain('grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6')
+    expect(src).not.toContain('lg:grid-cols-5')
+    // 2. ⑤ 处理反馈组不渲染状态行（抽屉头部已有状态 Tag，组内冗余）
+    expect(src).not.toContain("shrink-0 text-xs text-ink-500\">状态</span>")
+    // 3. KV 值左对齐（键定宽 + 值紧跟，禁 justify-between 推值靠右；先例 FeedbackDrawer.jsx:2871）
+    expect(src).toContain('w-32 shrink-0 text-xs text-ink-500')
+    const kvBlock = src.slice(src.indexOf('function KV('), src.indexOf('function AssessZone'))
+    expect(kvBlock).toContain('flex items-baseline gap-2 py-1')
+    expect(kvBlock).not.toContain('justify-between')
+  })
+
+  it('源码契约⑩产品 tab 计数五态单源（21:42 修复）：sumProductStats 求和，禁旧键 pending 直读', () => {
+    // 五态化后 byProduct 键 = unassessed/included/ignored/cleaned/uncleanable（服务端 433 行形态），
+    // tab label 与统计卡片「总数」共用 sumProductStats；旧键 pending 直读恒 0（本 bug 根因）
+    expect(src).toContain('sumProductStats(stats.byProduct[p])')
+    expect(src).not.toContain('byProduct[p]?.pending')
+  })
+
+  it('源码契约⑪IMAP 掩码防回存（22:04 修复）：GET 脱敏回显不得覆盖真用户名落库', () => {
+    // GET 回显 imapUser 带 *** 掩码 → 前端回填保存 → 掩码覆盖真值 → 454 登录失败（12-09 实证）；
+    // 服务端保存时含 *** 视为未修改，保留原值
+    const serverSrc = read('../../server/routes/dirtyData.js')
+    expect(serverSrc).toContain("includes('***')")
+    expect(serverSrc).toContain('掩码值防回存')
+    // 链式导入（12-09）：同一份文件数据段 + 评估段一次进
+    expect(src).toContain('/api/dirty-data/assess-import')
+    expect(src).toContain('评估同步')
+    // admin 一键清空（12-09 拍板：数据乱了重来）：danger + Popconfirm 强确认 + state 重置在服务端
+    expect(src).toContain('/api/dirty-data/clear-all')
+    expect(src).toContain('一键清空')
+    expect(src).toContain('不可恢复')
+    const clearRouteSrc = serverSrc.slice(serverSrc.indexOf('clear-all'))
+    expect(clearRouteSrc).toContain('requireAdmin')
+    expect(clearRouteSrc.slice(0, 200)).toContain('clearDirtyRecords')
   })
 })

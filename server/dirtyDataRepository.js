@@ -632,6 +632,22 @@ export function resetDirtyRecordToPending(id) {
 }
 
 /**
+ * admin 一键清空（12-09 拍板：数据乱了重来——清空全部记录，重新导入历史+拉取近期）。
+ * 同时清 ingestion state（防服务重启 catchUp 误判「今天已拉」跳过补拉）。
+ * @returns {{ deleted: number }}
+ */
+export function clearDirtyRecords() {
+  const db = getDb()
+  const info = db.prepare('DELETE FROM competitor_dirty_records').run()
+  // ingestion state 清零（key 对齐 dirtyDataEmailIngestion.js 的 META_KEY_DIRTY_INGESTION_STATE——
+  // 防服务重启 catchUp 误判「今天已拉」跳过补拉；跨模块 import 会成环，此处字面量+守卫测试锁定）
+  storageRepository.putMeta('competitor_dirty_email_ingestion_state_v1', {
+    version: 1, lastFetchDate: '', lastFetchAt: '', lastResult: '', lastError: '', lastInserted: 0, lastSkipped: 0,
+  })
+  return { deleted: info.changes }
+}
+
+/**
  * 本地日期串（防 UTC 滑日——11-21 实锤纪律：种子/统计"今日"必须本地日期拼串）。
  * @param {Date} date
  */

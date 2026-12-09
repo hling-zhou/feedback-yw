@@ -125,14 +125,14 @@ function renderDeletedState(value, ctx = {}) {
   return <span className="text-ink-400">无数据</span>
 }
 
-/** 组1/2/4 的键值行渲染（英文键原样，23:50 拍板；值左对齐 18:56 拍板）。 */
+/** 组1/2/4/5 的键值行渲染（英文键原样，23:50 拍板；值左对齐 18:56 拍板 → 21:30 ①②④ 统一左对齐：键定宽 + 值紧跟，先例 FeedbackDrawer.jsx:2871）。 */
 function KV({ k, raw }) {
   const v = raw?.[k]
   const text = v === null || v === undefined || v === '' ? '—' : String(v)
   return (
-    <div className="flex items-baseline justify-between gap-3 py-1">
-      <span className="shrink-0 text-xs text-ink-500">{k}</span>
-      <span className="min-w-0 break-all text-xs text-ink-700">{text}</span>
+    <div className="flex items-baseline gap-2 py-1">
+      <span className="w-32 shrink-0 text-xs text-ink-500">{k}</span>
+      <span className="min-w-0 flex-1 break-all text-xs text-ink-700">{text}</span>
     </div>
   )
 }
@@ -271,6 +271,7 @@ export default function CompetitorDirtyDataContent() {
   const [reportOpen, setReportOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [clearing, setClearing] = useState(false)
 
   // 弹窗表单态
   const [watched, setWatched] = useState({ high: [], medium: [], low: [] })
@@ -571,10 +572,11 @@ export default function CompetitorDirtyDataContent() {
     }
   }
 
-  // ============================================================ 导入弹窗（备用通道，import 权限）
+  // ============================================================ 导入弹窗（备用通道，import 权限；12-09 链式升级：数据+评估一次进）
   const doImport = async (file) => {
     setImporting(true)
     try {
+      if (!/\.xlsx?$/i.test(file.name || '')) throw new Error('仅支持 xlsx 文件')
       const XLSX = await import('xlsx')
       const buf = await file.arrayBuffer()
       const wb = XLSX.read(buf, { type: 'array' })
@@ -588,13 +590,44 @@ export default function CompetitorDirtyDataContent() {
         method: 'POST',
         body: JSON.stringify({ fileBase64: base64, filename: file.name }),
       })
-      message.success(`导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条`)
+      // 链式评估回传（12-09：同一份文件若含「是否清理」评估列，紧跟着把评估意见同步进去；
+      // 仅 BCOP 回传文件带此列——常规邮件附件无评估列，评估导入全程 empty 跳过、零副作用；
+      // 权限衔接：assess-import 要求 editRecord，无权者跳过链式段只做数据导入）
+      let assessMsg = ''
+      if (canEdit) {
+        try {
+          const assess = await apiFetch('/api/dirty-data/assess-import', {
+            method: 'POST',
+            body: JSON.stringify({ fileBase64: base64, filename: file.name }),
+          })
+          if (assess?.updated > 0) {
+            assessMsg = `；评估同步 ${assess.updated} 条（${assess.skipped ? `已评估跳过 ${assess.skipped} 条，` : ''}未填 ${assess.empty} 条）`
+          }
+        } catch {
+          // 评估列不存在/无匹配行——链式段静默，不打断主导入成功回执
+        }
+      }
+      message.success(`导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条${assessMsg}`)
       setImportOpen(false)
       refreshAll()
     } catch (err) {
       message.error(err instanceof Error ? err.message : '导入失败')
     } finally {
       setImporting(false)
+    }
+  }
+
+  // ============================================================ admin 一键清空（12-09 拍板：数据乱了重来）
+  const doClearAll = async () => {
+    setClearing(true)
+    try {
+      const data = await apiFetch('/api/dirty-data/clear-all', { method: 'POST' })
+      message.success(`已清空 ${data?.deleted || 0} 条记录（评估与状态一并清除）`)
+      refreshAll()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '清空失败')
+    } finally {
+      setClearing(false)
     }
   }
 
@@ -605,8 +638,11 @@ export default function CompetitorDirtyDataContent() {
     return stats.byProduct[product] || { unassessed: 0, included: 0, ignored: 0, cleaned: 0, uncleanable: 0 }
   }, [stats, product])
 
+  // 产品计数单源（12-09 五态化：byProduct 键 = unassessed/included/ignored/cleaned/uncleanable，无 pending 键）
+  const sumProductStats = (s) => (s ? (s.unassessed || 0) + (s.included || 0) + (s.ignored || 0) + (s.cleaned || 0) + (s.uncleanable || 0) : 0)
+
   const statCards = [
-    { key: '', label: '总数', value: currentProductStats ? (currentProductStats.unassessed + currentProductStats.included + currentProductStats.ignored + currentProductStats.cleaned + currentProductStats.uncleanable) : null, color: '#1f2329' },
+    { key: '', label: '总数', value: currentProductStats ? sumProductStats(currentProductStats) : null, color: '#1f2329' },
     { key: 'unassessed', label: '待评估', value: currentProductStats?.unassessed, color: '#165dff' },
     { key: 'included', label: '待清理', value: currentProductStats?.included, color: '#13c2c2' },
     { key: 'cleaned', label: '已清理', value: currentProductStats?.cleaned, color: '#52c41a' },
@@ -685,6 +721,18 @@ export default function CompetitorDirtyDataContent() {
             {canManage && <Button onClick={openWatched}>关注的账号</Button>}
             {canManage && <Button onClick={openImap}>IMAP 配置</Button>}
             {canManage && <Button onClick={openReport}>提醒设置</Button>}
+            {isAdmin && (
+              <Popconfirm
+                title="一键清空全部记录？"
+                description="删除全部记录及评估/状态（不可恢复）。清空后请：①导入(备用)上传历史评估文件 ②「补拉前一天」拉回昨天+今天的邮件。"
+                okText="清空"
+                cancelText="取消"
+                okButtonProps={{ danger: true }}
+                onConfirm={doClearAll}
+              >
+                <Button danger loading={clearing}>一键清空</Button>
+              </Popconfirm>
+            )}
           </Space>
         </div>
 
@@ -697,12 +745,12 @@ export default function CompetitorDirtyDataContent() {
             key: p,
             label: p === '其他'
               ? '其他（未映射类型）'
-              : `${p}（${stats ? (stats.byProduct[p]?.pending || 0) + (stats.byProduct[p]?.ignored || 0) + (stats.byProduct[p]?.cleaned || 0) + (stats.byProduct[p]?.uncleanable || 0) : '—'}）`,
+              : `${p}（${stats ? sumProductStats(stats.byProduct[p]) : '—'}）`,
           }))}
         />
 
-        {/* 统计卡片×5（点击→状态筛选联动） */}
-        <div className="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        {/* 统计卡片×6（12-09 拍板：一行摆平；点击→状态筛选联动） */}
+        <div className="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           {statCards.map((c) => (
             <button
               key={c.label}
@@ -842,10 +890,6 @@ export default function CompetitorDirtyDataContent() {
             <section>
               <Typography.Title level={5} className="!m-0 !mb-2">⑤ 处理反馈</Typography.Title>
               <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
-                <div className="flex items-baseline justify-between gap-3 py-1">
-                  <span className="shrink-0 text-xs text-ink-500">状态</span>
-                  <span className="text-xs">{renderDirtyStatusTag(detail)}</span>
-                </div>
                 {detail.assess_decision ? (
                   <KV k="评估决策" raw={{ 评估决策: `${detail.assess_decision === 'include' ? '纳入清理' : '不予清理'} · ${detail.assess_by || '—'}${detail.assess_at ? ` · ${formatLocalDateTimeSec(detail.assess_at)}` : ''}` }} />
                 ) : null}
