@@ -599,9 +599,62 @@ export function applyDirtyAssessImport(inputs, ctx) {
   let empty = 0
   /** @type {Array<{ resid: string, value: string, reason: string }>} */
   const rejectedList = []
+
+  /**
+   * 状态列值 → 目标动作（12-10 拍板导出闭环）：
+   * 待评估/待处理/空 → 无信息不动；待清理 → 仅评估段；不予清理 → 评估出口即终态；
+   * 已清理/无法清理 → 两段一次写全（未评估行）/结果类（待清理行）。
+   */
+  const parseStatusCell = (v) => {
+    const s = String(v ?? '').trim()
+    if (!s || s === '待评估' || s === '待处理') return { kind: 'none' }
+    if (s === '待清理') return { kind: 'assess', decision: 'include' }
+    if (s === '不予清理') return { kind: 'assess', decision: 'ignore' }
+    if (s === '已清理') return { kind: 'result', decision: 'include', status: 'cleaned' }
+    if (s === '无法清理') return { kind: 'result', decision: 'include', status: 'uncleanable' }
+    return null
+  }
+
   for (const input of inputs) {
-    // 评估列：宽容探测「是否清理/清理状态/是否纳入清理」等同义列
     const raw = /** @type {Record<string, unknown>} */ (input.raw || {})
+    // 状态列优先（导出闭环新路，12-10 拍板）：值在五态集内才走新路
+    const statusCell = raw['状态'] !== null && raw['状态'] !== undefined ? String(raw['状态']).trim() : ''
+    const parsed = statusCell ? parseStatusCell(statusCell) : null
+    const dedupKey = buildDirtyDedupKey(input)
+
+    if (parsed && parsed.kind !== 'none') {
+      // ===== 新路：状态列驱动 =====
+      const row = /** @type {{ id: number, status: string, assess_decision: string | null } | undefined} */ (stmtRow.get(dedupKey))
+      if (!row) { unmatched += 1; continue }
+      if (row.status !== 'pending') { skipped += 1; continue } // 终态行：导入不得翻案（页面同款，reset 是 admin 唯一回边）
+      const already = row.assess_decision !== null && row.assess_decision !== ''
+      if (parsed.kind === 'assess' && already) { skipped += 1; continue } // 待清理行收评估类 → 防改判跳过
+      const noteText = ctx.noteValue(raw, statusCell)
+      if (parsed.kind === 'result') {
+        // 已清理/无法清理：未评估行两段一次写全（先评估后结果）；待清理行只补结果段
+        const stmtResultFull = db.prepare(
+          `UPDATE competitor_dirty_records
+           SET assess_decision = 'include', assess_note = CASE WHEN (assess_note IS NULL OR assess_note = '') THEN ? ELSE assess_note END,
+               assess_by = ?, assess_at = ?,
+               status = ?, status_updated_by = ?, status_updated_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        const info = stmtResultFull.run(noteText, ctx.importedBy, now, parsed.status, ctx.importedBy, now, row.id)
+        if (info.changes > 0) updated += 1
+        else skipped += 1
+      } else {
+        // 待清理/不予清理：评估段写入（未评估行才可到这——已评估在上面防改判拦截）
+        const info = parsed.decision === 'ignore'
+          ? stmtIgnore.run(noteText, ctx.importedBy, now, ctx.importedBy, now, row.id)
+          : stmtInclude.run(noteText, ctx.importedBy, now, row.id)
+        if (info.changes > 0) updated += 1
+        else skipped += 1
+      }
+      continue
+    }
+    if (parsed && parsed.kind === 'none') { empty += 1; continue } // 状态列=待评估/待处理 → 无信息不动
+
+    // ===== 老路（12-09 BCOP 形态，一行不动）：是否清理同义列 =====
     let cellValue = null
     for (const k of ['是否清理', '清理状态', '是否纳入清理', '评估结论', '是否需要清理']) {
       if (raw[k] !== null && raw[k] !== undefined && String(raw[k]).trim() !== '') {
@@ -619,7 +672,6 @@ export function applyDirtyAssessImport(inputs, ctx) {
       continue
     }
     if (decision === '') { empty += 1; continue } // 空白 → 跳过
-    const dedupKey = buildDirtyDedupKey(input)
     const row = /** @type {{ id: number, status: string, assess_decision: string | null } | undefined} */ (stmtRow.get(dedupKey))
     if (!row) { unmatched += 1; continue }
     if (row.status !== 'pending' || (row.assess_decision !== null && row.assess_decision !== '')) {
@@ -656,6 +708,93 @@ export function markDirtyRecordStatus(id, status, username, meta = {}) {
     )
     .run(status, String(username || ''), new Date().toISOString(), note, id)
   return info.changes > 0 ? { id, status } : null
+}
+
+/**
+ * 导出取数（12-10 拍板）：按产品全量取行（绕过分页；product 缺省=全部），
+ * 返回 raw_json 真源 + 直列投影（status/assess/priority 同页面 tab 五态）。
+ * 导出表列序与值域唯一真源 = EXPORT_DIRTY_COLUMNS。
+ */
+
+/** 导入表 95 列原序（是否清理已剔除——状态列承载其信息；12-10 用户拍板「语义重复」）。 */
+export const DIRTY_RAW_COLUMN_ORDER = [
+  'pool_id', 'group', 'type', 'resid', 'main_type', 'main_resid', 'parent_type', 'parent_resid',
+  'check_time', 'check_date', 'min_check_date', 'resname', 'op_name', 'user_id', 'is_user_deleted',
+  'customer_id', 'tenant_id', 'is_correct', 'is_field_correct', 'reason', 'extra',
+  'is_bcop_openstack', 'is_bcop_openstack_deleted',
+  'is_sc_core', 'is_sc_core_bell', 'is_sc_core_tianchi',
+  'is_sc_ns', 'is_sc_ns_bell', 'is_sc_ns_tianchi',
+  'is_sc_acc', 'is_sc_fcc', 'is_sc_fcc_bell', 'is_sc_fcc_nat',
+  'is_neutron_bell', 'neutron_az_bell', 'is_neutron_ruijie', 'neutron_az_ruijie',
+  'is_neutron_tianchi', 'neutron_az_tianchi',
+  'is_nat', 'is_nfv', 'is_nfv_vpn', 'is_dedicatedconnection', 'is_tr',
+  'is_bcop_openstack_used', 'is_sc_core_used', 'is_sc_core_bell_used', 'is_sc_core_tianchi_used',
+  'is_sc_ns_used', 'is_sc_ns_bell_used', 'is_sc_ns_tianchi_used', 'is_sc_acc_used',
+  'is_sc_fcc_used', 'is_sc_fcc_bell_used', 'is_sc_fcc_nat_used',
+  'is_neutron_bell_used', 'is_neutron_ruijie_used', 'is_neutron_tianchi_used',
+  'is_nat_used', 'is_nfv_used', 'is_nfv_vpn_used', 'is_dedicatedconnection_used', 'is_tr_used',
+  'is_customer', 'user_name', 'customer_name', 'customer_level', 'cust_tag', 'user_mark',
+  'user_create_time', 'user_modify_time',
+  'bcop_openstack_create_time', 'sc_core_create_time', 'sc_core_bell_create_time', 'sc_core_tianchi_create_time',
+  'sc_ns_create_time', 'sc_ns_bell_create_time', 'sc_ns_tianchi_create_time',
+  'sc_acc_create_time', 'sc_fcc_create_time', 'sc_fcc_bell_create_time', 'sc_fcc_nat_create_time',
+  'neutron_bell_create_time', 'neutron_ruijie_create_time', 'neutron_tianchi_create_time',
+  'nat_create_time', 'nfv_create_time', 'nfv_vpn_create_time', 'dedicatedconnection_create_time', 'tr_create_time',
+  'is_zy_device_used', 'is_zy_device', 'zy_device_create_time',
+  'pool_name', 'region',
+]
+
+export const EXPORT_DIRTY_COLUMNS = ['优先级', '状态', ...DIRTY_RAW_COLUMN_ORDER]
+
+/** 优先级导出映射（英文码→中文，与页面 PRIORITY_META label 同词）。 */
+export const PRIORITY_EXPORT_LABEL = { high: '高', medium: '中', low: '低' }
+
+/** 记录 → 五态中文标签（导出状态列值域，与页面 STATUS_META 同词；dirtyPhase 同投影）。 */
+export function dirtyPhaseLabel(r) {
+  const s = String(r?.status || 'pending')
+  if (s === 'pending' && r?.assess_decision === 'include') return '待清理'
+  if (s === 'pending') return r?.assess_decision ? '不予清理' : '待评估'
+  if (s === 'ignored') return '不予清理'
+  if (s === 'cleaned') return '已清理'
+  if (s === 'uncleanable') return '无法清理'
+  return '待处理'
+}
+
+/**
+ * 导出行集：按产品全量（12-10 拍板 a：忽略状态/搜索筛选）。
+ * @param {{ product?: string, watched?: { high: string[], medium: string[], low: string[] },
+ *           typeProductMap?: Record<string, string> }} options
+ * @returns {Array<{ row: Array<string | number>, phase: string, priority: string }>}
+ */
+export function listDirtyExportRows(options = {}) {
+  const db = getDb()
+  const watched = options.watched || readDirtyWatchedAccounts()
+  const map = options.typeProductMap || readDirtyTypeProductMap()
+  const where = []
+  const params = []
+  if (options.product && options.product !== '全部') {
+    if (options.product === '其他') {
+      const mappedTypes = Object.keys(map)
+      where.push(mappedTypes.length > 0 ? `main_type NOT IN (${mappedTypes.map(() => '?').join(',')})` : '1 = 1')
+      params.push(...mappedTypes)
+    } else {
+      const mainTypes = Object.keys(map).filter((k) => resolveDirtyProduct(k, map) === options.product)
+      where.push(mainTypes.length > 0 ? `main_type IN (${mainTypes.map(() => '?').join(',')})` : '1 = 0')
+      params.push(...mainTypes)
+    }
+  }
+  const rows = db
+    .prepare(`SELECT id, main_type, user_name, status, assess_decision, raw_json FROM competitor_dirty_records ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id`)
+    .all(...params)
+  return rows.map((r) => {
+    let raw = {}
+    try { raw = r.raw_json ? JSON.parse(r.raw_json) : {} } catch { raw = {} }
+    return {
+      raw,
+      phase: dirtyPhaseLabel(r),
+      priority: resolveDirtyPriority(r.user_name, watched),
+    }
+  })
 }
 
 /**

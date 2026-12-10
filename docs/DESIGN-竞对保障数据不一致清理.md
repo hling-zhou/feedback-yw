@@ -124,6 +124,7 @@ ignored/cleaned/uncleanable ──(admin reset)──▶ pending   [仅此回边
 | `/api/dirty-data/watched-accounts` | GET/POST | manageTags | 关注账号两组增删 |
 | `/api/dirty-data/type-product-map` | GET/POST | manageTags | 映射配置读写 |
 | `/api/dirty-data/import` | POST | **import** | **Excel 手动上传导入（00:21 拍板恢复为备用通道）**：multipart 上传 xlsx → 走与邮件附件同一条解析+去重入库链路（pushed_at=上传时刻，trigger 标 manual_upload）；邮件拉取故障时兜底，日常不用 |
+| `/api/dirty-data/export` | GET | view | **导出 xlsx（12-10 拍板 a）**：product 参数按 tab 全量（忽略状态/搜索筛选）；97 列 = 优先级+状态前置 + 导入表 95 列原序（是否清理剔除，12-10 拍板「与状态重复」）；文件名 `竞对脏数据_<产品>_<本地日期>.xlsx`；审计 competitor_dirty.export |
 
 - 权限判据（07 判据表）：处理反馈=业务记录一次性处理 → editRecord（11-20 判据先例：巡检失败组处理反馈）；拉取/配置/账号/映射=配置资产 → manageTags；重置后门按项目 requireAdmin 硬编码惯例（对齐"巡检手动处理触发"）。
 - 写路由登记表（07 文档 §路由清单）+ gateConsistencyGuard 同步登记。
@@ -213,6 +214,7 @@ is_* / *_used / *_create_time 三元组取值语义见上表 3a/3b 行（四态�
 - **优先级动态计算**：关注账号配置改动对存量记录即时生效（无快照列），避免配置变更触发重跑。
 - **云组网 tab 数据少**（样例仅 1 条）：tab 保留，空态照常。
 - **reason 为空**：列表原样显示空（不做"无"填充——字段原样语义）。
+- **导出→线下改状态→回导闭环（12-10 拍板）**：导出表「状态」列（页面五态同词）可线下直改后经 assess-import 回导——待清理→仅评估段；不予清理→评估出口即终态；已清理/无法清理→两段一次写全。保护：终态行导入不翻案（与页面同规则，reset 是 admin 唯一回边）；待清理行拒收评估类值（防改判）；未评估行四类全收。无状态列/值不识回落「是否清理」老路（12-09 BCOP 形态一行不动）。
 - **脱敏**：本页数据为内部测试账号/资源，无客户敏感信息（customer_name 为内部组织名），暂不接入脱敏管道；如后续接入真实客户数据再立项。
 - **授权码**：页面配置，GET 永不回明文（脱敏 `****`），POST 传空=不变更。
 

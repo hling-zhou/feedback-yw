@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button, Drawer, Empty, Form, Input, Modal, Popconfirm, Radio, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd'
-import { CopyOutlined, InfoCircleOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
+import { CopyOutlined, DownloadOutlined, InfoCircleOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import { useAppMessage } from '../../hooks/useAppMessage.js'
 import { useAuth } from '../../context/AuthContext.jsx'
-import { apiFetch } from '../../lib/apiClient.js'
+import { apiFetch, getStoredToken } from '../../lib/apiClient.js'
 import { copyTextToClipboard } from '../../lib/clipboard.js'
 import { formatLocalDateTimeSec } from '../../lib/dateTimeDisplay.js'
 import DirtyCompositeFilter from './DirtyCompositeFilter.jsx'
@@ -369,6 +369,7 @@ export default function CompetitorDirtyDataContent() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [showAllUnderlays, setShowAllUnderlays] = useState(false)
   const [fetching, setFetching] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const [watchedOpen, setWatchedOpen] = useState(false)
   const [imapOpen, setImapOpen] = useState(false)
   const [reportOpen, setReportOpen] = useState(false)
@@ -542,6 +543,49 @@ export default function CompetitorDirtyDataContent() {
   }
 
   // ============================================================ 手动拉取（manageTags）
+  // 导出当前产品 tab 全量（12-10 拍板 a：忽略状态/搜索筛选；文件名从响应头取）
+  const doExport = async () => {
+    setExporting(true)
+    try {
+      const params = new URLSearchParams()
+      if (product !== '全部') params.set('product', product)
+      const qs = params.toString()
+      const res = await fetch(`/api/dirty-data/export${qs ? `?${qs}` : ''}`, {
+        headers: { Authorization: `Bearer ${getStoredToken()}` },
+      })
+      if (!res.ok) {
+        const text = await res.text().catch(() => '')
+        let msg = `导出失败（${res.status}）`
+        try { msg = JSON.parse(text)?.error || msg } catch { /* 非 JSON 保持默认 */ }
+        throw new Error(msg)
+      }
+      const disposition = res.headers.get('Content-Disposition') || ''
+      const starMatch = disposition.match(/filename\*=UTF-8''([^;]+)/)
+      const plainMatch = disposition.match(/filename="?([^";]+)"?/)
+      // 服务端 filename*=UTF-8''<encodeURIComponent>；本地解码显示中文名（下载行为一致，仅提示用）
+      let filename = `竞对脏数据_${product}.xlsx`
+      if (starMatch) {
+        try { filename = decodeURIComponent(starMatch[1]) } catch { /* 保持默认 */ }
+      } else if (plainMatch) {
+        filename = plainMatch[1]
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      message.success(`已导出 ${filename}`)
+    } catch (err) {
+      message.error(err?.message || '导出失败')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const doFetch = async (force) => {
     setFetching(true)
     try {
@@ -905,7 +949,7 @@ export default function CompetitorDirtyDataContent() {
           </div>
         )}
 
-        {/* 复合搜索行（12-08 拍板）：搜索条件 chips + 刷新按钮同排居右 */}
+        {/* 复合搜索行（12-08 拍板）：搜索条件 chips + 刷新/导出按钮同排居右 */}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <DirtyCompositeFilter
             filters={search}
@@ -914,6 +958,9 @@ export default function CompetitorDirtyDataContent() {
           />
           <Tooltip title="刷新列表">
             <Button icon={<ReloadOutlined />} onClick={refreshAll} />
+          </Tooltip>
+          <Tooltip title="导出当前产品数据（优先级+状态列前置，其余同导入表）">
+            <Button icon={<DownloadOutlined />} loading={exporting} onClick={doExport} />
           </Tooltip>
         </div>
 

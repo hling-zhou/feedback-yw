@@ -370,6 +370,85 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     expect(r3.json()).toMatchObject({ rejected: 1, updated: 0 })
   })
 
+  it('⑪ 导出（12-10 拍板 a）+ 状态列回导闭环：97 列序 + 产品过滤 + 五态映射 + 终态保护', async () => {
+    const XLSX = await import('xlsx')
+    const { EXPORT_DIRTY_COLUMNS, DIRTY_RAW_COLUMN_ORDER } = await import('../dirtyDataRepository.js')
+
+    // ---- Part 1：导出 ----
+    // 无 token → 401
+    const noauth = await app.inject({ method: 'GET', url: '/api/dirty-data/export' })
+    expect(noauth.statusCode).toBe(401)
+    // viewer（view 权限）→ 200：能看就能导
+    const v = await app.inject({ method: 'GET', url: '/api/dirty-data/export', headers: auth(viewerToken) })
+    expect(v.statusCode).toBe(200)
+    expect(v.headers['content-type']).toContain('spreadsheetml')
+    // 文件名：Content-Disposition 含本地日期与产品名
+    const disp = String(v.headers['content-disposition'] || '')
+    expect(disp).toContain('UTF-8')
+    // 解析导出文件：首行 97 列、前 2 列 = 优先级/状态
+    const wbOut = XLSX.read(v.rawPayload, { type: 'buffer' })
+    const outRows = XLSX.utils.sheet_to_json(wbOut.Sheets[wbOut.SheetNames[0]], { header: 1, defval: null, raw: false })
+    expect(outRows[0].length).toBe(97)
+    expect(outRows[0][0]).toBe('优先级')
+    expect(outRows[0][1]).toBe('状态')
+    // 95 原序列与权威列序逐列对齐（往返键字段 pool_id/resid/resname/type 都在）
+    expect(outRows[0].slice(2)).toEqual(DIRTY_RAW_COLUMN_ORDER)
+    void EXPORT_DIRTY_COLUMNS
+    // ⑨/用例种下的行都在（状态列值 = 页面同源同词）
+    const statusColIdx = 1
+    const residIdx = outRows[0].indexOf('resid')
+    const resids = outRows.slice(1).map((r) => String(r[residIdx]))
+    expect(resids).toContain('as-1')
+    expect(resids).toContain('as-2')
+    const rowAs2 = outRows.slice(1).find((r) => String(r[residIdx]) === 'as-2')
+    expect(rowAs2[statusColIdx]).toBe('不予清理') // ⑨ 里 as-2 已 ignore → ignored
+
+    // ---- Part 2：状态列回导闭环 ----
+    // 用例⑨后库态：as-1=include/pending（待清理）、as-2=ignored（终态）、as-3=未评估
+    // 线下改状态：as-1 待清理→已清理（结果类，待清理行可收）；as-3 待评估→待清理（评估类）
+    const wbBack = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wbBack, XLSX.utils.json_to_sheet([
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-1', resname: 'Subnet_as-1', user_name: 'assess_user', user_id: 'U1', 状态: '已清理' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-3', resname: 'Subnet_as-3', user_name: 'assess_user', user_id: 'U1', 状态: '待清理' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-2', resname: 'Subnet_as-2', user_name: 'assess_user', user_id: 'U1', 状态: '待清理' }, // 终态行 → 跳过
+    ]), 'data')
+    const backB64 = XLSX.write(wbBack, { type: 'buffer', bookType: 'xlsx' }).toString('base64')
+    const rBack = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(editorToken), payload: { fileBase64: backB64, filename: 'roundtrip.xlsx' } })
+    expect(rBack.statusCode).toBe(200)
+    // as-1 已清理（updated）、as-3 待清理（updated）、as-2 终态跳过
+    expect(rBack.json()).toMatchObject({ updated: 2, skipped: 1 })
+
+    const db = getDb()
+    const s1 = /** @type {any} */ (db.prepare("SELECT status, assess_decision FROM competitor_dirty_records WHERE resid='as-1'").get())
+    expect(s1.status).toBe('cleaned')
+    expect(s1.assess_decision).toBe('include')
+    const s3 = /** @type {any} */ (db.prepare("SELECT status, assess_decision FROM competitor_dirty_records WHERE resid='as-3'").get())
+    expect(s3.status).toBe('pending')
+    expect(s3.assess_decision).toBe('include')
+    const s2 = /** @type {any} */ (db.prepare("SELECT status FROM competitor_dirty_records WHERE resid='as-2'").get())
+    expect(s2.status).toBe('ignored') // 终态未被翻案
+
+    // ---- Part 3：防改判（待清理行收评估类 → 跳过）----
+    const wbAgain = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wbAgain, XLSX.utils.json_to_sheet([
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-3', resname: 'Subnet_as-3', user_name: 'assess_user', user_id: 'U1', 状态: '不予清理' },
+    ]), 'data')
+    const rAgain = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(editorToken), payload: { fileBase64: XLSX.write(wbAgain, { type: 'buffer', bookType: 'xlsx' }).toString('base64'), filename: 'flip.xlsx' } })
+    expect(rAgain.json()).toMatchObject({ updated: 0, skipped: 1 })
+    const s3b = /** @type {any} */ (db.prepare("SELECT status, assess_decision FROM competitor_dirty_records WHERE resid='as-3'").get())
+    expect(s3b.assess_decision).toBe('include') // 未被改判
+
+    // ---- Part 4：产品过滤导出 ----
+    const vX = await app.inject({ method: 'GET', url: '/api/dirty-data/export?product=不存在的产品', headers: auth(viewerToken) })
+    expect(vX.statusCode).toBe(200)
+    const wbX = XLSX.read(vX.rawPayload, { type: 'buffer' })
+    const xRows = XLSX.utils.sheet_to_json(wbX.Sheets[wbX.SheetNames[0]], { header: 1, defval: null, raw: false })
+    expect(xRows.length).toBe(1) // 仅表头，无数据行
+    // 审计
+    const audit = /** @type {any} */ (db.prepare("SELECT COUNT(*) c FROM audit_log WHERE action='competitor_dirty.export'").get())
+    expect(audit.c).toBeGreaterThanOrEqual(2)
+  })
+
   it('⑩ admin 一键清空（12-09）：清表 + ingestion state 重置；editor/viewer 403', async () => {
     const db = getDb()
     const before = /** @type {any} */ (db.prepare('SELECT COUNT(*) c FROM competitor_dirty_records').get()).c

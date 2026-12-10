@@ -12,11 +12,15 @@
 import { requirePermission, requireAdmin } from '../middleware.js'
 import { logAuditFromRequest } from '../audit.js'
 import {
+  DIRTY_RAW_COLUMN_ORDER,
+  EXPORT_DIRTY_COLUMNS,
+  PRIORITY_EXPORT_LABEL,
   applyDirtyAssessImport,
   buildDirtyStats,
   clearDirtyRecords,
   getDirtyRecord,
   listDirtyRecords,
+  listDirtyExportRows,
   markDirtyRecordAssess,
   markDirtyRecordStatus,
   readDirtyEmailConfig,
@@ -79,6 +83,41 @@ export function registerDirtyDataRoutes(app) {
   app.get('/api/dirty-data/stats', { preHandler: requirePermission('view') }, async () => {
     const stats = buildDirtyStats()
     return { stats, latestPushedAt: readDirtyLatestPushedAt() }
+  })
+
+  // ============================================================ 导出 xlsx（12-10 拍板 a：产品 tab 全量；view 即可导）
+  app.get('/api/dirty-data/export', { preHandler: requirePermission('view') }, async (request, reply) => {
+    const q = /** @type {Record<string, string>} */ (request.query || {})
+    const product = String(q.product || '').trim() || '全部'
+    const data = listDirtyExportRows({ product })
+    const XLSX = await import('xlsx')
+    const wb = XLSX.utils.book_new()
+    // 列序真源 EXPORT_DIRTY_COLUMNS；raw 缺列按空串（与导入"列缺失按空值"对称）
+    const CELL_TEXT_LIMIT = 32767
+    const cell = (v) => {
+      if (v === null || v === undefined) return ''
+      const s = typeof v === 'string' ? v : String(v)
+      return s.length > CELL_TEXT_LIMIT ? s.slice(0, CELL_TEXT_LIMIT) : s
+    }
+    const aoa = [
+      EXPORT_DIRTY_COLUMNS,
+      ...data.map((r) => [
+        PRIORITY_EXPORT_LABEL[r.priority] || r.priority,
+        r.phase,
+        ...DIRTY_RAW_COLUMN_ORDER.map((k) => cell(r.raw[k])),
+      ]),
+    ]
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), '脏数据')
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+    // 文件名日期=本地日期拼串（禁 toISOString——11-21 时区坑：CST 00:00-08:00 会标成昨天）
+    const now = new Date()
+    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const filename = encodeURIComponent(`竞对脏数据_${product}_${localToday}.xlsx`)
+    logAuditFromRequest(request, 'competitor_dirty.export', { product, count: data.length })
+    return reply
+      .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('Content-Disposition', `attachment; filename*=UTF-8''${filename}`)
+      .send(buf)
   })
 
   // ============================================================ 处理反馈（editRecord；12-09 五态流程：须先评估纳入）

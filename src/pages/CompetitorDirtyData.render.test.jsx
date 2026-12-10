@@ -262,4 +262,26 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     // 拆段过滤仍在（纯分号留空显「—」12-10 拍板）
     expect(src).toContain("filter((s) => s !== '')")
   })
+
+  it('源码契约⑭导出功能（12-10 拍板 a）：刷新后导出按钮 + 全量导出 + 下载落盘', () => {
+    // 按钮在刷新 Tooltip 之后（DOM 顺序断言——拍板「按钮放在刷新后面」）
+    const refreshIdx = src.indexOf('title="刷新列表"')
+    const exportIdx = src.indexOf('title="导出当前产品数据')
+    expect(refreshIdx).toBeGreaterThan(-1)
+    expect(exportIdx).toBeGreaterThan(refreshIdx)
+    expect(src).toContain('<DownloadOutlined />')
+    expect(src).toContain('loading={exporting}')
+    expect(src).toContain('onClick={doExport}')
+    // 全量导出语义：请求带当前 tab 产品、忽略状态/搜索筛选（无 status/search 参数拼接）
+    const exportBlock = src.slice(src.indexOf('const doExport'), src.indexOf('const doFetch'))
+    expect(exportBlock).toContain("/api/dirty-data/export")
+    expect(exportBlock).toContain("params.set('product', product)")
+    expect(exportBlock).not.toContain('search_')
+    expect(exportBlock).not.toContain("params.set('status'")
+    // 下载落盘：blob + a.download + revoke
+    expect(exportBlock).toContain('res.blob()')
+    expect(exportBlock).toContain('a.download = filename')
+    expect(exportBlock).toContain('URL.revokeObjectURL')
+    expect(exportBlock).toContain('getStoredToken')
+  })
 })
