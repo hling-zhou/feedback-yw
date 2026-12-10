@@ -123,6 +123,24 @@ describe('ObservationTab structure', () => {
     expect(tab).toContain('promoteObservationIssue(promoteIssue.id, {')
     expect(tab).toContain("status: requirementLinkEnabled ? 'pending_evaluation' : values.status")
   })
+
+  it('both lists expose product filter wired to query (2026-12-10 需求)', () => {
+    // 列表：筛选器 + reload/导出组参
+    const tab = read('ObservationTab.jsx')
+    expect(tab).toContain('placeholder="产品"')
+    expect(tab).toContain("setFilters((f) => ({ ...f, productKey: v || '' }))")
+    expect(tab).toContain('productKey: filters.productKey || undefined')
+    expect(tab).toContain('listProducts(feedbacks)')
+    // 队列：筛选器 + reload 组参
+    const queue = read('ObservationMatchQueue.jsx')
+    expect(queue).toContain('placeholder="产品"')
+    expect(queue).toContain("setProductKeyFilter(v || '')")
+    expect(queue).toContain('productKey: productKeyFilter || undefined')
+    expect(queue).toContain('listProducts(feedbacks)')
+    // client 两查询都携参
+    const client = read('../../lib/observationClient.js')
+    expect(client).toContain("params.set('productKey', query.productKey)")
+  })
 })
 
 describe('ObservationMatchQueue structure', () => {

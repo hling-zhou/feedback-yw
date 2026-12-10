@@ -633,6 +633,85 @@ describeRoutes('observation routes', () => {
     expect(again.statusCode).toBe(409)
   })
 
+  it('lists issues filtered by productKey (2026-12-10 需求)', async () => {
+    // 种一个 VPC watching issue（EIP/COS 系前面用例已留）
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'VPC-FILTER-TEST',
+        productName: '私有网络筛选用例',
+        title: '产品筛选用例问题',
+        summary: '产品筛选用例问题',
+      },
+    })
+    expect(created.statusCode).toBe(200)
+
+    const hit = await app.inject({
+      method: 'GET',
+      url: '/api/observation/issues?productKey=VPC-FILTER-TEST',
+      headers: authHeaders(false),
+    })
+    expect(hit.statusCode).toBe(200)
+    const hitBody = JSON.parse(hit.body)
+    expect(hitBody.total).toBeGreaterThanOrEqual(1)
+    expect(hitBody.issues.length).toBe(hitBody.total)
+    expect(hitBody.issues.every((i) => i.productKey === 'VPC-FILTER-TEST')).toBe(true)
+
+    const miss = await app.inject({
+      method: 'GET',
+      url: '/api/observation/issues?productKey=NO-SUCH-PRODUCT',
+      headers: authHeaders(false),
+    })
+    const missBody = JSON.parse(miss.body)
+    expect(missBody.total).toBe(0)
+    expect(missBody.issues).toHaveLength(0)
+  })
+
+  it('lists pending matches filtered by productKey (2026-12-10 需求)', async () => {
+    // 种两只不同产品的 issue + 各挂一条 pending_suggest link（直插 repository）
+    const mkIssue = async (productKey, productName, title) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/observation/issues',
+        headers: authHeaders(),
+        payload: { productKey, productName, title, summary: title },
+      })
+      return JSON.parse(res.body).issue
+    }
+    const issueA = await mkIssue('PRODUCT-A', '产品甲', '产品筛选-甲问题')
+    const issueB = await mkIssue('PRODUCT-B', '产品乙', '产品筛选-乙问题')
+    const { getDb } = await import('../db.js')
+    const db = getDb()
+    const ins = db.prepare(
+      `INSERT INTO observation_issue_links
+       (id, issue_id, record_id, record_data_source, ticket_id, link_status, link_source, match_confidence, match_reason, matched_excerpt, proposed_at, created_at)
+       VALUES (?, ?, ?, 'complaint_ticket', ?, 'pending_suggest', 'auto_match', 'high', 'r', 'e', ?, ?)`,
+    )
+    ins.run('link-pa-1', issueA.id, 'rec-pa-1', 'RT-PA-1', '2026-12-10T10:00:00Z', '2026-12-10T10:00:00Z')
+    ins.run('link-pb-1', issueB.id, 'rec-pb-1', 'RT-PB-1', '2026-12-10T10:01:00Z', '2026-12-10T10:01:00Z')
+
+    const hit = await app.inject({
+      method: 'GET',
+      url: '/api/observation/matches?productKey=PRODUCT-A',
+      headers: authHeaders(false),
+    })
+    expect(hit.statusCode).toBe(200)
+    const hitBody = JSON.parse(hit.body)
+    expect(hitBody.total).toBe(1)
+    expect(hitBody.suggestions[0].issueTitle).toBe('产品筛选-甲问题')
+
+    const miss = await app.inject({
+      method: 'GET',
+      url: '/api/observation/matches?productKey=NO-SUCH-PRODUCT',
+      headers: authHeaders(false),
+    })
+    const missBody = JSON.parse(miss.body)
+    expect(missBody.total).toBe(0)
+    expect(missBody.suggestions).toHaveLength(0)
+  })
+
   it('requires authentication', async () => {
     const res = await app.inject({
       method: 'GET',

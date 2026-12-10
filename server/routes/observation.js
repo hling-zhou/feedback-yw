@@ -280,6 +280,7 @@ export function registerObservationRoutes(app) {
         page: Number(q.page) || 1,
         pageSize: Number(q.pageSize) || 20,
         confidence: typeof q.confidence === 'string' ? q.confidence : undefined,
+        productKey: typeof q.productKey === 'string' ? q.productKey : undefined,
       })
     },
   )

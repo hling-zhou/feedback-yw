@@ -160,7 +160,7 @@ export async function listObservationLinksByRecord(recordId) {
 
 /**
  * 待复核建议队列。
- * @param {{ page?: number, pageSize?: number, confidence?: 'high' | 'medium' | 'low' }} [query]
+ * @param {{ page?: number, pageSize?: number, confidence?: 'high' | 'medium' | 'low', productKey?: string }} [query]
  * @returns {Promise<{ total: number, page: number, pageSize: number, suggestions: ObservationPendingSuggestion[] }>}
  */
 export async function listObservationPendingMatches(query = {}) {
@@ -168,6 +168,7 @@ export async function listObservationPendingMatches(query = {}) {
   if (query.page != null) params.set('page', String(query.page))
   if (query.pageSize != null) params.set('pageSize', String(query.pageSize))
   if (query.confidence) params.set('confidence', query.confidence)
+  if (query.productKey) params.set('productKey', query.productKey)
   const qs = params.toString()
   return apiFetch(`/api/observation/matches${qs ? `?${qs}` : ''}`)
 }

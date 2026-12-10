@@ -56,6 +56,7 @@ import {
   ACTION_FORM_MODAL_STYLES,
 } from '../../components/actions/actionFormModalStyles.js'
 import { DEFAULT_OBSERVATION_PROMOTION_THRESHOLD } from '../../lib/storage.js'
+import { listProducts } from '../../lib/productTaxonomy.js'
 import { suggestObservationKeywords } from '../../lib/observation/keywordSuggest.js'
 import ActionItemProductStatusChart from '../../components/charts/ActionItemProductStatusChart.jsx'
 import { formatSharePercent } from '../../domain/ticketTodo.js'
@@ -105,8 +106,14 @@ export default function ObservationTab({ onOpenRecord }) {
   const { can } = useAuth()
   const canEdit = can('editRecord')
   const navigate = useNavigate()
-  const { settings } = useFeedbacks()
+  const { settings, feedbacks } = useFeedbacks()
   const [exporting, setExporting] = useState(false)
+
+  // 产品筛选下拉 options（仓库惯例：FeedbackContext + listProducts，与 Actions 同源同构）
+  const productOptions = useMemo(
+    () => listProducts(feedbacks).map((p) => ({ value: p.key, label: p.name })),
+    [feedbacks],
+  )
 
   // 升级为举措 Modal（2026-12-10 改版：表单填写举措内容，对齐「新建举措」）
   const [promoteOpen, setPromoteOpen] = useState(false)
@@ -129,6 +136,7 @@ export default function ObservationTab({ onOpenRecord }) {
           ? {
               keyword: filters.keyword || undefined,
               status: filters.status || undefined,
+              productKey: filters.productKey || undefined,
               sourceMix: filters.sourceMix,
             }
           : {}),
@@ -145,6 +153,7 @@ export default function ObservationTab({ onOpenRecord }) {
             ? {
                 keyword: filters.keyword || undefined,
                 status: filters.status || undefined,
+                productKey: filters.productKey || undefined,
                 sourceMix: filters.sourceMix,
               }
             : {}),
@@ -249,7 +258,7 @@ export default function ObservationTab({ onOpenRecord }) {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [loading, setLoading] = useState(false)
-  const [filters, setFilters] = useState({ keyword: '', status: '', sourceMix: 'all' })
+  const [filters, setFilters] = useState({ keyword: '', status: '', productKey: '', sourceMix: 'all' })
   const [stats, setStats] = useState({
     counts: /** @type {Record<string, number>} */ ({ watching: 0, promoted: 0, archived: 0 }),
     total: 0,
@@ -293,6 +302,7 @@ export default function ObservationTab({ onOpenRecord }) {
         pageSize,
         keyword: filters.keyword || undefined,
         status: filters.status || undefined,
+        productKey: filters.productKey || undefined,
         sourceMix: filters.sourceMix,
       })
       setIssues(result.issues)
@@ -566,6 +576,16 @@ export default function ObservationTab({ onOpenRecord }) {
           placeholder="状态"
           options={Object.entries(OBSERVATION_ISSUE_STATUS_LABELS).map(([value, label]) => ({ value, label }))}
           onChange={(v) => { setPage(1); setFilters((f) => ({ ...f, status: v || '' })) }}
+        />
+        <Select
+          className="!w-40"
+          value={filters.productKey || undefined}
+          allowClear
+          placeholder="产品"
+          showSearch
+          optionFilterProp="label"
+          options={productOptions}
+          onChange={(v) => { setPage(1); setFilters((f) => ({ ...f, productKey: v || '' })) }}
         />
         <Select
           className="!w-36"

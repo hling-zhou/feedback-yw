@@ -472,7 +472,7 @@ export const observationRepository = {
 
   /**
    * 待复核建议队列（联 issue 标题 + 记录摘要；先过滤后分页）。
-   * @param {{ page?: number, pageSize?: number, confidence?: string }} filters
+   * @param {{ page?: number, pageSize?: number, confidence?: string, productKey?: string }} filters
    */
   listPendingSuggestions(filters = {}) {
     const db = getDb()
@@ -483,10 +483,18 @@ export const observationRepository = {
       where.push('l.match_confidence = ?')
       params.push(filters.confidence)
     }
+    if (filters.productKey) {
+      where.push('i.product_key = ?')
+      params.push(filters.productKey)
+    }
     const whereSql = where.join(' AND ')
+    // COUNT 与行查询同构补 JOIN：productKey 过滤条件引用 i.*，
+    // total 语句不 JOIN 的话条件悬空（no such column: i.product_key）
     const total = db
       .prepare(
-        `SELECT COUNT(*) AS n FROM observation_issue_links l WHERE ${whereSql}`,
+        `SELECT COUNT(*) AS n FROM observation_issue_links l
+         JOIN observation_issues i ON i.id = l.issue_id
+         WHERE ${whereSql}`,
       )
       .get(...params).n
     const page = Math.max(1, Number(filters.page || 1))

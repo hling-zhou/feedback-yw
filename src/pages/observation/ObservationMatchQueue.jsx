@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Button, Input, Modal, Space, Table, Tag, Tooltip, Typography, message } from 'antd'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Button, Input, Modal, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import {
   listObservationPendingMatches,
@@ -11,6 +11,8 @@ import {
   OBSERVATION_MATCH_CONFIDENCE_LABELS,
 } from '../../domain/observationIssue.js'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useFeedbacks } from '../../context/FeedbackContext.jsx'
+import { listProducts } from '../../lib/productTaxonomy.js'
 import { paginationShowTotal } from '../../lib/paginationTotal.js'
 
 /** @typedef {import('../../lib/observationClient.js').ObservationPendingSuggestion} ObservationPendingSuggestion */
@@ -38,6 +40,7 @@ const DATA_SOURCE_LABELS = {
 export default function ObservationMatchQueue({ onCountChange, onOpenRecord }) {
   const { can } = useAuth()
   const canEdit = can('editRecord')
+  const { feedbacks } = useFeedbacks()
   const [messageApi, contextHolder] = message.useMessage()
 
   const [suggestions, setSuggestions] = useState(/** @type {ObservationPendingSuggestion[]} */ ([]))
@@ -45,11 +48,18 @@ export default function ObservationMatchQueue({ onCountChange, onOpenRecord }) {
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(false)
   const [confidenceFilter, setConfidenceFilter] = useState('')
+  const [productKeyFilter, setProductKeyFilter] = useState('')
   const [reviewing, setReviewing] = useState(null)
   const [acting, setActing] = useState(false)
   const [count, setCount] = useState({ total: 0, high: 0, medium: 0, low: 0 })
   const [scanning, setScanning] = useState(false)
   const canScan = can('import')
+
+  // 产品筛选下拉 options（仓库惯例：FeedbackContext + listProducts，与 ObservationTab 列表筛选同源）
+  const productOptions = useMemo(
+    () => listProducts(feedbacks).map((p) => ({ value: p.key, label: p.name })),
+    [feedbacks],
+  )
 
   const handleManualScan = async () => {
     setScanning(true)
@@ -73,6 +83,7 @@ export default function ObservationMatchQueue({ onCountChange, onOpenRecord }) {
         page,
         pageSize: 20,
         confidence: confidenceFilter || undefined,
+        productKey: productKeyFilter || undefined,
       })
       setSuggestions(result.suggestions)
       setTotal(result.total)
@@ -83,7 +94,7 @@ export default function ObservationMatchQueue({ onCountChange, onOpenRecord }) {
     } finally {
       setLoading(false)
     }
-  }, [page, confidenceFilter, messageApi])
+  }, [page, confidenceFilter, productKeyFilter, messageApi])
 
   useEffect(() => {
     void reload()
@@ -194,6 +205,16 @@ export default function ObservationMatchQueue({ onCountChange, onOpenRecord }) {
           placeholder="筛选置信度"
           className="!w-40"
           onSearch={(v) => { setPage(1); setConfidenceFilter(v) }}
+        />
+        <Select
+          className="!w-40"
+          value={productKeyFilter || undefined}
+          allowClear
+          placeholder="产品"
+          showSearch
+          optionFilterProp="label"
+          options={productOptions}
+          onChange={(v) => { setPage(1); setProductKeyFilter(v || '') }}
         />
         {canScan ? (
           <Tooltip title="重新扫描全部反馈记录，识别疑似命中留观问题的新反馈；已确认或已否决的关联不会重复推荐。">
