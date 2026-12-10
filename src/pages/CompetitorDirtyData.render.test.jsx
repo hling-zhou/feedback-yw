@@ -56,12 +56,17 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(html).toContain('导入(备用)')
   })
 
-  it('源码契约①权限门控：评估/结果反馈=editRecord；拉取/配置=manageTags；导入=import；reset=admin', () => {
-    // 07 判据表：处理操作 = 业务记录 → editRecord
+  it('源码契约①权限门控（12-10 收紧）：评估/结果反馈=editRecord；拉取/导入/清空/重置=admin 专属；配置三弹窗=manageTags', () => {
+    // 07 判据表 + 12-10 用户拍板：数据入口动作（拉取/导入/清空）与一键清空同款 admin 门控，其他角色不可见
     expect(src).toContain("can('editRecord')")
     expect(src).toContain("can('manageTags')")
-    expect(src).toContain("can('import')")
     expect(src).toContain("user?.role === 'admin'")
+    // 拉取/导入/清空 = admin 专属（canImport 已删——import 权限码不再消费）
+    expect(src).not.toContain("can('import')")
+    // 手动拉取/补拉/导入/清空四入口全部 isAdmin 门控（12-10 收紧；多行锚用标题行单行形态）
+    expect(src).toContain('title="手动拉取当天的邮件？"')
+    expect(src).toContain('导入(备用)</Button>')
+    expect(src).toContain('一键清空')
     // 两段式操作锚（评估/结果都在抽屉处理区，12-09 拍板列表去操作）
     expect(src).toContain('onSubmit={doAssess}')
     expect(src).toContain('onSubmit={doResult}')
@@ -81,48 +86,71 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(src).toContain("`/api/dirty-data/records/${record.id}/reset`")
   })
 
-  it('源码契约③四态显示（12-09 拍板收敛）：值=是/否；-1=灰—（结构性不适用）；None=灰无数据；删除独立列（已删除/未删除/-1=—/联动—）；表头带原始字段名', () => {
+  it('源码契约③四态显示（12-09 收敛 + 12-10 更新）：值=是/否；-1=灰—（不涉及）；None=灰无数据；删除独立列；表头「是否为/是否使用/是否删除」带原始字段名', () => {
     expect(src).toContain('<Tag color="green">是</Tag>')
     expect(src).toContain('<Tag color="red">否</Tag>')
     expect(src).toContain('无数据</span>')
-    // 「不适用」不再作为渲染值出现（12-09 拍板：-1 收敛为 —）
-    expect(src).not.toContain('>不适用</span>')
+    // 「不适用」不再出现（12-09 渲染值收敛 + 12-10 注释/Tooltip 措辞统一为「不涉及」）
+    expect(src).not.toContain('不适用')
     // 删除维度独立成列 + 三列联动（12-08/12-09 拍板⑤⑥）
     expect(src).toContain("renderDeletedState")
     expect(src).toContain('<Tag color="red">已删除</Tag>')
     expect(src).toContain('未删除</span>')
-    expect(src).toContain("'删除（is_*_deleted）'")
+    expect(src).toContain("'是否删除（is_*_deleted）'")
     expect(src).toContain("renderDeletedState(v, { exists: r.exists })")
     expect(src).not.toContain("renderQuadState(v, { deleted: r.deleted })")
-    // 表头标注原始字段（12-08 拍板④）
-    expect(src).toContain("'存在（is_*）'")
-    expect(src).toContain("'在用（is_*_used）'")
+    // 表头标注原始字段（12-10 拍板：对齐工作台字面命名「是否为X」）
+    expect(src).toContain("'是否为（is_*）'")
+    expect(src).toContain("'是否使用（is_*_used）'")
     // 在用列联动（12-08 拍板③）：is_*=-1 时 used=0 是上游联动占位 → 在用格显示「—」、行过滤不算有值
     expect(src).toContain("renderQuadState(v, { exists: r.exists })")
     expect(src).toContain('联动占位')
+    // 12-10 拍板：used 语义澄清句（「资源在用」字面解读被 445 行 463 格悖例证伪——是池级对账比对）
+    expect(src).toContain('参与本池对账比对')
+    expect(src).toContain('不是资源运行状态在用')
     // 四态渲染函数存在且被底层表消费
     expect(src).toContain('renderQuadState')
-    // 21 底层清单 + neutron 三可用区
+    // 21 底层清单 + neutron 三可用区 + 中文名单源（12-10 拍板）
     expect(src).toContain("'bcop_openstack'")
     expect(src).toContain("'zy_device'")
     expect(src).toContain('neutron_az_bell')
+    expect(src).toContain("key: 'dedicatedconnection', label: '云专线'")
+    expect(src).toContain("key: 'neutron_tianchi', label: 'Neutron·天池'")
     // 默认只显示有值行 + 开关（12-08 拍板去「底层」字样）
     expect(src).toContain('显示全部')
   })
 
-  it('源码契约④抽屉组序（22:40 拍板）：①资源 ②原因 ③明细 ④账号 ⑤反馈 ⑥原始全量', () => {
+  it('源码契约④抽屉五组（12-10 拍板合并）：①资源 ②巡检与稽核判定（合并原②③） ③账号 ④反馈 ⑤原始全量', () => {
     expect(src).toContain('① 资源信息')
-    expect(src).toContain('② 巡检与不一致原因')
-    expect(src).toContain('③ 状态明细')
-    // 状态明细规则提示 icon（12-09 拍板：标题行内 + hover 规则含联动语句，234 行全量实证定稿）
+    expect(src).toContain('② 巡检与稽核判定')
+    expect(src).toContain('③ 账号与客户')
+    expect(src).toContain('④ 处理反馈')
+    expect(src).toContain('⑤ 原始字段全量')
+    // 六组旧形态禁回潮（合并后组号收敛）
+    expect(src).not.toContain('② 巡检与不一致原因')
+    expect(src).not.toContain('③ 状态明细')
+    expect(src).not.toContain('④ 账号与客户')
+    // 规则提示 icon 仍在合并组标题行
     expect(src).toContain('InfoCircleOutlined')
     expect(src).toContain('UNDERLAY_RULE_TOOLTIP')
-    expect(src).toContain('存在为—时本列恒为 0，同显—')
-    expect(src).toContain('存在为—时，删除列同显—（上游结构留空）')
+    expect(src).toContain('是否为=—（不涉及）时，是否使用/是否删除同显—')
     expect(src).toContain('「只显示有值」：隐藏五列均无有效值的底层')
-    expect(src).toContain('④ 账号与客户')
-    expect(src).toContain('⑤ 处理反馈')
-    expect(src).toContain('⑥ 原始字段全量')
+    // 12-10 中文化：稽核两列标签 + reason 拆段 + 时间可读化
+    expect(src).toContain("is_correct: '资源稽核是否正常'")
+    expect(src).toContain("is_field_correct: '字段稽核是否正常'")
+    expect(src).toContain('renderAuditState')
+    expect(src).toContain('renderReason')
+    expect(src).toContain('formatCheckTime')
+    // reason 纯分号留空（12-10 拍板）
+    expect(src).toContain("filter((s) => s !== '')")
+    // op_name 移组③（12-10 拍板：语义属账号域）
+    const grp1 = src.slice(src.indexOf('① 资源信息'), src.indexOf('② 巡检与稽核判定'))
+    expect(grp1).not.toContain("'op_name'")
+    const grp3 = src.slice(src.indexOf('③ 账号与客户'), src.indexOf('④ 处理反馈'))
+    expect(grp3).toContain("'op_name'")
+    // group 维持英文（12-10 拍板：值域无权威解释不中文化）
+    expect(src).toContain("'group'")
+    expect(src).not.toContain("group: '对账分组'")
     // 头部状态标签 + 复制全部（raw_json）
     expect(src).toContain('复制全部')
     expect(src).toContain('JSON.stringify(detail.raw, null, 2)')

@@ -220,10 +220,12 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     expect(v.statusCode).toBe(403)
   })
 
-  it('⑤ fetch 手动拉取（manageTags）：editor 可触发 no-op 拉取；viewer 403', async () => {
+  it('⑤ fetch 手动拉取（12-10 收紧为 admin 专属）：editor/viewer 403；admin 可触发 no-op 拉取', async () => {
     const e = await app.inject({ method: 'POST', url: '/api/dirty-data/email-ingestion/fetch', headers: auth(editorToken), payload: { force: true } })
-    expect(e.statusCode).toBe(200)
-    const body = e.json()
+    expect(e.statusCode).toBe(403)
+    const a = await app.inject({ method: 'POST', url: '/api/dirty-data/email-ingestion/fetch', headers: auth(adminToken), payload: { force: true } })
+    expect(a.statusCode).toBe(200)
+    const body = a.json()
     expect(body).toHaveProperty('matchedMails')
     expect(body).toHaveProperty('totalInserted')
     const v = await app.inject({ method: 'POST', url: '/api/dirty-data/email-ingestion/fetch', headers: auth(viewerToken), payload: {} })
@@ -274,38 +276,42 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     expect(v.statusCode).toBe(403)
   })
 
-  it('⑧ import 备用通道（import 权限）：editor（含 import）上传 base64 xlsx 入库去重；viewer 403', async () => {
+  it('⑧ import 备用通道（12-10 收紧为 admin 专属）：editor/viewer 403；admin 上传 base64 xlsx 入库去重', async () => {
     const XLSX = await import('xlsx')
     const wb = XLSX.utils.book_new()
     const rows = [
       { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: 'r1', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
       { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: 'r1', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
+      // 12-10 键改版：6 段相同 reason 不同 → 同一记录跳过（reason 不再参与身份键；VPC_hed3 4 天内 reason 从「已删除」变「;」实证）
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: '已删除', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
       { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-2', resname: 'Subnet_imp-2', reason: 'r2', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-12-01 09:00:00' },
     ]
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'data')
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
     const fileBase64 = buf.toString('base64')
 
-    // viewer 无 import → 403
+    // viewer 403；editor 12-10 起同样 403（收紧：数据入口 = admin 专属）
     const v = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(viewerToken), payload: { fileBase64, filename: 'd.xlsx' } })
     expect(v.statusCode).toBe(403)
-    // editor 有 import → 去重：3 行 2 键 → inserted 2 skipped 1
-    const ok = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64, filename: 'd.xlsx' } })
+    const e = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64, filename: 'd.xlsx' } })
+    expect(e.statusCode).toBe(403)
+    // admin → 去重：4 行 2 键（12-10 改版：reason 不同也算同键）→ inserted 2 skipped 2
+    const ok = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(adminToken), payload: { fileBase64, filename: 'd.xlsx' } })
     expect(ok.statusCode).toBe(200)
     const body = ok.json()
-    expect(body.total).toBe(3)
+    expect(body.total).toBe(4)
     expect(body.inserted).toBe(2)
-    expect(body.skipped).toBe(1)
+    expect(body.skipped).toBe(2)
     // 审计
     const audit = getDb().prepare("SELECT COUNT(*) c FROM audit_log WHERE action='competitor_dirty.manual_import'").get()
     expect(/** @type {any} */ (audit).c).toBe(1)
-    // 重复导入同文件 → 全 skipped
-    const again = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64, filename: 'd.xlsx' } })
-    expect(again.json()).toMatchObject({ inserted: 0, skipped: 3 })
+    // 重复导入同文件 → 全 skipped（4 行）
+    const again = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(adminToken), payload: { fileBase64, filename: 'd.xlsx' } })
+    expect(again.json()).toMatchObject({ inserted: 0, skipped: 4 })
     // 非法：缺 fileBase64 / 非 xlsx 文件名
-    const noBody = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { filename: 'd.xlsx' } })
+    const noBody = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(adminToken), payload: { filename: 'd.xlsx' } })
     expect(noBody.statusCode).toBe(400)
-    const badExt = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64: buf.toString('base64'), filename: 'd.txt' } })
+    const badExt = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(adminToken), payload: { fileBase64: buf.toString('base64'), filename: 'd.txt' } })
     expect(badExt.statusCode).toBe(400)
   })
 
@@ -330,8 +336,8 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     const v = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(viewerToken), payload: { fileBase64, filename: 'assess.xlsx' } })
     expect(v.statusCode).toBe(403)
 
-    // 先走常规 import 种下 3 行（链式场景同款：一份文件两段）
-    const seed = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(editorToken), payload: { fileBase64, filename: 'assess.xlsx' } })
+    // 先走常规 import 种下 3 行（链式场景同款：一份文件两段；12-10 收紧后主段 admin）
+    const seed = await app.inject({ method: 'POST', url: '/api/dirty-data/import', headers: auth(adminToken), payload: { fileBase64, filename: 'assess.xlsx' } })
     expect(seed.statusCode).toBe(200)
     expect(seed.json().inserted).toBe(3)
 

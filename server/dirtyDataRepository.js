@@ -81,8 +81,9 @@ function norm(v) {
 }
 
 /**
- * 新去重键（23:58 两轮合成拍板）：
- * pool_id|resid|resname|user_id|type|reason|资源创建时间。
+ * 去重键（12-10 拍板改版）：pool_id|resid|resname|user_id|type|资源创建时间。
+ * 12-10 用户拍板：去掉 reason 段——reason 是判定描述非资源身份，随巡检波动
+ * （实证：VPC_hed3 4 天内 reason 从「已删除」变「;」，7 段键会让同一资源堆积多条记录）。
  * @param {DirtyRecordInput} input
  */
 export function buildDirtyDedupKey(input) {
@@ -92,7 +93,6 @@ export function buildDirtyDedupKey(input) {
     norm(input.resname),
     norm(input.userId),
     norm(input.type),
-    norm(input.reason),
     norm(input.resourceCreateTime),
   ].join('|')
 }

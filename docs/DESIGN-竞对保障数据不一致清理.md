@@ -18,7 +18,7 @@
 | 手动拉取窗口 | 默认**只拉当天**；body 传 **force=true 时拉前一天补漏**（昨天+今天两封窗口） | 22:40 拍板当天口径；23:38 增补 force 前一天选项 |
 | Excel 手动上传导入 | **保留为备用通道**（页面"导入"入口 + `/api/dirty-data/import`，import 权限） | 22:40 曾砍；00:21 拍板恢复——邮件拉取故障时页面兜底 |
 | 邮件功能 | 存量催办提醒邮件（第 7 节）：**落库成功即发**（不设固定发送时间）；平静日默认发简报；中/高优先级点名表 | 00:41/00:46 拍板 |
-| 详情抽屉组序 | 资源信息 → 巡检与不一致原因 → 底层状态明细 → 账号与客户 → 处理反馈 → 原始字段全量（折叠） | 22:40 拍板；"底层"命名 23:24 拍板 |
+| 详情抽屉组序 | 资源信息 → **巡检与稽核判定（合并版）** → 账号与客户 → 处理反馈 → 原始字段全量（折叠） | 22:40 拍板六组；**12-10 拍板五组**（组2+3 合并：判定结论与底层明细同属一次稽核的证据链，VPC_hed3 案例排障动线） |
 | 优先级多组冲突 | 账号同时在高/中组 → 取更高 | 需求原文 |
 | 映射存储 | meta 可配置（页面可改），未映射 type 进"其他"兜底 tab，不静默丢弃 | 设计默认，如异议随时改 |
 
@@ -32,7 +32,7 @@ IMAP 拉取（imapflow，18:00 调度 + 手动兜底）
    │  主题含关键词 + 当天日期过滤 → xlsx 解析 → 95 列 raw
    ▼
 去重入库（dedup_key 唯一，INSERT OR IGNORE）
-   │  键 = pool_id|resid|resname|user_id|type|reason|资源创建时间（23:58 拍板改版）
+   │  键 = pool_id|resid|resname|user_id|type|资源创建时间（12-10 拍板去 reason 段——判定描述非资源身份，随巡检波动；先例：VPC_hed3 4 天内 reason 从「已删除」变「;」）
    ▼
 新页面 /competitor-dirty「竞对·数据不一致清理」
    │  产品 tab（映射驱动）→ 统计卡片联动筛选 → 列表（优先级降序）→ 详情抽屉
@@ -51,7 +51,7 @@ IMAP 拉取（imapflow，18:00 调度 + 手动兜底）
 | 列 | 类型 | 说明 |
 |---|---|---|
 | id | INTEGER PK | |
-| dedup_key | TEXT UNIQUE | **23:58 拍板改版（两轮合成）**：`pool_id\|resid\|resname\|user_id\|type\|reason\|资源创建时间` 规范化拼接——去掉 user_create_time，加 type、reason、资源创建时间（21 个 *_create_time 中该行非空的那个值，如 bcop_openstack_create_time；行内多值用 \| 连接、全空为空串）；INSERT OR IGNORE 去重 |
+| dedup_key | TEXT UNIQUE | **12-10 拍板改版**：`pool_id\|resid\|resname\|user_id\|type\|资源创建时间` 6 段规范化拼接——12-10 去掉 reason 段（判定描述非资源身份，随巡检波动：VPC_hed3 4 天内 reason 从「已删除」变「;」；7 段键会让同一资源堆积多条记录）。资源创建时间 = 21 个 *_create_time 中该行非空的那个值，行内多值用 \| 连接、全空为空串。INSERT OR IGNORE 去重（**跳过非覆盖**——同键记录保留最早导入快照，不刷新任何字段） |
 | pool_id | TEXT | 去重键成员 |
 | group | TEXT | 列表"待定"列 |
 | resid / resname | TEXT | 去重键成员；resid 列表可点击（hover 变蓝） |
@@ -168,16 +168,16 @@ page-card
 
 信息层级自上而下：**先看"是什么资源、为什么不一致"（①②），再查"各底层现状"（③），然后"谁的责任域"（④），最后"处理到哪一步"（⑤）**；全量原文折叠兜底（⑥）。
 
-| 组 | 字段（英文键原样） |
+| 组 | 字段（12-10 拍板：标签中文化 FIELD_LABELS 单源，键=原始英文可追溯；组序六组并五组） |
 |---|---|
-| 1 资源信息 | pool_name, region, pool_id, group, type, main_type, resname, resid, main_resid, parent_type, parent_resid, op_name |
-| 2 巡检与不一致原因 | check_time, check_date, min_check_date, is_correct, is_field_correct, reason, extra |
-| 3 底层状态明细（聚合视图） | 按底层聚合行：底层名 \| 存在(is_*) \| 在用(is_*_used) \| 创建时间(*_create_time) \| 可用区(neutron_az_*)；默认只显示有值底层（通常1~3行），开关"显示全部底层"。底层清单 21 个：bcop_openstack、sc_core、sc_core_bell、sc_core_tianchi、sc_ns、sc_ns_bell、sc_ns_tianchi、sc_acc、sc_fcc、sc_fcc_bell、sc_fcc_nat、neutron_bell、neutron_ruijie、neutron_tianchi、nat、nfv、nfv_vpn、dedicatedconnection、tr、customer、zy_device；neutron 三底层另有可用区列（neutron_az_bell/ruijie/tianchi，样例中 tianchi 恒空） |
-| 3a 四态显示规则（23:52 拍板 + 00:03 色彩收敛，样例 234 行实测依据） | is_* / *_used 取值四态显示：**1=存在/在用（绿 pill）；0 与 deleted=1=当前不在该底层（红 pill，文字标签区分"缺失"/"已删除"）；-1=不适用（浅灰 —）；None=空（—）**。实测分布：is_* 全列 1/0/-1/None = 1033/4212/4115/468；0 与 -1 必须区分——0=底层明确没有此资源（不一致排查的疑点所在），-1=该底层对此资源类型不适用（如 sc_core 对全批 234 行恒 -1、is_nat 仅 QOS 类 18 行=1 其余 -1）。is_bcop_openstack_deleted=1 的 11 行其 is_bcop_openstack 全=0（23:50 实测）→ 同为红色 pill、文字显示**"已删除"**（非"缺失"），语义="曾存在于 openstack、已被删除"——文字区分而非颜色区分（00:03 拍板：③ 表内禁红橙混排，橙色全站唯一保留给"无法清理"状态，一色一义）。is=1 行的 create_time 才有值（bcop_openstack 107 行=1 中 85 行有时间、22 行缺失原样显示空） |
-| 3b 字段语言 | 抽屉字段名**全部保持英文原样**（pool_name、resid……），后续统一翻译（23:50 拍板） |
-| 4 账号与客户 | user_name, user_id, customer_name, customer_id, customer_level, cust_tag, user_mark, is_user_deleted, user_create_time, user_modify_time, tenant_id |
-| 5 处理反馈 | status、status_updated_by、status_updated_at、来源邮件日期 |
-| 6 原始字段全量（折叠） | 95 列原样键值平铺兜底 |
+| 1 资源信息 | pool_name 资源池, region 资源池层级, pool_id 资源池 ID, group（**维持英文**，12-10 拍板：值域 0/2 无权威解释）, type 资源类型, main_type 主资源类型, resname 资源名称, resid 资源 ID, main_resid 主资源 ID, parent_type 父资源类型, parent_resid 父资源 ID（op_name 移组3，12-10 拍板） |
+| 2 巡检与稽核判定（**12-10 拍板合并原组2+组3**：判定结论+时间+底层明细同属一次稽核的「结论+证据」；VPC_hed3 案例排障动线） | 判定结论：is_correct 资源稽核是否正常（资源级整体一致性）、is_field_correct 字段稽核是否正常（字段级逐项比对）——**三态渲染** 1→绿是/0→红否/-1→灰—（不涉及）/空→无数据（12-10 用户口径：结果也是是/否/不涉及）；reason 不一致原因（**分号拆段**展示，纯分号留空显—，VPC_hed3 会话实证原因码分号分隔）；extra 附加信息。巡检时间：check_time 巡检时间 / check_date 巡检日期 / min_check_date 首次发现日期（**Excel 序列数可读化换算**，如 46362.15→2026-12-06 15:38；原始形态为可读字符串，序列数是导出转换产物，换算零语义风险）。底层状态明细表（原组3 全套并入）：底层名（**中文显示名单源 UNDERLAYS**：BCoP OpenStack/SC Core·贝尔/…/云专线/TR/ZY 设备；tr/zy_device 无对照依据保留原文） \| 是否为(is_*) \| 是否使用(is_*_used) \| 是否删除(is_*_deleted) \| 创建时间 \| 可用区；默认只显示有值，开关"显示全部" |
+| 2a used 语义澄清（12-10 拍板，**必须写进 Tooltip**） | 「是否使用」指**该底座系统是否参与本池对账比对（池级部署）**，不是资源运行状态在用——「是否为=否」与「是否使用=是」可同现（该底座参与了比对但查无此资源；两批 445 行 463 格悖例实证，「资源在用」字面解读被证伪；VPC_hed3 会话：is_neutron_bell=0 但 used=1）。两候选最终语义（池级部署配置 vs 动态比对范围）待对账服务源码确认 |
+| 3 账号与客户 | user_name 账号名称, user_id 用户 ID, **op_name 操作账号名（12-10 移入——VPC_hed3 会话：订购/开通操作者，语义属账号域）**, customer_name 客户名称, customer_id 客户 ID, customer_level 客户级别, cust_tag 客户标签, user_mark 用户标记, is_user_deleted 用户是否删除, user_create_time 用户创建时间, user_modify_time 用户修改时间, tenant_id 租户 ID |
+| 4 处理反馈 | status、status_updated_by、status_updated_at、来源邮件日期 |
+| 5 原始字段全量（折叠） | 95 列原样键值平铺兜底（**英文 JSON 原文不动**，翻译层在组1-4 展示标签） |
+| 2b 四态显示规则（23:52 拍板 + 00:03 色彩收敛 + 12-10 措辞统一，样例 234 行实测依据） | is_* / *_used 取值四态显示：**1=是（绿 pill）；0=否（红 pill）；deleted=1=已删除（红 pill 文字标签）；-1=—（不涉及，12-10 措辞统一）；None=空→无数据**。实测分布：is_* 全列 1/0/-1/None = 1033/4212/4115/468；0 与 -1 必须区分——0=底层明确没有此资源（不一致排查的疑点所在），-1=该底层对此资源类型不涉及（如 sc_core 对全批 234 行恒 -1、is_nat 仅 QOS 类 18 行=1 其余 -1）。is_bcop_openstack_deleted=1 的 11 行其 is_bcop_openstack 全=0（23:50 实测）→ 红色 pill 文字显示**"已删除"**（曾存在于 openstack、已被删除）。is=1 行的 create_time 才有值（bcop_openstack 107 行=1 中 85 行有时间、22 行缺失原样显示空） |
+| 2c 字段语言（12-10 拍板更新） | 抽屉字段标签**中文化**（FIELD_LABELS 单源，键=原始英文 hover 可追溯）；组5 原始 JSON 保持英文原文（23:50 旧拍板"全部保持英文"由 12-10 中文化取代） |
 | 头部 | 标题（resname）后跟**状态标签**（待处理=中性、不予处理=灰、已清理=绿、无法清理=橙，与列表操作列同色语义）+ 一键复制全部（raw_json 格式化文本，navigator.clipboard）+ 底部固定操作栏（同列表三操作） |
 
 is_* / *_used / *_create_time 三元组取值语义见上表 3a/3b 行（四态显示规则，23:52 拍板）。

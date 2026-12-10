@@ -1,11 +1,11 @@
 /**
  * 竞对保障·数据不一致清理——路由层（设计 §3.2 路由清单 + §7.1 提醒设置补充）。
  *
- * 权限判据（07 判据表）：
+ * 权限判据（07 判据表 + 12-10 用户拍板收紧）：
  * - 处理反馈 = 业务记录一次性处理 → editRecord（先例：巡检失败组处理反馈）
+ * - 拉取/导入/清空 = 数据入口动作 → requireAdmin（12-10 拍板：与一键清空同款，其他角色不可见；
+ *   例外：IMAP 配置/关注账号/提醒设置仍为配置资产 → manageTags）
  * - 重置后门 → requireAdmin（项目硬编码惯例）
- * - 拉取/配置/账号/映射/提醒设置 = 配置资产 → manageTags
- * - Excel 手动上传导入 → import（00:21 拍板恢复的备用通道）
  *
  * 形态对齐 patrolEmailIngestion.route.js 先例：脱敏回显、审计、POST/PUT body 白名单。
  */
@@ -174,7 +174,7 @@ export function registerDirtyDataRoutes(app) {
     }
   })
 
-  app.post('/api/dirty-data/email-ingestion/fetch', { preHandler: requirePermission('manageTags') }, async (request, reply) => {
+  app.post('/api/dirty-data/email-ingestion/fetch', { preHandler: requireAdmin() }, async (request, reply) => {
     const body = /** @type {{ force?: boolean }} */ (request.body || {})
     const result = await runDirtyDataEmailIngestion({ trigger: 'manual', force: body.force === true })
     logAuditFromRequest(request, 'competitor_dirty.email_fetch', {
@@ -311,7 +311,7 @@ export function registerDirtyDataRoutes(app) {
   // ============================================================ Excel 手动上传导入（import；00:21 拍板备用通道）
   app.post(
     '/api/dirty-data/import',
-    { preHandler: requirePermission('import'), bodyLimit: DIRTY_IMPORT_MAX_BYTES },
+    { preHandler: requireAdmin(), bodyLimit: DIRTY_IMPORT_MAX_BYTES },
     async (request, reply) => {
       // base64 xlsx（对齐项目 bodyLimit JSON 形态，免 multipart 依赖——前端 XLSX.read 同包解析上传）
       const body = /** @type {{ fileBase64?: string, filename?: string }} */ (request.body || {})

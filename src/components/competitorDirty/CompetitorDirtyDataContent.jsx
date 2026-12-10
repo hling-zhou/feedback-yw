@@ -20,7 +20,7 @@ import { paginationShowTotal } from '../../lib/paginationTotal.js'
  *   导入备用通道=import；admin reset 后门=前端按 role==='admin' 显示（后端 requireAdmin 硬门控）。
  *
  * 色彩一色一义（00:03 拍板）：橙=无法清理（全站唯一保留）；红=缺失/已删除（抽屉四态）；
- *   绿=已清理/存在；灰=不予处理/不适用。
+ *   绿=已清理/存在；灰=不予处理/不涉及。
  */
 
 /** 处理状态展示（列表状态列 + 抽屉头部标签同色语义；12-09 五态流程重设计）。
@@ -53,13 +53,34 @@ const PRIORITY_META = {
   low: { label: '低', color: '#4e5969' },
 }
 
-/** 21 底层清单（设计 §4.4 组3；neutron 三底层带可用区列）。 */
-const UNDERLAY_KEYS = [
-  'bcop_openstack', 'sc_core', 'sc_core_bell', 'sc_core_tianchi', 'sc_ns', 'sc_ns_bell',
-  'sc_ns_tianchi', 'sc_acc', 'sc_fcc', 'sc_fcc_bell', 'sc_fcc_nat', 'neutron_bell',
-  'neutron_ruijie', 'neutron_tianchi', 'nat', 'nfv', 'nfv_vpn', 'dedicatedconnection',
-  'tr', 'customer', 'zy_device',
+/** 21 底层清单（设计 §4.4 组3；neutron 三底层带可用区列）。12-10 拍板：附中文显示名——
+ * 依据平台A 18 字段清单对照（「是否为BCoP OpenStack」等）+ 厂商后缀规律（bell=贝尔/tianchi=天池/ruijie=锐捷）；
+ * dedicatedconnection=云专线（项目拍板 + VPC_hed3 会话双印证）；tr/zy_device 无对照依据，保留原文（如实标注）。 */
+const UNDERLAYS = [
+  { key: 'bcop_openstack', label: 'BCoP OpenStack' },
+  { key: 'sc_core', label: 'SC Core' },
+  { key: 'sc_core_bell', label: 'SC Core·贝尔' },
+  { key: 'sc_core_tianchi', label: 'SC Core·天池' },
+  { key: 'sc_ns', label: 'SC NS' },
+  { key: 'sc_ns_bell', label: 'SC NS·贝尔' },
+  { key: 'sc_ns_tianchi', label: 'SC NS·天池' },
+  { key: 'sc_acc', label: 'SC ACC' },
+  { key: 'sc_fcc', label: 'SC FCC' },
+  { key: 'sc_fcc_bell', label: 'SC FCC·贝尔' },
+  { key: 'sc_fcc_nat', label: 'SC FCC·NAT' },
+  { key: 'neutron_bell', label: 'Neutron·贝尔' },
+  { key: 'neutron_ruijie', label: 'Neutron·锐捷' },
+  { key: 'neutron_tianchi', label: 'Neutron·天池' },
+  { key: 'nat', label: 'NAT' },
+  { key: 'nfv', label: 'NFV' },
+  { key: 'nfv_vpn', label: 'NFV·VPN' },
+  { key: 'dedicatedconnection', label: '云专线' },
+  { key: 'tr', label: 'TR' },
+  { key: 'customer', label: '客户' },
+  { key: 'zy_device', label: 'ZY 设备' },
 ]
+const UNDERLAY_KEYS = UNDERLAYS.map((u) => u.key)
+const UNDERLAY_LABELS = Object.fromEntries(UNDERLAYS.map((u) => [u.key, u.label]))
 const UNDERLAY_AZ = { neutron_bell: 'neutron_az_bell', neutron_ruijie: 'neutron_az_ruijie', neutron_tianchi: 'neutron_az_tianchi' }
 
 const DEFAULT_TYPE_PRODUCT_MAP = {
@@ -79,17 +100,19 @@ const PRODUCT_TABS = ['虚拟私有云', '弹性公网IP', '云组网', '其他'
  */
 const UNDERLAY_RULE_TOOLTIP = (
   <div className="leading-6">
-    <div>存在（is_*）：1→<Tag color="green">是</Tag>；0→<Tag color="red">否</Tag>；-1→—（不适用）；空→无数据</div>
-    <div>在用（is_*_used）：1→<Tag color="green">是</Tag>；0→<Tag color="red">否</Tag>；空→无数据；存在为—时本列恒为 0，同显—</div>
-    <div>删除（is_*_deleted）：1→<Tag color="red">已删除</Tag>；0→未删除；-1→—；空→无数据</div>
-    <div>存在为—时，删除列同显—（上游结构留空）；创建时间／可用区空→—</div>
+    <div>是否为（is_*）：1→<Tag color="green">是</Tag>；0→<Tag color="red">否</Tag>；-1→—（不涉及）；空→无数据</div>
+    <div>是否使用（is_*_used）：1→<Tag color="green">是</Tag>；0→<Tag color="red">否</Tag>；空→无数据</div>
+    <div>注：此「使用」指该底座系统是否参与本池对账比对（池级部署），不是资源运行状态在用——「是否为=否」与「是否使用=是」可同现（该底座参与了比对、但其中查无此资源；445 行 463 格实证）。</div>
+    <div>是否删除（is_*_deleted）：1→<Tag color="red">已删除</Tag>；0→未删除；-1→—（不涉及）；空→无数据</div>
+    <div>是否为=—（不涉及）时，是否使用/是否删除同显—（上游联动，两批 445 行实证零例外）</div>
+    <div>稽核判定：资源稽核是否正常（is_correct）=资源级整体一致性；字段稽核是否正常（is_field_correct）=字段级逐项比对；空→无数据（老数据未判定）</div>
     <div>「只显示有值」：隐藏五列均无有效值的底层</div>
   </div>
 )
 
 /**
  * 四态值渲染（12-09 拍板收敛）：1=绿 pill「是」；0=红 pill「否」；-1=浅灰「—」（结构性
- * 不适用——该底层对此资源类型不参与判定，如 sc_core 全批恒 -1，无信息量不写文字）；
+ * 不涉及——该底层对此资源类型不参与判定，如 sc_core 全批恒 -1，无信息量不写文字）；
  * None/空=浅灰「无数据」（上游留空未给判定——真正需要文字标注的形态）。
  * 在用列联动（12-08 拍板③）：is_*=-1 时 used 恒为 0（样例 3931 处实证联动）——在用格显「—」。
  * @param {number | string | null | undefined} value
@@ -108,8 +131,8 @@ function renderQuadState(value, ctx = {}) {
 }
 
 /**
- * 删除列独立渲染（12-09 拍板）：1=红「已删除」/ 0=灰「未删除」/ -1=灰「—」（删除维度不适用，
- * 如 bcop exists=0 行 deleted 恒 -1——不适用与未删判定以 -1 表达）/ None=灰「无数据」
+ * 删除列独立渲染（12-09 拍板）：1=红「已删除」/ 0=灰「未删除」/ -1=灰「—」（删除维度不涉及，
+ * 如 bcop exists=0 行 deleted 恒 -1——不涉及与未删判定以 -1 表达）/ None=灰「无数据」
  * （exists=1 行 deleted 有留空 400 格，真实可达形态，如实标注）；
  * 存在=-1 行删除格联动显「—」（样例实证 is=-1 时 deleted 恒 None 是结构性留空，与在用列对称）。
  * @param {number | string | null | undefined} value
@@ -125,13 +148,94 @@ function renderDeletedState(value, ctx = {}) {
   return <span className="text-ink-400">无数据</span>
 }
 
-/** 组1/2/4/5 的键值行渲染（英文键原样，23:50 拍板；值左对齐 18:56 拍板 → 21:30 ①②④ 统一左对齐：键定宽 + 值紧跟，先例 FeedbackDrawer.jsx:2871）。 */
+/**
+ * 稽核判定三态渲染（12-10 拍板）：is_correct（资源级整体一致性）/ is_field_correct（字段级逐项比对）。
+ * 1→绿「是」/ 0→红「否」/ -1→灰「—（不涉及）」/ 空→灰「无数据」——与底层表四态同套枚举（用户口径：结果也是是/否/不涉及）。
+ * 依据：VPC_hed3 会话实例验证（is_correct=0 但 is_field_correct=1 = 字段一致、结构层不一致）。
+ * @param {number | string | null | undefined} value
+ */
+function renderAuditState(value) {
+  const num = (x) => (x === null || x === undefined || x === '' ? null : Number(x))
+  const v = num(value)
+  if (v === 1) return <Tag color="green">是</Tag>
+  if (v === 0) return <Tag color="red">否</Tag>
+  if (v === -1) return <span className="text-ink-400">—</span>
+  return <span className="text-ink-400">无数据</span>
+}
+
+/**
+ * reason 分号拆段展示（12-10 拍板）：判定原因码以分号分隔（VPC_hed3 会话实证），
+ * 非空段逐段展示（445 行大量「evn_beier_resource不一致;;;」形态）；纯分号/全空 → 留空显示「—」。
+ * @param {string | null | undefined} value
+ */
+function renderReason(value) {
+  const raw = value === null || value === undefined ? '' : String(value)
+  const parts = raw.split(';').map((s) => s.trim()).filter((s) => s !== '')
+  if (parts.length === 0) return <span className="text-ink-400">—</span>
+  if (parts.length === 1) return <span>{parts[0]}</span>
+  return (
+    <span>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 ? <span className="mx-1 text-ink-300">·</span> : null}
+          {p}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/**
+ * 巡检时间列可读化（12-10 拍板）：xlsx 导出的 Excel 序列数（如 46362.15125 ≈ 2026-12-06 15:38）
+ * 换算为可读日期。VPC_hed3 会话输入里 check_time 原始形态为可读字符串（"2026-12-08 4:55:09"），
+ * 序列数是导出转换产物——换算零语义风险。非序列数形态（已可读字符串/空）原样返回。
+ * @param {number | string | null | undefined} value
+ * @param {{ withTime?: boolean }} opts
+ */
+function formatCheckTime(value, opts = {}) {
+  if (value === null || value === undefined || value === '') return '—'
+  const num = Number(value)
+  // Excel 序列数判定：1900 日期系统下 2020 年后 ≈ 44000~60000；非数字或小值原样显示
+  if (!Number.isFinite(num) || num < 40000 || num > 80000) return String(value)
+  const ms = Math.round((num - 25569) * 86400000) // 25569 = 1970-01-01 的 Excel 序列数
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return String(value)
+  const pad = (n) => String(n).padStart(2, '0')
+  const date = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
+  if (!opts.withTime) return date
+  return `${date} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
+}
+
+/**
+ * KV 标签中文化单源（12-10 拍板）：键 = 原始英文字段名（可追溯兜底），值 = 中文显示名。
+ * 依据：平台A 18 字段清单对照（◎）+ 两批 445 行/明细表 28583 行实证（△）+ VPC_hed3 会话实例验证。
+ * group 维持英文（值域 0/2 无权威解释，12-10 用户拍板）；未映射键原样显示。
+ */
+const FIELD_LABELS = {
+  // ① 资源信息
+  pool_name: '资源池', pool_id: '资源池 ID', region: '资源池层级',
+  type: '资源类型', resname: '资源名称', resid: '资源 ID',
+  main_type: '主资源类型', main_resid: '主资源 ID',
+  parent_type: '父资源类型', parent_resid: '父资源 ID',
+  // ② 巡检与稽核判定
+  is_correct: '资源稽核是否正常', is_field_correct: '字段稽核是否正常',
+  reason: '不一致原因', extra: '附加信息',
+  check_time: '巡检时间', check_date: '巡检日期', min_check_date: '首次发现日期',
+  // ③ 账号与客户（op_name 从组①移入，12-10 拍板——语义属账号域，VPC_hed3 会话：订购/开通操作者）
+  user_name: '账号名称', user_id: '用户 ID', op_name: '操作账号名',
+  customer_name: '客户名称', customer_id: '客户 ID', customer_level: '客户级别',
+  cust_tag: '客户标签', user_mark: '用户标记', is_user_deleted: '用户是否删除',
+  user_create_time: '用户创建时间', user_modify_time: '用户修改时间', tenant_id: '租户 ID',
+}
+
+/** 组①/②/③ 的键值行渲染：键显中文名（FIELD_LABELS 单源），值左对齐（21:30 拍板）。
+ * ①②④ 统一左对齐：键定宽 + 值紧跟，先例 FeedbackDrawer.jsx:2871。英文键原样保留在组⑤ 原始 JSON。 */
 function KV({ k, raw }) {
   const v = raw?.[k]
   const text = v === null || v === undefined || v === '' ? '—' : String(v)
   return (
     <div className="flex items-baseline gap-2 py-1">
-      <span className="w-32 shrink-0 text-xs text-ink-500">{k}</span>
+      <span className="w-32 shrink-0 text-xs text-ink-500">{FIELD_LABELS[k] || k}</span>
       <span className="min-w-0 flex-1 break-all text-xs text-ink-700">{text}</span>
     </div>
   )
@@ -232,7 +336,6 @@ export default function CompetitorDirtyDataContent() {
   const { can, user } = useAuth()
   const canEdit = can('editRecord')
   const canManage = can('manageTags')
-  const canImport = can('import')
   const isAdmin = user?.role === 'admin'
 
   // 数据态
@@ -399,6 +502,7 @@ export default function CompetitorDirtyDataContent() {
     const raw = detail.raw
     return UNDERLAY_KEYS.map((key) => ({
       key,
+      label: UNDERLAY_LABELS[key],
       exists: raw[`is_${key}`],
       used: raw[`is_${key}_used`],
       deleted: raw[`is_${key}_deleted`],
@@ -409,7 +513,7 @@ export default function CompetitorDirtyDataContent() {
 
   /** 有值行 = 任一字段真实有值（默认只显示这些，开关展开全部）。
    * 联动例外（12-08 拍板③同源）：is_*=-1 时 used 恒为 0 是上游联动生成值，不算在用列有值——
-   * 否则 -1/0 联动组合（样例 3931 处）会把每条记录的「不适用」行全数亮出，列表失去过滤意义。 */
+   * 否则 -1/0 联动组合（样例 3931 处）会把每条记录的「不涉及」行全数亮出，列表失去过滤意义。 */
   const visibleUnderlays = useMemo(() => {
     if (showAllUnderlays) return underlayRows
     return underlayRows.filter((r) => {
@@ -704,7 +808,7 @@ export default function CompetitorDirtyDataContent() {
             </div>
           </div>
           <Space wrap>
-            {canManage && (
+            {isAdmin && (
               <>
                 <Popconfirm
                   title="手动拉取当天的邮件？"
@@ -717,7 +821,7 @@ export default function CompetitorDirtyDataContent() {
                 </Tooltip>
               </>
             )}
-            {canImport && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>导入(备用)</Button>}
+            {isAdmin && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>导入(备用)</Button>}
             {canManage && <Button onClick={openWatched}>关注的账号</Button>}
             {canManage && <Button onClick={openImap}>IMAP 配置</Button>}
             {canManage && <Button onClick={openReport}>提醒设置</Button>}
@@ -836,23 +940,16 @@ export default function CompetitorDirtyDataContent() {
             <section>
               <Typography.Title level={5} className="!m-0 !mb-2">① 资源信息</Typography.Title>
               <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
-                {['pool_name', 'region', 'pool_id', 'group', 'type', 'main_type', 'resname', 'resid', 'main_resid', 'parent_type', 'parent_resid', 'op_name'].map((k) => <KV key={k} k={k} raw={detail.raw} />)}
+                {['pool_name', 'region', 'pool_id', 'group', 'type', 'main_type', 'resname', 'resid', 'main_resid', 'parent_type', 'parent_resid'].map((k) => <KV key={k} k={k} raw={detail.raw} />)}
               </div>
             </section>
 
-            {/* 组2 巡检与不一致原因 */}
-            <section>
-              <Typography.Title level={5} className="!m-0 !mb-2">② 巡检与不一致原因</Typography.Title>
-              <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
-                {['check_time', 'check_date', 'min_check_date', 'is_correct', 'is_field_correct', 'reason', 'extra'].map((k) => <KV key={k} k={k} raw={detail.raw} />)}
-              </div>
-            </section>
-
-            {/* 组3 底层状态明细（聚合视图 + 四态） */}
+            {/* 组2 巡检与稽核判定（12-10 拍板合并原组2+组3：判定结论+时间+底层明细同属一次稽核的「结论+证据」，
+                VPC_hed3 案例排障动线即「稽核结论 → 字段一致却判不一致 → 顺流看底层明细」） */}
             <section>
               <div className="mb-2 flex items-center justify-between">
                 <Typography.Title level={5} className="!m-0 flex items-center gap-1">
-                  ③ 状态明细
+                  ② 巡检与稽核判定
                   <Tooltip title={UNDERLAY_RULE_TOOLTIP} overlayStyle={{ maxWidth: 480 }}>
                     <InfoCircleOutlined className="text-ink-400 cursor-help" />
                   </Tooltip>
@@ -861,34 +958,50 @@ export default function CompetitorDirtyDataContent() {
                   {showAllUnderlays ? '只显示有值' : '显示全部'}
                 </Button>
               </div>
-              <Table
-                size="small"
-                rowKey="key"
-                columns={[
-                  { title: '底层', dataIndex: 'key', key: 'key', width: 150, render: (v) => <span className="font-mono text-xs">{v}</span> },
-                  { title: '存在（is_*）', dataIndex: 'exists', key: 'exists', width: 90, render: (v) => renderQuadState(v) },
-                  { title: '在用（is_*_used）', dataIndex: 'used', key: 'used', width: 110, render: (v, r) => renderQuadState(v, { exists: r.exists }) },
-                  { title: '删除（is_*_deleted）', dataIndex: 'deleted', key: 'deleted', width: 120, render: (v, r) => renderDeletedState(v, { exists: r.exists }) },
-                  { title: '创建时间', dataIndex: 'createTime', key: 'createTime', render: (v) => v || <span className="text-ink-400">—</span> },
-                  { title: '可用区', dataIndex: 'az', key: 'az', width: 110, render: (v) => v || <span className="text-ink-400">—</span> },
-                ]}
-                dataSource={visibleUnderlays}
-                pagination={false}
-                locale={{ emptyText: '无底层信息' }}
-              />
+              <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                {['is_correct', 'is_field_correct', 'reason', 'extra', 'check_time', 'check_date', 'min_check_date'].map((k) => {
+                  if (k === 'is_correct' || k === 'is_field_correct') {
+                    return <div key={k} className="flex items-baseline gap-2 py-1"><span className="w-32 shrink-0 text-xs text-ink-500">{FIELD_LABELS[k]}</span><span className="min-w-0 flex-1 text-xs">{renderAuditState(detail.raw[k])}</span></div>
+                  }
+                  if (k === 'reason') {
+                    return <div key={k} className="flex items-baseline gap-2 py-1"><span className="w-32 shrink-0 text-xs text-ink-500">{FIELD_LABELS[k]}</span><span className="min-w-0 flex-1 break-all text-xs text-ink-700">{renderReason(detail.raw[k])}</span></div>
+                  }
+                  if (k === 'check_time' || k === 'check_date' || k === 'min_check_date') {
+                    return <div key={k} className="flex items-baseline gap-2 py-1"><span className="w-32 shrink-0 text-xs text-ink-500">{FIELD_LABELS[k]}</span><span className="min-w-0 flex-1 break-all text-xs text-ink-700">{formatCheckTime(detail.raw[k], { withTime: k === 'check_time' })}</span></div>
+                  }
+                  return <KV key={k} k={k} raw={detail.raw} />
+                })}
+              </div>
+              <div className="mt-3">
+                <Table
+                  size="small"
+                  rowKey="key"
+                  columns={[
+                    { title: '底层', dataIndex: 'key', key: 'key', width: 150, render: (v, r) => <span className="font-mono text-xs" title={v}>{r.label || v}</span> },
+                    { title: '是否为（is_*）', dataIndex: 'exists', key: 'exists', width: 110, render: (v) => renderQuadState(v) },
+                    { title: '是否使用（is_*_used）', dataIndex: 'used', key: 'used', width: 130, render: (v, r) => renderQuadState(v, { exists: r.exists }) },
+                    { title: '是否删除（is_*_deleted）', dataIndex: 'deleted', key: 'deleted', width: 140, render: (v, r) => renderDeletedState(v, { exists: r.exists }) },
+                    { title: '创建时间', dataIndex: 'createTime', key: 'createTime', render: (v) => v || <span className="text-ink-400">—</span> },
+                    { title: '可用区', dataIndex: 'az', key: 'az', width: 110, render: (v) => v || <span className="text-ink-400">—</span> },
+                  ]}
+                  dataSource={visibleUnderlays}
+                  pagination={false}
+                  locale={{ emptyText: '无底层信息' }}
+                />
+              </div>
             </section>
 
-            {/* 组4 账号与客户 */}
+            {/* 组3 账号与客户（op_name 移入，12-10 拍板——VPC_hed3 会话：订购/开通操作者，语义属账号域） */}
             <section>
-              <Typography.Title level={5} className="!m-0 !mb-2">④ 账号与客户</Typography.Title>
+              <Typography.Title level={5} className="!m-0 !mb-2">③ 账号与客户</Typography.Title>
               <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
-                {['user_name', 'user_id', 'customer_name', 'customer_id', 'customer_level', 'cust_tag', 'user_mark', 'is_user_deleted', 'user_create_time', 'user_modify_time', 'tenant_id'].map((k) => <KV key={k} k={k} raw={detail.raw} />)}
+                {['user_name', 'user_id', 'op_name', 'customer_name', 'customer_id', 'customer_level', 'cust_tag', 'user_mark', 'is_user_deleted', 'user_create_time', 'user_modify_time', 'tenant_id'].map((k) => <KV key={k} k={k} raw={detail.raw} />)}
               </div>
             </section>
 
             {/* 组5 处理反馈（12-09 五态流程：信息回显 KV + 底部操作区） */}
             <section>
-              <Typography.Title level={5} className="!m-0 !mb-2">⑤ 处理反馈</Typography.Title>
+              <Typography.Title level={5} className="!m-0 !mb-2">④ 处理反馈</Typography.Title>
               <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
                 {detail.assess_decision ? (
                   <KV k="评估决策" raw={{ 评估决策: `${detail.assess_decision === 'include' ? '纳入清理' : '不予清理'} · ${detail.assess_by || '—'}${detail.assess_at ? ` · ${formatLocalDateTimeSec(detail.assess_at)}` : ''}` }} />
@@ -910,7 +1023,7 @@ export default function CompetitorDirtyDataContent() {
             {/* 组6 原始字段全量（折叠） */}
             <section>
               <Typography.Title level={5} className="!m-0 !mb-2 flex items-center gap-2">
-                ⑥ 原始字段全量
+                ⑤ 原始字段全量
                 <Button type="text" size="small" icon={<CopyOutlined />} onClick={copyRaw}>复制全部</Button>
               </Typography.Title>
               <Typography.Paragraph className="!m-0">
