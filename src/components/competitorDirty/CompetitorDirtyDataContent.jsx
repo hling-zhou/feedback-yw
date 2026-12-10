@@ -170,7 +170,7 @@ function renderAuditState(value) {
  */
 function renderReason(value) {
   const raw = value === null || value === undefined ? '' : String(value)
-  const parts = raw.split(';').map((s) => s.trim()).filter((s) => s !== '')
+  const parts = raw.split(/[;；]/).map((s) => s.trim()).filter((s) => s !== '')
   if (parts.length === 0) return <span className="text-ink-400">—</span>
   if (parts.length === 1) return <span>{parts[0]}</span>
   return (
@@ -719,7 +719,7 @@ export default function CompetitorDirtyDataContent() {
           // 评估列不存在/无匹配行——链式段静默，不打断主导入成功回执
         }
       }
-      message.success(`导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条${assessMsg}`)
+      message.success(`导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条${data?.merged ? `（其中合并更新 ${data.merged} 条）` : ''}${assessMsg}`)
       setImportOpen(false)
       refreshAll()
     } catch (err) {
@@ -801,7 +801,7 @@ export default function CompetitorDirtyDataContent() {
       ),
     },
     { title: '资源名称', dataIndex: 'resname', key: 'resname', width: 150, ellipsis: true, render: (v) => v || '—' },
-    { title: '原因', dataIndex: 'reason', key: 'reason', width: 200, ellipsis: true, render: (v) => v || '—' },
+    { title: '原因', dataIndex: 'reason', key: 'reason', width: 200, ellipsis: true, render: (v) => renderReason(v) },
     { title: '账号名称', dataIndex: 'user_name', key: 'user_name', width: 215, ellipsis: true, render: (v) => v || '—' },
     {
       // 状态列（12-09 拍板：列表去操作，状态五态 Tag；操作全收进抽屉处理区）

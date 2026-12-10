@@ -531,62 +531,101 @@ function migratePatrolGroupActionColumns(db) {
 }
 
 /**
- * 竞对·数据不一致清理：dedup_key 7段→6段迁移（12-10 拍板去 reason 段）。
- * 旧键含 reason（判定描述非资源身份，随巡检波动会让同一资源堆积多条记录）。
- * 从 raw_json 重算 6 段键（pool_id|resid|resname|user_id|type|资源创建时间）。
+ * 竞对·数据不一致清理：dedup_key 7/6段→4段迁移（12-10 拍板 A′）。
+ * 键演进：7 段 → 6 段（去 reason）→ 4 段（再去 user_id/资源创建时间）。
+ * 剥离依据：reason/ct/user_id 是巡检时点快照会漂移（hed3 实证 ct 一有一空判不同键 → 双行；
+ * user_id 510 组全是「空 vs 有值」漏采，真换账号 0 组）。剥离三段转为字段级时效合并。
+ * 从 raw_json 重算 4 段键（pool_id|resid|resname|type）。
  * 冲突合并保留优先级（12-10 用户拍板「优先保留有评估/终态的记录」）：
  *   ① 有评估（assess_decision 非空）或已到终态（status≠pending）> ② 纯 pending 未评估；
  *   同级内保最早 id（与导入侧 INSERT OR IGNORE「跳过保最早」语义一致）。
  * 防丢评估边界：先拉后导评估文件场景下评估可能落在晚导入的行——按 id 盲保最早会删掉带评估的行。
- * 幂等：全表键段数=6 时跳过。
+ * 被删行的 reason/ct/user_id+user_name 有值段按「空不覆盖」补给保留行（与 insertDirtyRecords 合并语义一致）。
+ * 幂等：全表键段数=4 时跳过。
  */
 function migrateDirtyDedupKeySixSegments(db) {
-  const rows = db.prepare('SELECT id, dedup_key, raw_json, assess_decision, status FROM competitor_dirty_records ORDER BY id').all()
+  const rows = db.prepare('SELECT id, dedup_key, raw_json, assess_decision, status, reason, resource_create_time, user_id, user_name FROM competitor_dirty_records ORDER BY id').all()
   if (rows.length === 0) return
-  // 已全部 6 段 → 幂等跳过（新导入从此都是 6 段；存量 7 段才需要迁移）
+  // 已全部 4 段 → 幂等跳过（新导入从此都是 4 段；存量 7/6 段才需要迁移）
   const segCount = (k) => String(k || '').split('|').length
-  if (rows.every((r) => segCount(r.dedup_key) === 6)) return
+  if (rows.every((r) => segCount(r.dedup_key) === 4)) return
   /** 保留优先级：有评估/终态 = 1，纯 pending 未评估 = 0（数值高者保留） */
   const prio = (r) => ((r.assess_decision && String(r.assess_decision).trim() !== '') || String(r.status || 'pending') !== 'pending' ? 1 : 0)
-  const seen = new Map() // key → { id, prio }
+  /** reason 空值判定（与 dirtyDataRepository.isBlankReason 同语义，跨模块 import 成环故内联） */
+  const isBlankReason = (v) => { const s = String(v ?? '').trim(); return s === '' || /^[;；]+$/.test(s) }
+  const isBlankPlain = (v) => String(v ?? '').trim() === ''
+  /** 字段级时效合并（12-10 拍板与 insertDirtyRecords 同语义）：被删行空 → 保保留行；被删行有值 → 覆盖（被删行 id 大 = 更晚导入 = 更新巡检判定） */
+  const pick = (keepVal, delVal, isBlank) => (isBlank(delVal) ? keepVal : delVal)
+  /** @type {Map<string, { id: number, prio: number, reason: unknown, ct: unknown, userId: unknown, userName: unknown }>} */
+  const seen = new Map()
   const toDelete = []
+  // 换保留的键更新必须延迟到 toDelete 删除之后执行——dedup_key 是 UNIQUE 列，
+  // 被删旧行还占着目标键时先改键会撞约束炸启动（12-10 A′ 修复：两阶段避免 UNIQUE 冲突）
+  const deferredKeyUpdates = []
   for (const r of rows) {
     let key
-    if (segCount(r.dedup_key) === 6) {
-      // 已是 6 段（可能前次迁移已跑）：不重算，直接参与冲突裁决
+    if (segCount(r.dedup_key) === 4) {
+      // 已是 4 段（可能前次迁移已跑）：不重算，直接参与冲突裁决
       key = r.dedup_key
     } else {
       let raw = {}
       try { raw = r.raw_json ? JSON.parse(r.raw_json) : {} } catch { raw = {} }
-      // resource_create_time 非直列：从 raw 的 *_create_time 列提取（extractResourceCreateTime 同款逻辑，
-      // 跨模块 import 成环故内联——键序 sort 后非空值 | 连接，与导入侧逐字节一致）
-      const ctKeys = Object.keys(raw).filter((k) => k.endsWith('_create_time') && k !== 'user_create_time' && k !== 'user_modify_time').sort()
-      const ctVal = ctKeys.map((k) => (raw[k] === null || raw[k] === undefined ? '' : String(raw[k]))).filter(Boolean).join('|')
       key = [
         String(raw.pool_id ?? ''),
         String(raw.resid ?? ''),
         String(raw.resname ?? ''),
-        String(raw.user_id ?? ''),
         String(raw.type ?? ''),
-        ctVal,
       ].map((v) => String(v).trim()).join('|')
     }
     const p = prio(r)
     const prev = seen.get(key)
     if (!prev) {
-      seen.set(key, { id: r.id, prio: p })
+      seen.set(key, { id: r.id, prio: p, reason: r.reason, ct: r.resource_create_time, userId: r.user_id, userName: r.user_name })
       if (key !== r.dedup_key) db.prepare('UPDATE competitor_dirty_records SET dedup_key = ? WHERE id = ?').run(key, r.id)
     } else if (p > prev.prio) {
-      // 后行有评估/终态、前行无 → 换保留：删旧行，保留行登基（需要时更新其键）
+      // 后行有评估/终态、前行无 → 换保留：被删旧行的有值段按「空不覆盖」补给新保留行
+      db.prepare('UPDATE competitor_dirty_records SET reason = ?, resource_create_time = ?, user_id = ?, user_name = ? WHERE id = ?')
+        .run(
+          pick(r.reason, prev.reason, isBlankReason),
+          pick(r.resource_create_time, prev.ct, isBlankPlain),
+          pick(r.user_id, prev.userId, isBlankPlain),
+          pick(r.user_name, prev.userName, isBlankPlain),
+          r.id,
+        )
+      if (key !== r.dedup_key) deferredKeyUpdates.push({ id: r.id, key })
+      seen.set(key, {
+        id: r.id, prio: p,
+        reason: pick(r.reason, prev.reason, isBlankReason),
+        ct: pick(r.resource_create_time, prev.ct, isBlankPlain),
+        userId: pick(r.user_id, prev.userId, isBlankPlain),
+        userName: pick(r.user_name, prev.userName, isBlankPlain),
+      })
       toDelete.push(prev.id)
-      seen.set(key, { id: r.id, prio: p })
-      if (key !== r.dedup_key) db.prepare('UPDATE competitor_dirty_records SET dedup_key = ? WHERE id = ?').run(key, r.id)
     } else {
+      // 保留行不动键与评估；本行（被删）有值段按「空不覆盖」补给保留行
+      db.prepare('UPDATE competitor_dirty_records SET reason = ?, resource_create_time = ?, user_id = ?, user_name = ? WHERE id = ?')
+        .run(
+          pick(prev.reason, r.reason, isBlankReason),
+          pick(prev.ct, r.resource_create_time, isBlankPlain),
+          pick(prev.userId, r.user_id, isBlankPlain),
+          pick(prev.userName, r.user_name, isBlankPlain),
+          prev.id,
+        )
+      seen.set(key, {
+        id: prev.id, prio: prev.prio,
+        reason: pick(prev.reason, r.reason, isBlankReason),
+        ct: pick(prev.ct, r.resource_create_time, isBlankPlain),
+        userId: pick(prev.userId, r.user_id, isBlankPlain),
+        userName: pick(prev.userName, r.user_name, isBlankPlain),
+      })
       toDelete.push(r.id)
     }
   }
   const del = db.prepare('DELETE FROM competitor_dirty_records WHERE id = ?')
   for (const id of toDelete) del.run(id)
+  // 两阶段收尾：被删行全部清场后，再给换保留的新保留行补键（UNIQUE 安全）
+  const updKey = db.prepare('UPDATE competitor_dirty_records SET dedup_key = ? WHERE id = ?')
+  for (const u of deferredKeyUpdates) updKey.run(u.key, u.id)
 }
 
 /**

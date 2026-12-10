@@ -53,7 +53,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     expect(listed.total).toBe(1)
   })
 
-  it('新去重键：七字段 pool_id|resid|resname|user_id|type|reason|资源创建时间', async () => {
+  it('新去重键 A′（12-10 拍板）：四字段 pool_id|resid|resname|type；reason/ct/user_id 不再进键', async () => {
     const { buildDirtyDedupKey, extractResourceCreateTime } = await import('./dirtyDataRepository.js')
     const key = buildDirtyDedupKey({
       poolId: 'CIDC-RP-45', group: '2', type: '网络', mainType: '网络',
@@ -62,18 +62,20 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
       resourceCreateTime: '2026-11-30 13:38:47',
       customerName: '', customerId: '', poolName: '', region: '', raw: {},
     })
-    expect(key).toBe('CIDC-RP-45|abc|Subnet_x|CIDC-U-1|网络|evn_beier_resource不一致|2026-11-30 13:38:47')
+    expect(key).toBe('CIDC-RP-45|abc|Subnet_x|网络')
 
-    // user_create_time 不进键（23:58 拍板移除）——两记录仅 user_create_time 不同 → 同键
+    // 剥离三段全不进键——reason/ct/user_id 任一变 → 仍同键（hed3 双行根因：ct 一有一空判不同）
     const a = buildDirtyDedupKey(makeInput({ resid: 'k1' }))
-    const b = buildDirtyDedupKey(makeInput({ resid: 'k1' }))
+    const b = buildDirtyDedupKey(makeInput({ resid: 'k1', reason: ';;' }))
+    const c = buildDirtyDedupKey(makeInput({ resid: 'k1', resourceCreateTime: '2026-12-09 10:00:00' }))
+    const d = buildDirtyDedupKey(makeInput({ resid: 'k1', userId: '' }))
     expect(a).toBe(b)
+    expect(a).toBe(c)
+    expect(a).toBe(d)
+    // 键成员变了才拆行
+    expect(buildDirtyDedupKey(makeInput({ resid: 'k2' }))).not.toBe(a)
 
-    // 资源创建时间进键——重建（时间变了）→ 新记录
-    const rebuilt = buildDirtyDedupKey(makeInput({ resid: 'k1', resourceCreateTime: '2026-12-09 10:00:00' }))
-    expect(rebuilt).not.toBe(a)
-
-    // 提取：多底层时间用 | 连接、user_create_time/user_modify_time 排除
+    // 提取：多底层时间用 | 连接、user_create_time/user_modify_time 排除（存列供展示/核查，不再进键）
     const ct = extractResourceCreateTime({
       user_create_time: '2024-12-10 01:23:42',
       user_modify_time: '2024-12-10 01:24:58',
@@ -84,18 +86,35 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     expect(ct).toBe('2026-11-30 13:38:47|2026-10-14 14:41:46')
   })
 
-  it('去重导入：同键 INSERT OR IGNORE 跳过，不同 reason/ct 不吞', async () => {
+  it('去重导入 A′（12-10 拍板）：同键命中跳过 + 字段级时效合并「空不覆盖、有值覆盖」', async () => {
     const { insertDirtyRecords, listDirtyRecords } = await import('./dirtyDataRepository.js')
-    // 旧键曾误判的形态：reason None vs ';'（23:58 实测 3 组）——新键区分
-    const r1 = insertDirtyRecords([makeInput({ resid: 'd1', reason: '' })])
-    const r2 = insertDirtyRecords([makeInput({ resid: 'd1', reason: ';' })])
-    expect(r1.inserted).toBe(1)
-    expect(r2.inserted).toBe(1)
-    const r3 = insertDirtyRecords([makeInput({ resid: 'd1', reason: '' })])
-    expect(r3.inserted).toBe(0)
-    expect(r3.skipped).toBe(1)
-    const listed = listDirtyRecords({})
-    expect(listed.total).toBeGreaterThanOrEqual(2)
+    // 场景 1：首行 reason 空 → 次行 reason 有值 → 命中合并，值被补上
+    insertDirtyRecords([makeInput({ resid: 'm1', reason: '' })])
+    const r2 = insertDirtyRecords([makeInput({ resid: 'm1', reason: '已删除' })])
+    expect(r2.inserted).toBe(0)
+    expect(r2.skipped).toBe(1)
+    expect(r2.merged).toBe(1)
+    // 场景 2：已有 reason「已删除」→ 新行 `;`（纯分号=无原因）→ 空不覆盖
+    const r3 = insertDirtyRecords([makeInput({ resid: 'm1', reason: ';' })])
+    expect(r3.merged).toBe(0)
+    // 场景 3：有值覆盖有值——新巡检判定变更 → 行值更新为最新有值
+    const r4 = insertDirtyRecords([makeInput({ resid: 'm1', reason: 'evn_beier_resource不一致' })])
+    expect(r4.merged).toBe(1)
+    const listed = listDirtyRecords({ pageSize: 200 })
+    const row = listed.items.find((r) => r.resid === 'm1')
+    expect(row.reason).toBe('evn_beier_resource不一致')
+    // 场景 4：ct / user_id 同语义（hed3 双行根因：ct 一有一空；user_id 510 组空值漏采）
+    insertDirtyRecords([makeInput({ resid: 'm2', resourceCreateTime: '' })])
+    const rc = insertDirtyRecords([makeInput({ resid: 'm2', resourceCreateTime: '2026-12-06 10:00:00' })])
+    expect(rc.merged).toBe(1)
+    const row2 = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'm2')
+    expect(row2.resource_create_time).toBe('2026-12-06 10:00:00')
+    const ru = insertDirtyRecords([makeInput({ resid: 'm2', userId: 'CIDC-U-new1' })])
+    expect(ru.merged).toBe(1)
+    const row3 = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'm2')
+    expect(row3.user_id).toBe('CIDC-U-new1')
+    // raw_json 保首次导入档案，命中不更新
+    expect(JSON.stringify(row3.raw || row3)).not.toContain('m2-newer-snapshot')
   })
 
   it('两段式状态机（12-09）：未评估反馈 null → 评估 include → 结果三态；非 pending 再改 null', async () => {
@@ -238,7 +257,7 @@ function makeInput(overrides = {}) {
     resname: `Subnet_${resid}`,
     reason: overrides.reason ?? '',
     userName: overrides.userName || 'zlb_xmz_test_zhangyu01',
-    userId: 'CIDC-U-9a8e',
+    userId: overrides.userId || 'CIDC-U-9a8e',
     resourceCreateTime: overrides.resourceCreateTime || '2026-11-30 13:38:47',
     customerName: '中移苏研-测试组',
     customerId: 'CIDC-A-86d4',

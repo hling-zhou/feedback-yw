@@ -51,14 +51,14 @@ IMAP 拉取（imapflow，18:00 调度 + 手动兜底）
 | 列 | 类型 | 说明 |
 |---|---|---|
 | id | INTEGER PK | |
-| dedup_key | TEXT UNIQUE | **12-10 拍板改版**：`pool_id\|resid\|resname\|user_id\|type\|资源创建时间` 6 段规范化拼接——12-10 去掉 reason 段（判定描述非资源身份，随巡检波动：VPC_hed3 4 天内 reason 从「已删除」变「;」；7 段键会让同一资源堆积多条记录）。资源创建时间 = 21 个 *_create_time 中该行非空的那个值，行内多值用 \| 连接、全空为空串。INSERT OR IGNORE 去重（**跳过非覆盖**——同键记录保留最早导入快照，不刷新任何字段） |
+| dedup_key | TEXT UNIQUE | **12-10 拍板 A′**：`pool_id\|resid\|resname\|type` 4 段规范化拼接。演进：7 段 → 6 段（去 reason：判定描述非资源身份，VPC_hed3 4 天内「已删除」→「;」）→ 4 段（再去 user_id/资源创建时间：28583 行实测——ct 跨日一有一空判不同键致 hed3 双行、user_id 510 组漂移全是「空 vs 有值」漏采且真换账号 0 组）。剥离三段转为**字段级时效合并**：命中已有行时 reason/resource_create_time/user_id+user_name 按「空不覆盖、有值覆盖」更新（新有值=最新巡检判定；新空值不冲掉已有值），raw_json 保首次导入档案不更新 |
 | pool_id | TEXT | 去重键成员 |
 | group | TEXT | 列表"待定"列 |
 | resid / resname | TEXT | 去重键成员；resid 列表可点击（hover 变蓝） |
 | type / main_type | TEXT | 去重键成员（type）；main_type 已含"安全组规则→安全组"归集 |
 | reason | TEXT | 去重键成员；原样存，可能为空/多段分号串 |
-| user_name / user_id / user_create_time | TEXT | user_id 为去重键成员；user_name 参与优先级判定；user_create_time 仅存列不再进键 |
-| resource_create_time | TEXT | 去重键成员的直列化（21 个 *_create_time 中的有效值），便于核查与排障 |
+| user_name / user_id / user_create_time | TEXT | user_id 不再进键（12-10 A′）；命中合并时按「空不覆盖、有值覆盖」更新（510 组空值漏采补全）；user_name 随 user_id 成对同步；user_name 参与优先级判定 |
+| resource_create_time | TEXT | 21 个 *_create_time 中有效值的直列化（不再进键，12-10 A′）；命中合并时空不覆盖；便于核查与排障 |
 | customer_name / customer_id | TEXT | 详情抽屉用 |
 | pool_name / region | TEXT | 列表展示 |
 | status | TEXT DEFAULT 'pending' | pending / ignored（不予处理）/ cleaned（已清理）/ uncleanable（无法清理） |
@@ -135,7 +135,7 @@ ignored/cleaned/uncleanable ──(admin reset)──▶ pending   [仅此回边
 - 附件：xlsx 解析（项目已有 xlsx 包），sheet 首个；列名以附件表头为准（95 列全存 raw_json，取用字段白名单直列）。
 - 推送时间 pushed_at = 入库时刻（后推送显示在前面 → 排序键 pushed_at DESC, id DESC）。
 - "最新数据时间"= MAX(pushed_at)，精确到秒展示。
-- 去重语义：INSERT OR IGNORE(dedup_key)——同推送内与历史跨推送重复都不导入，与需求"不重复导入"一致。
+- 去重语义（12-10 A′）：INSERT OR IGNORE(dedup_key)——同键记录不重复插入；命中已有行时 reason/resource_create_time/user_id+user_name 字段级时效合并（空不覆盖、有值覆盖），raw_json 保首次档案。同推送内与历史跨推送重复都不导入，与需求"不重复导入"一致。
 
 ## 4. 前端设计（/competitor-dirty）
 

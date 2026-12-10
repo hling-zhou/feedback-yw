@@ -81,9 +81,13 @@ function norm(v) {
 }
 
 /**
- * 去重键（12-10 拍板改版）：pool_id|resid|resname|user_id|type|资源创建时间。
- * 12-10 用户拍板：去掉 reason 段——reason 是判定描述非资源身份，随巡检波动
- * （实证：VPC_hed3 4 天内 reason 从「已删除」变「;」，7 段键会让同一资源堆积多条记录）。
+ * 去重键（12-10 拍板 A′）：pool_id|resid|resname|type 四段规范化拼接。
+ * 演进史：7 段（含 reason/资源创建时间/user_id）→ 6 段（去 reason）→ 4 段（再去 user_id/资源创建时间）。
+ * 两次剥离依据（28583 行实测 + 跨文件实证）：
+ *   - reason：判定描述非资源身份，随巡检波动（VPC_hed3 4 天内「已删除」→「;」）；
+ *   - 资源创建时间：21 个 *_create_time 是巡检时点探测快照，跨日一有一空（hed3 实证 ct 有值 vs 空判不同键 → 双行）；
+ *   - user_id：510 组漂移全是「空 vs 有值」漏采，真换账号 0 组——零保护价值且有拆行害处。
+ * 剥离段的字段级时效合并见 insertDirtyRecords（空不覆盖、有值覆盖）。
  * @param {DirtyRecordInput} input
  */
 export function buildDirtyDedupKey(input) {
@@ -91,9 +95,7 @@ export function buildDirtyDedupKey(input) {
     norm(input.poolId),
     norm(input.resid),
     norm(input.resname),
-    norm(input.userId),
     norm(input.type),
-    norm(input.resourceCreateTime),
   ].join('|')
 }
 
@@ -242,8 +244,21 @@ export function saveDirtyReportConfig(config) {
 }
 
 /**
+ * reason 空值判定（12-10 拍板「纯分号=无原因」推广到合并语义）：null/''/纯分号（半全角）均视为无值。
+ * @param {unknown} v
+ */
+function isBlankReason(v) {
+  const s = v === null || v === undefined ? '' : String(v).trim()
+  return s === '' || /^[;；]+$/.test(s)
+}
+
+/**
  * 导入一批记录（邮件附件/手动上传共用同一链路，设计 §3.3）。
- * 去重：INSERT OR IGNORE(dedup_key)。返回 { inserted, skipped, dedupKeys }。
+ * 去重：INSERT OR IGNORE(dedup_key)；命中已有行 → 字段级时效合并（12-10 拍板 A′）：
+ *   reason / resource_create_time / user_id+user_name 三组「空不覆盖、有值覆盖」——
+ *   键剥离的三段是巡检时点快照，会漂移（hed3 实证 ct 一有一空、user_id 510 组空值漏采），
+ *   新有值 = 更新巡检判定（旧空值被补上）；新空值不冲掉已有值（`;` 不覆盖「已删除」）。
+ *   raw_json 不更新（保首次导入档案）。返回 { inserted, skipped, merged, dedupKeys }。
  * @param {DirtyRecordInput[]} inputs
  * @param {{ pushedAt?: string, emailDate?: string, trigger?: string }} meta
  */
@@ -259,8 +274,21 @@ export function insertDirtyRecords(inputs, meta = {}) {
        status, pushed_at, email_date, raw_json)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
   `)
+  const updStmt = db.prepare(`
+    UPDATE competitor_dirty_records SET
+      reason = ?,
+      resource_create_time = ?,
+      user_id = ?,
+      user_name = ?
+    WHERE id = ?
+  `)
+  const rowStmt = db.prepare('SELECT id, reason, resource_create_time, user_id, user_name FROM competitor_dirty_records WHERE dedup_key = ?')
+  /** 字段级时效合并（12-10 拍板）：新空 → 保旧（空不覆盖）；新有值 → 覆盖（含新旧都有值：最新巡检判定为准） */
+  const pick = (oldVal, newVal, isBlank) => (isBlank(newVal) ? oldVal : newVal)
+  const isBlankPlain = (v) => String(v ?? '').trim() === ''
   let inserted = 0
   let skipped = 0
+  let merged = 0
   const dedupKeys = []
   for (const input of inputs) {
     const dedupKey = buildDirtyDedupKey(input)
@@ -287,10 +315,26 @@ export function insertDirtyRecords(inputs, meta = {}) {
       emailDate,
       JSON.stringify(raw),
     )
-    if (info.changes > 0) inserted += 1
-    else skipped += 1
+    if (info.changes > 0) { inserted += 1; continue }
+    // 命中已有行：字段级时效合并（空不覆盖、有值覆盖）
+    const row = rowStmt.get(dedupKey)
+    if (!row) { skipped += 1; continue }
+    const nextReason = pick(row.reason, norm(input.reason), isBlankReason)
+    const nextCt = pick(row.resource_create_time, norm(input.resourceCreateTime), isBlankPlain)
+    const nextUserId = pick(row.user_id, norm(input.userId), isBlankPlain)
+    const nextUserName = pick(row.user_name, norm(input.userName), isBlankPlain)
+    if (
+      String(nextReason) !== String(row.reason ?? '') ||
+      String(nextCt) !== String(row.resource_create_time ?? '') ||
+      String(nextUserId) !== String(row.user_id ?? '') ||
+      String(nextUserName) !== String(row.user_name ?? '')
+    ) {
+      updStmt.run(nextReason, nextCt, nextUserId, nextUserName, row.id)
+      merged += 1
+    }
+    skipped += 1
   }
-  return { inserted, skipped, total: inputs.length, dedupKeys }
+  return { inserted, skipped, merged, total: inputs.length, dedupKeys }
 }
 
 /**
@@ -372,7 +416,7 @@ export function listDirtyRecords(options = {}) {
   const rows = db
     .prepare(
       `SELECT id, pool_id, "group", type, main_type, resid, resname, reason, user_name, user_id,
-              pool_name, region, status, status_updated_by, status_updated_at, status_note,
+              pool_name, region, resource_create_time, status, status_updated_by, status_updated_at, status_note,
               assess_decision, assess_note, assess_by, assess_at, pushed_at, email_date
        FROM competitor_dirty_records ${whereSql}
        ORDER BY ${prioCase}, pushed_at DESC, id DESC

@@ -249,4 +249,17 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     // scroll x 匹配实际列宽（65+95+70+100+330+150+200+215+110=1335）
     expect(src).toContain('scroll={{ x: 1400 }}')
   })
+
+  it('源码契约⑬reason 展示单源（12-10 排查修复）：列表列接 renderReason + 全角兼容，禁原样透传回潮', () => {
+    // 根因：列表「原因」列曾用 render: (v) => v || '—' 原样透传——纯分号 ';' truthy 直接显示，
+    // 拆段逻辑只接在详情抽屉。修复：列表列同样走 renderReason（纯分号→「—」，多段→「·」连接）。
+    const reasonCol = src.slice(src.indexOf("dataIndex: 'reason'"), src.indexOf("'resname', key: 'resname'") > src.indexOf("dataIndex: 'reason'") ? src.indexOf("'resname', key: 'resname'") : src.length)
+    expect(reasonCol).toContain('renderReason')
+    // 纯透传形态禁回潮（旧 render: (v) => v || '—' 是 12-10 线上「;」直显根因）
+    expect(src).not.toContain("dataIndex: 'reason', key: 'reason', width: 200, ellipsis: true, render: (v) => v || '—'")
+    // 全角分号兼容（split 范围含 ；，防线上全角形态漏网）
+    expect(src).toContain("split(/[;；]/)")
+    // 拆段过滤仍在（纯分号留空显「—」12-10 拍板）
+    expect(src).toContain("filter((s) => s !== '')")
+  })
 })
