@@ -389,6 +389,250 @@ describeRoutes('observation routes', () => {
     expect(body.pendingTotal).toBeGreaterThanOrEqual(0)
   })
 
+  // ── promote 改版（2026-12-10）：表单字段 + painPointSnapshot 映射 ──
+
+  it('promotes issue with form body: content required, title maps to painPointSnapshot', async () => {
+    // 种一只带 confirmed 工单证据的 watching issue
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'VPC',
+        productName: '私有网络',
+        title: '子网删除误报占用',
+        summary: '子网已清空仍提示被占用',
+        firstLink: {
+          recordId: 'route-rec-promote-1',
+          recordDataSource: 'complaint_ticket',
+          ticketId: 'RT-PROMOTE-1',
+        },
+      },
+    })
+    expect(created.statusCode).toBe(200)
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: '上线子网占用校验优化方案' },
+    })
+    expect(res.statusCode).toBe(200)
+    const body = JSON.parse(res.body)
+    expect(body.ok).toBe(true)
+    expect(body.actionItemId).toBeTruthy()
+
+    // 举措侧：content=表单值、painPointSnapshot=问题标题、默认待评估无排期
+    const { getDb } = await import('../db.js')
+    const row = getDb()
+      .prepare('SELECT payload FROM action_items WHERE id = ?')
+      .get(body.actionItemId)
+    expect(row).toBeTruthy()
+    const actionPayload = JSON.parse(row.payload)
+    expect(actionPayload.content).toBe('上线子网占用校验优化方案')
+    expect(actionPayload.painPointSnapshot).toBe('子网删除误报占用')
+    expect(actionPayload.status).toBe('pending_evaluation')
+    expect(actionPayload.scheduleAt).toBe('')
+    expect(actionPayload.source).toBe('observation')
+    expect(actionPayload.linkedTicketIds).toEqual(['RT-PROMOTE-1'])
+    expect(actionPayload.evidenceRecordIds).toEqual(['route-rec-promote-1'])
+    expect(actionPayload.promotedFromObservation.issueId).toBe(issue.id)
+
+    // issue 侧：promotedTo 回写（对象形态）+ 状态 promoted
+    const issueRow = getDb()
+      .prepare('SELECT status, payload FROM observation_issues WHERE id = ?')
+      .get(issue.id)
+    expect(issueRow.status).toBe('promoted')
+    const issuePayload = JSON.parse(issueRow.payload)
+    expect(issuePayload.promotedTo.actionItemId).toBe(body.actionItemId)
+
+    // 重复升级 → 409
+    const again = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: '再升级一次' },
+    })
+    expect(again.statusCode).toBe(409)
+  })
+
+  it('promote rejects empty content with 400', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'VPC',
+        productName: '私有网络',
+        title: '空内容升级用例',
+        summary: '空内容升级用例',
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: '' },
+    })
+    expect(res.statusCode).toBe(400)
+  })
+
+  it('promote rejects in_progress without scheduleAt with 400', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'VPC',
+        productName: '私有网络',
+        title: '进行中无排期用例',
+        summary: '进行中无排期用例',
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: '进行中但没排期', status: 'in_progress' },
+    })
+    expect(res.statusCode).toBe(400)
+    const body = JSON.parse(res.body)
+    expect(body.error).toContain('排期')
+  })
+
+  it('promote with requirement links forces pending_evaluation and empty schedule', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'VPC',
+        productName: '私有网络',
+        title: '需求工单联动用例',
+        summary: '需求工单联动用例',
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: {
+        content: '带需求工单的升级',
+        status: 'in_progress',
+        scheduleAt: '2026-12-20',
+        linkedRequirementTicketIds: ['REQ-100'],
+      },
+    })
+    expect(res.statusCode).toBe(200)
+    const { actionItemId } = JSON.parse(res.body)
+    const { getDb } = await import('../db.js')
+    const row = getDb().prepare('SELECT payload FROM action_items WHERE id = ?').get(actionItemId)
+    const actionPayload = JSON.parse(row.payload)
+    // 关联需求工单强制走自动同步模式：状态锁待评估、排期清空
+    expect(actionPayload.status).toBe('pending_evaluation')
+    expect(actionPayload.scheduleAt).toBe('')
+    expect(actionPayload.linkedRequirementTicketIds).toEqual(['REQ-100'])
+
+    // 回收：直接走仓库层删除该举措（本测试 app 未注册 actions 路由），防污染后续用例统计
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    expect(actionItemRepository.deleteActionItem(actionItemId)).toBe(true)
+  })
+
+  it('deleting a promoted issue is rejected with 409 (2026-12-10 需求)', async () => {
+    // 用前一只已升级 issue（route-rec-promote-1 那只）
+    const list = await app.inject({
+      method: 'GET',
+      url: '/api/observation/issues?keyword=子网删除误报占用',
+      headers: authHeaders(false),
+    })
+    const { issues } = JSON.parse(list.body)
+    expect(issues.length).toBeGreaterThan(0)
+    const promotedIssue = issues[0]
+    expect(promotedIssue.status).toBe('promoted')
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/observation/issues/${promotedIssue.id}`,
+      headers: authHeaders(false),
+    })
+    expect(res.statusCode).toBe(409)
+    expect(JSON.parse(res.body).error).toContain('不能删除')
+  })
+
+  it('reverts promotion: deletes action item, issue back to watching, links intact (临时功能)', async () => {
+    // 新种一只并升级
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'COS',
+        productName: '对象存储',
+        title: '回退用例问题',
+        summary: '回退用例问题',
+        firstLink: {
+          recordId: 'route-rec-revert-1',
+          recordDataSource: 'consultation_ticket',
+          ticketId: 'RT-REVERT-1',
+        },
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+    const promoted = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: '回退目标举措' },
+    })
+    expect(promoted.statusCode).toBe(200)
+    const { actionItemId } = JSON.parse(promoted.body)
+
+    // 回退
+    const revert = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/revert-promotion`,
+      headers: authHeaders(false),
+    })
+    expect(revert.statusCode).toBe(200)
+    const revertBody = JSON.parse(revert.body)
+    expect(revertBody.ok).toBe(true)
+    expect(revertBody.actionDeleted).toBe(true)
+    expect(revertBody.actionItemId).toBe(actionItemId)
+
+    const { getDb } = await import('../db.js')
+    const db = getDb()
+    // 举措已删除
+    const actionRow = db.prepare('SELECT id FROM action_items WHERE id = ?').get(actionItemId)
+    expect(actionRow).toBeUndefined()
+    // issue 恢复 watching、promotedTo 已被生命周期联动清除
+    const issueRow = db
+      .prepare('SELECT status, payload FROM observation_issues WHERE id = ?')
+      .get(issue.id)
+    expect(issueRow.status).toBe('watching')
+    const issuePayload = JSON.parse(issueRow.payload)
+    expect(issuePayload.promotedTo).toBeUndefined()
+    // 关联证据保留
+    const links = db
+      .prepare('SELECT COUNT(*) AS n FROM observation_issue_links WHERE issue_id = ? AND link_status = ?')
+      .get(issue.id, 'confirmed')
+    expect(links.n).toBe(1)
+
+    // watching 态再回退 → 409
+    const again = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/revert-promotion`,
+      headers: authHeaders(false),
+    })
+    expect(again.statusCode).toBe(409)
+  })
+
   it('requires authentication', async () => {
     const res = await app.inject({
       method: 'GET',

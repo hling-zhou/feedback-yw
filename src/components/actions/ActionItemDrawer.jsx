@@ -122,19 +122,29 @@ export default function ActionItemDrawer({
   const [observationLinks, setObservationLinks] = useState(
     /** @type {import('../../domain/observationIssue.js').ObservationIssueLink[]} */ ([]),
   )
+  // 留观问题本体（2026-12-10 改版）：升级后 content 不再是问题标题，标题/描述从 issue 实时取
+  const [observationIssue, setObservationIssue] = useState(
+    /** @type {import('../../domain/observationIssue.js').ObservationIssue | null} */ (null),
+  )
   const observationIssueId = item?.source === 'observation' ? item.promotedFromObservation?.issueId : null
   useEffect(() => {
     let cancelled = false
     if (!observationIssueId) {
       setObservationLinks([])
+      setObservationIssue(null)
       return undefined
     }
     getObservationIssue(observationIssueId)
-      .then(({ links }) => {
-        if (!cancelled) setObservationLinks(links || [])
+      .then(({ issue, links }) => {
+        if (cancelled) return
+        setObservationLinks(links || [])
+        setObservationIssue(issue || null)
       })
       .catch(() => {
-        if (!cancelled) setObservationLinks([])
+        if (!cancelled) {
+          setObservationLinks([])
+          setObservationIssue(null)
+        }
       })
     return () => {
       cancelled = true
@@ -532,8 +542,28 @@ export default function ActionItemDrawer({
 
             {observationIssueId ? (
               <div className="mt-2">
-                <div className="section-title">留观证据（{observationLinks.length}）</div>
+                <div className="section-title">
+                  留观证据（{observationLinks.length}）
+                  {observationIssue?.title ? (
+                    <span className="ml-2 text-xs font-normal text-ink-500">
+                      {observationIssue.title}
+                    </span>
+                  ) : null}
+                </div>
                 <div className="page-card-sm space-y-2">
+                  {observationIssue?.summary ? (
+                    <div className="sub-section-box">
+                      <div className="sub-section-label">
+                        <span>问题描述</span>
+                      </div>
+                      <Typography.Paragraph
+                        className="!mb-0 text-sm text-ink-800"
+                        ellipsis={{ rows: 3, tooltip: observationIssue.summary }}
+                      >
+                        {observationIssue.summary}
+                      </Typography.Paragraph>
+                    </div>
+                  ) : null}
                   {(() => {
                     const ticketEv = observationLinks.filter(
                       (l) => l.linkStatus === 'confirmed' && l.recordDataSource !== 'post_use_rating',
@@ -604,7 +634,7 @@ export default function ActionItemDrawer({
                           </div>
                         </div>
                         <Typography.Text type="secondary" className="block text-xs">
-                          证据来自留观问题「{item?.content}」升级时确认的关联记录。
+                          证据来自留观问题「{observationIssue?.title || item?.painPointSnapshot?.trim() || item?.content}」升级时确认的关联记录。
                         </Typography.Text>
                       </>
                     )

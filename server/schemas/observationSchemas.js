@@ -171,3 +171,26 @@ export const observationScanBodySchema = {
 
 /** link_source 白名单（写路径用） */
 export const OBSERVATION_LINK_SOURCE_ENUM = OBSERVATION_LINK_SOURCES
+
+/**
+ * 留观问题升级为举措（F2 改版，2026-12-10）：请求体对齐「新建举措」——
+ * 举措内容必填；详情/排期/需求工单可选；状态经 validateActionItemCreate 校验。
+ * 长度上限与 ACTION_ITEM_CONTENT/DETAIL_MAX_LENGTH 同源（领域模型再校验一道）。
+ * @type {JSONSchema7}
+ */
+export const observationPromoteBodySchema = {
+  type: 'object',
+  ...STRICT_OBJECT,
+  required: ['content'],
+  properties: {
+    content: { type: 'string', minLength: 1, maxLength: 500 },
+    detail: { type: 'string', maxLength: 1000 },
+    status: { type: 'string', enum: ['pending_evaluation', 'in_progress', 'not_implemented'] },
+    scheduleAt: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+    linkedRequirementTicketIds: {
+      type: 'array',
+      maxItems: 20,
+      items: { type: 'string', minLength: 1, maxLength: 64 },
+    },
+  },
+}

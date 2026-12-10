@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Button,
+  DatePicker,
   Drawer as AntDrawer,
   Dropdown,
+  Modal,
   Tooltip,
   Form,
   Input,
@@ -15,10 +17,12 @@ import {
   message,
 } from 'antd'
 import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons'
+import dayjs from 'dayjs'
 import { useNavigate } from 'react-router-dom'
 import {
   listObservationIssues,
   promoteObservationIssue,
+  revertObservationPromotion,
   getObservationIssue,
   getObservationIssueStats,
   updateObservationIssue,
@@ -35,6 +39,22 @@ import {
   OBSERVATION_LINK_SOURCE_LABELS,
   OBSERVATION_SUMMARY_MAX_LENGTH,
 } from '../../domain/observationIssue.js'
+import {
+  ACTION_ITEM_CONTENT_MAX_LENGTH,
+  ACTION_ITEM_DETAIL_MAX_LENGTH,
+  getActionItemStatusSelectOptions,
+} from '../../domain/actionItem.js'
+import {
+  actionItemStatusRequiresEmptySchedule,
+  actionItemStatusRequiresSchedule,
+} from '../../domain/actionItemStatusRules.js'
+import ActionItemRequirementLinkFields, {
+  normalizeRequirementTicketIdsFromForm,
+} from '../../components/actions/ActionItemRequirementLinkFields.jsx'
+import {
+  ACTION_FORM_MODAL_CLASS_NAMES,
+  ACTION_FORM_MODAL_STYLES,
+} from '../../components/actions/actionFormModalStyles.js'
 import { DEFAULT_OBSERVATION_PROMOTION_THRESHOLD } from '../../lib/storage.js'
 import { suggestObservationKeywords } from '../../lib/observation/keywordSuggest.js'
 import ActionItemProductStatusChart from '../../components/charts/ActionItemProductStatusChart.jsx'
@@ -86,8 +106,20 @@ export default function ObservationTab({ onOpenRecord }) {
   const canEdit = can('editRecord')
   const navigate = useNavigate()
   const { settings } = useFeedbacks()
-  const [promotingId, setPromotingId] = useState(null)
   const [exporting, setExporting] = useState(false)
+
+  // 升级为举措 Modal（2026-12-10 改版：表单填写举措内容，对齐「新建举措」）
+  const [promoteOpen, setPromoteOpen] = useState(false)
+  const [promoteIssue, setPromoteIssue] = useState(/** @type {ObservationIssue | null} */ (null))
+  const [promoteSaving, setPromoteSaving] = useState(false)
+  const [revertingId, setRevertingId] = useState(null)
+  const [promoteForm] = Form.useForm()
+  const promoteRequirementLinkEnabled = Form.useWatch('requirementLinkEnabled', promoteForm)
+  const promoteStatusValue = Form.useWatch('status', promoteForm)
+  const promoteScheduleRequired = promoteStatusValue === 'in_progress'
+  const promoteScheduleDisabled = Boolean(
+    promoteStatusValue && actionItemStatusRequiresEmptySchedule(promoteStatusValue),
+  )
 
   const handleExport = async (scope) => {
     setExporting(true)
@@ -143,19 +175,67 @@ export default function ObservationTab({ onOpenRecord }) {
     }
   }
 
-  const handlePromote = async (issue) => {
-    setPromotingId(issue.id)
+  const openPromoteModal = (issue) => {
+    setPromoteIssue(issue)
+    promoteForm.resetFields()
+    promoteForm.setFieldsValue({
+      content: '',
+      detail: '',
+      status: 'pending_evaluation',
+      requirementLinkEnabled: false,
+      requirementTicketIds: [''],
+    })
+    setPromoteOpen(true)
+  }
+
+  const handlePromoteSave = async () => {
+    if (!promoteIssue) return
+    const values = await promoteForm.validateFields()
+    const requirementLinkEnabled = Boolean(values.requirementLinkEnabled)
+    const linkedRequirementTicketIds = requirementLinkEnabled
+      ? normalizeRequirementTicketIdsFromForm(values.requirementTicketIds)
+      : []
+    if (requirementLinkEnabled && !linkedRequirementTicketIds.length) {
+      messageApi.warning('关联需求工单时请填写至少一个工单号')
+      return
+    }
+    setPromoteSaving(true)
     try {
-      const res = await promoteObservationIssue(issue.id)
-      messageApi.success(`已升级为举措（待评估），可前往「问题与举措 · 产品举措与进展」跟进`)
-      await Promise.all([reload(), loadStats()])
+      const res = await promoteObservationIssue(promoteIssue.id, {
+        content: values.content.trim(),
+        detail: values.detail?.trim() || '',
+        status: requirementLinkEnabled ? 'pending_evaluation' : values.status ?? 'pending_evaluation',
+        scheduleAt:
+          requirementLinkEnabled || !values.scheduleAt
+            ? ''
+            : dayjs(values.scheduleAt).format('YYYY-MM-DD'),
+        linkedRequirementTicketIds,
+      })
+      messageApi.success('已升级为举措，可前往「问题与举措 · 产品举措与进展」跟进')
       void res.actionItemId
+      setPromoteOpen(false)
+      setPromoteIssue(null)
+      await Promise.all([reload(), loadStats()])
     } catch (err) {
       const text = err instanceof Error ? err.message : '升级失败'
       if (text.includes('不能重复升级')) messageApi.warning(text)
       else messageApi.error(text)
     } finally {
-      setPromotingId(null)
+      setPromoteSaving(false)
+    }
+  }
+
+  // 回退升级（2026-12-10 需求，临时功能）：删除升级产生的整条举措，问题恢复「观察中」
+  const handleRevertPromotion = async (issue) => {
+    setRevertingId(issue.id)
+    try {
+      await revertObservationPromotion(issue.id)
+      messageApi.success('已回退：举措已删除，留观问题恢复「观察中」')
+      await Promise.all([reload(), loadStats()])
+    } catch (err) {
+      messageApi.error(err instanceof Error ? err.message : '回退失败')
+    } finally {
+      setRevertingId(null)
     }
   }
   const promotionThreshold =
@@ -373,20 +453,14 @@ export default function ObservationTab({ onOpenRecord }) {
             详情
           </Button>
           {canEdit && record.status === 'watching' ? (
-            <Popconfirm
-              title={`升级为正式举措？将创建待评估举措（关联 ${record.occurrenceCount} 条证据），本问题转为「已升级」。`}
-              okText="升级"
-              onConfirm={() => void handlePromote(record)}
+            <Button
+              size="small"
+              type="link"
+              onClick={() => openPromoteModal(record)}
+              className={record.occurrenceCount >= promotionThreshold ? 'font-medium' : undefined}
             >
-              <Button
-                size="small"
-                type="link"
-                loading={promotingId === record.id}
-                className={record.occurrenceCount >= promotionThreshold ? 'font-medium' : undefined}
-              >
-                升级
-              </Button>
-            </Popconfirm>
+              升级
+            </Button>
           ) : null}
           {record.status === 'promoted' ? (
             <Tooltip title="已升级为举措，点击前往查看">
@@ -399,7 +473,21 @@ export default function ObservationTab({ onOpenRecord }) {
               </Button>
             </Tooltip>
           ) : null}
-          {canEdit ? (
+          {/* 回退升级（2026-12-10 需求，临时功能）：删除升级产生的举措，问题恢复「观察中」 */}
+          {canEdit && record.status === 'promoted' ? (
+            <Popconfirm
+              title="回退将删除升级产生的举措（含其排期），本留观问题恢复「观察中」，问题标题与关联证据保留。确定回退？"
+              okText="回退"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => void handleRevertPromotion(record)}
+            >
+              <Button size="small" type="link" danger loading={revertingId === record.id}>
+                回退
+              </Button>
+            </Popconfirm>
+          ) : null}
+          {/* 已升级的留观问题不支持删除（2026-12-10 需求）：防 promotedFromObservation 悬挂死链 */}
+          {canEdit && record.status !== 'promoted' ? (
             <Popconfirm
               title="删除该留观问题及其全部关联证据？"
               okText="删除"
@@ -762,6 +850,92 @@ export default function ObservationTab({ onOpenRecord }) {
           </div>
         ) : null}
       </AntDrawer>
+
+      {/* 升级为举措 Modal（2026-12-10 改版）：字段对齐「添加举措」，问题标题自动写入问题列 */}
+      <Modal
+        title="升级为举措"
+        open={promoteOpen}
+        centered
+        onCancel={() => { setPromoteOpen(false); setPromoteIssue(null) }}
+        onOk={() => void handlePromoteSave()}
+        confirmLoading={promoteSaving}
+        okText="升级"
+        destroyOnClose
+        classNames={ACTION_FORM_MODAL_CLASS_NAMES}
+        styles={ACTION_FORM_MODAL_STYLES}
+      >
+        <Typography.Paragraph type="secondary" className="!mb-3 !text-xs">
+          升级后将创建来源为「留观问题」的举措，问题标题自动写入举措的「问题」列；
+          已确认的 {promoteIssue?.occurrenceCount ?? 0} 条证据全部带入；本问题转为「已升级」。
+        </Typography.Paragraph>
+        <Form form={promoteForm} layout="vertical">
+          <Form.Item label="产品">
+            <Typography.Text>{promoteIssue?.productName || '—'}</Typography.Text>
+          </Form.Item>
+          <Form.Item label="问题（自动写入举措问题列，升级后可在举措详情维护）">
+            <Typography.Text>{promoteIssue?.title || '—'}</Typography.Text>
+          </Form.Item>
+          <Form.Item
+            name="content"
+            label="举措内容"
+            rules={[
+              { required: true, message: '请输入举措内容' },
+              { max: ACTION_ITEM_CONTENT_MAX_LENGTH, message: `不超过 ${ACTION_ITEM_CONTENT_MAX_LENGTH} 字` },
+            ]}
+          >
+            <Input.TextArea rows={4} showCount maxLength={ACTION_ITEM_CONTENT_MAX_LENGTH} />
+          </Form.Item>
+          <Form.Item
+            name="detail"
+            label="举措详情（可选）"
+            rules={[{ max: ACTION_ITEM_DETAIL_MAX_LENGTH, message: `不超过 ${ACTION_ITEM_DETAIL_MAX_LENGTH} 字` }]}
+          >
+            <Input.TextArea rows={3} showCount maxLength={ACTION_ITEM_DETAIL_MAX_LENGTH} />
+          </Form.Item>
+          <ActionItemRequirementLinkFields form={promoteForm} />
+          {!promoteRequirementLinkEnabled ? (
+            <>
+              <Form.Item name="status" label="状态" initialValue="pending_evaluation" rules={[{ required: true }]}>
+                <Select
+                  options={getActionItemStatusSelectOptions('pending_evaluation')}
+                  onChange={(status) => {
+                    if (actionItemStatusRequiresEmptySchedule(status)) {
+                      promoteForm.setFieldsValue({ scheduleAt: null })
+                    }
+                    if (actionItemStatusRequiresSchedule(status)) {
+                      promoteForm.validateFields(['scheduleAt']).catch(() => {})
+                    }
+                  }}
+                />
+              </Form.Item>
+              <Form.Item
+                name="scheduleAt"
+                label="排期时间"
+                dependencies={['status']}
+                rules={
+                  promoteScheduleRequired
+                    ? [{ required: true, message: '进行中须填写排期时间' }]
+                    : []
+                }
+              >
+                <DatePicker
+                  className="w-full"
+                  format="YYYY-MM-DD"
+                  placeholder={
+                    promoteScheduleDisabled
+                      ? '当前状态无需排期'
+                      : promoteScheduleRequired
+                        ? '请选择排期（必填）'
+                        : undefined
+                  }
+                  allowClear
+                  disabled={promoteScheduleDisabled}
+                />
+              </Form.Item>
+            </>
+          ) : null}
+        </Form>
+      </Modal>
     </div>
   )
 }

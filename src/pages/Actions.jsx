@@ -106,6 +106,10 @@ import ActionItemRequirementLinkFields, {
   toRequirementTicketFormList,
 } from '../components/actions/ActionItemRequirementLinkFields.jsx'
 import ActionItemDrawer from '../components/actions/ActionItemDrawer.jsx'
+import {
+  ACTION_FORM_MODAL_CLASS_NAMES,
+  ACTION_FORM_MODAL_STYLES,
+} from '../components/actions/actionFormModalStyles.js'
 import GeneralizationDetailDrawer from '../components/generalization/GeneralizationDetailDrawer.jsx'
 import TicketTodoTab from './TicketTodoTab.jsx'
 import ProblemReductionTab from './ProblemReductionTab.jsx'
@@ -135,25 +139,6 @@ import {
 /** @typedef {import('../domain/actionItem.js').ActionItemStatus} ActionItemStatus */
 
 const PAGE_SIZE = 20
-
-/** 举措表单弹窗：限制整体高度，内容区滚动，标题栏与底部按钮固定（antd 6：container/wrapper） */
-const ACTION_FORM_MODAL_CLASS_NAMES = {
-  wrapper: 'action-form-modal-wrap',
-}
-
-const ACTION_FORM_MODAL_STYLES = {
-  container: {
-    display: 'flex',
-    flexDirection: 'column',
-    maxHeight: 'calc(100vh - 48px)',
-    overflow: 'hidden',
-  },
-  body: {
-    flex: '1 1 auto',
-    overflowY: 'auto',
-    minHeight: 0,
-  },
-}
 
 const FILTER_STATUS_OPTIONS = ACTION_ITEM_STATUSES.map((value) => ({
   label: ACTION_ITEM_STATUS_LABELS[value],

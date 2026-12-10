@@ -9,6 +9,7 @@ import {
   observationLinkParamsSchema,
   observationLinkReviewParamsSchema,
   observationLinkReviewBodySchema,
+  observationPromoteBodySchema,
   observationRecordSearchParamsSchema,
   observationScanBodySchema,
 } from '../schemas/observationSchemas.js'
@@ -130,6 +131,16 @@ export function registerObservationRoutes(app) {
     },
     async (request, reply) => {
       const { id } = /** @type {{ id: string }} */ (request.params)
+      // 已升级的留观问题不支持删除（2026-12-10 需求）：防 promotedFromObservation 悬挂死链
+      const issue = observationRepository.getIssue(id)
+      if (!issue) {
+        reply.code(404)
+        return { error: '留观问题不存在' }
+      }
+      if (issue.status === 'promoted') {
+        reply.code(409)
+        return { error: '已升级为举措的留观问题不能删除，请先回退后再删除' }
+      }
       try {
         const { linksDeleted } = observationRepository.deleteIssue(id)
         logAuditFromRequest(request, 'observation.issue_delete', {
@@ -140,6 +151,45 @@ export function registerObservationRoutes(app) {
       } catch (err) {
         return replyValidationError(reply, err)
       }
+    },
+  )
+
+  // 回退升级（2026-12-10 需求，临时功能：回退完线上目标举措后整体下架）：
+  // 删除升级产生的整条举措（含其举措内容/排期/需求工单关联），issue 转 watching；
+  // 问题标题、关联证据 links 本就在留观问题上、从未被 promote 触碰，天然保留。
+  app.post(
+    '/api/observation/issues/:id/revert-promotion',
+    {
+      preHandler: requirePermission('editRecord'),
+      schema: { params: observationIssueIdParamsSchema },
+    },
+    async (request, reply) => {
+      const { id } = /** @type {{ id: string }} */ (request.params)
+      const issue = observationRepository.getIssue(id)
+      if (!issue) {
+        reply.code(404)
+        return { error: '留观问题不存在' }
+      }
+      if (issue.status !== 'promoted') {
+        reply.code(409)
+        return { error: '该留观问题未升级，无需回退' }
+      }
+      const { actionItemRepository } = await import('../actionItemRepository.js')
+      const promotedTo = issue.payload?.promotedTo
+      const actionItemId = promotedTo?.actionItemId || ''
+      let actionDeleted = false
+      if (actionItemId) {
+        // deleteActionItem 内含生命周期联动（2026-11-25）：自动清 promotedTo 引用、
+        // 清记录关联、修订乐观锁版本——此处无需手写清理
+        actionDeleted = actionItemRepository.deleteActionItem(actionItemId)
+      }
+      observationRepository.updateIssue(id, { status: 'watching' })
+      logAuditFromRequest(request, 'observation.issue_revert', {
+        issueId: id,
+        actionItemId: actionItemId || '(missing)',
+        actionDeleted,
+      })
+      return { ok: true, actionItemId: actionItemId || null, actionDeleted }
     },
   )
 
@@ -296,12 +346,21 @@ export function registerObservationRoutes(app) {
     '/api/observation/issues/:id/promote',
     {
       preHandler: requirePermission('editRecord'),
-      schema: { params: observationIssueIdParamsSchema },
+      schema: {
+        params: observationIssueIdParamsSchema,
+        body: observationPromoteBodySchema,
+      },
     },
     async (request, reply) => {
       const { id } = /** @type {{ id: string }} */ (request.params)
+      const body = /** @type {{ content?: string, detail?: string, status?: string, scheduleAt?: string, linkedRequirementTicketIds?: string[] }} */ (
+        request.body || {}
+      )
       const { observationRepository } = await import('../observationRepository.js')
       const { getDb } = await import('../db.js')
+      const { actionItemRepository } = await import('../actionItemRepository.js')
+      const { validateActionItemCreate } = await import('../../src/domain/actionItem.js')
+      const { randomId } = await import('../../src/lib/randomId.js')
       const issue = observationRepository.getIssue(id)
       if (!issue) {
         reply.code(404)
@@ -312,69 +371,62 @@ export function registerObservationRoutes(app) {
         return { error: '该留观问题已升级或已关闭，不能重复升级' }
       }
       const confirmed = observationRepository.listLinksByIssue(id).filter((l) => l.linkStatus === 'confirmed')
-      const db = getDb()
       /** @type {string[]} */
       const linkedTicketIds = []
       /** @type {string[]} */
       const linkedDataSources = []
-      let representativeDetail = ''
       for (const link of confirmed) {
         if (link.ticketId) linkedTicketIds.push(link.ticketId)
         if (link.recordDataSource) linkedDataSources.push(link.recordDataSource)
-        const row = db.prepare('SELECT payload FROM records WHERE id = ?').get(link.recordId)
-        if (!row?.payload) continue
-        try {
-          const payload = JSON.parse(row.payload)
-          const piece = String(
-            payload.painPoint || payload.commentText || payload.customerRequest || '',
-          ).trim()
-          if (piece) representativeDetail += (representativeDetail ? '；' : '') + piece.slice(0, 80)
-        } catch {
-          // 跳过损坏行
-        }
       }
-      const detail = [issue.summary, representativeDetail ? `代表证据：${representativeDetail.slice(0, 300)}` : '']
-        .filter(Boolean)
-        .join('\n')
-
-      const { randomId } = await import('../../src/lib/randomId.js')
       const now = new Date().toISOString()
       const actionItemId = randomId()
-      // 写 action_items（source=observation，待评估——人工在举措模块正常跟进）
-      db.prepare(
-        `INSERT INTO action_items
-         (id, product_key, product_name, status, source, first_proposed_at, schedule_at, warning_level, payload)
-         VALUES (?, ?, ?, 'pending_evaluation', 'observation', ?, '', 'none', ?)`,
-      ).run(
-        actionItemId,
-        issue.productKey,
-        issue.productName,
-        issue.firstSeenAt?.slice(0, 10) || now.slice(0, 10),
-        JSON.stringify({
-          id: actionItemId,
-          content: issue.title,
-          detail,
-          status: 'pending_evaluation',
-          source: 'observation',
-          productKey: issue.productKey,
-          productName: issue.productName,
-          firstProposedAt: issue.firstSeenAt?.slice(0, 10) || now.slice(0, 10),
+      const firstProposedAt = issue.firstSeenAt?.slice(0, 10) || now.slice(0, 10)
+      // 关联需求工单强制走「自动同步」模式：状态锁定待评估、排期清空（与新建举措一致）
+      const hasRequirementLinks = Array.isArray(body.linkedRequirementTicketIds)
+        && body.linkedRequirementTicketIds.length > 0
+      // 字段映射（2026-12-10 拍板）：问题标题 → 问题列（painPointSnapshot）；
+      // 举措内容（必填）由表单填写 → content；详情不预填、可留空。
+      const validated = validateActionItemCreate({
+        id: actionItemId,
+        content: body.content,
+        detail: body.detail ?? '',
+        status: hasRequirementLinks ? 'pending_evaluation' : body.status ?? 'pending_evaluation',
+        scheduleAt: hasRequirementLinks ? '' : body.scheduleAt ?? '',
+        linkedRequirementTicketIds: body.linkedRequirementTicketIds ?? [],
+        firstProposedAt,
+        source: 'observation',
+        productKey: issue.productKey,
+        productName: issue.productName,
+      })
+      if (!validated.ok) {
+        reply.code(400)
+        return { error: validated.error }
+      }
+      const { putActionItem } = actionItemRepository
+      putActionItem(
+        {
+          ...validated.item,
+          painPointSnapshot: issue.title,
           linkedTicketIds,
           linkedDataSources,
           evidenceRecordIds: confirmed.map((l) => l.recordId),
-          createdAt: now,
-          updatedAt: now,
           promotedFromObservation: { issueId: issue.id, promotedAt: now },
-        }),
+          createdAt: now,
+        },
+        {
+          actor: request.user?.id
+            ? { userId: request.user.id, username: request.user.username || request.user.id }
+            : null,
+        },
       )
       // issue → promoted（links 保留：证据与审计不灭）
       observationRepository.updateIssue(id, {
         status: 'promoted',
       })
-      const { getDb: _g } = await import('../db.js')
       // json_set 直接传字符串参数会把 promotedTo 存成 JSON 字符串而非对象
       // （2026-11-25 生产实证），必须用 json() 包装修复写入形态
-      _g()
+      getDb()
         .prepare(`UPDATE observation_issues SET payload = json_set(payload, '$.promotedTo', json(?)) WHERE id = ?`)
         .run(
           JSON.stringify({ actionItemId, promotedAt: now, promotedBy: request.user?.username || '' }),

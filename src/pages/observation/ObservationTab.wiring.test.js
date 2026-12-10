@@ -90,6 +90,39 @@ describe('ObservationTab structure', () => {
     expect(source).toContain('评价证据')
     expect(source).toContain('待复核建议')
   })
+
+  it('promote opens form modal aligned with add-action form (2026-12-10 改版)', () => {
+    // 升级走 Modal 表单（不再是一键 Popconfirm）：问题只读预览 + 举措内容必填
+    expect(source).toContain('title="升级为举措"')
+    expect(source).toContain('openPromoteModal')
+    expect(source).toContain('label="举措内容"')
+    expect(source).toContain('问题（自动写入举措问题列')
+    expect(source).toContain('ActionItemRequirementLinkFields')
+    // 旧一键升级 Popconfirm 禁回潮（升级按钮不再包确认弹层）
+    const promotePopconfirmIdx = source.indexOf('升级为正式举措？将创建待评估举措')
+    expect(promotePopconfirmIdx).toBe(-1)
+  })
+
+  it('promoted rows: revert button shown, delete hidden (2026-12-10 需求)', () => {
+    expect(source).toContain('handleRevertPromotion')
+    expect(source).toContain("record.status === 'promoted'")
+    // 删除按钮只在非 promoted 行渲染
+    const deleteBtnBlock = source.slice(
+      source.indexOf("canEdit && record.status !== 'promoted'"),
+      source.indexOf('删除该留观问题及其全部关联证据'),
+    )
+    expect(deleteBtnBlock).toBeTruthy()
+    expect(deleteBtnBlock).toContain('Popconfirm')
+  })
+
+  it('promote posts form payload via client (content required, title → problem column)', () => {
+    const client = read('../../lib/observationClient.js')
+    expect(client).toContain('promoteObservationIssue(issueId, payload)')
+    expect(client).toContain('revertObservationPromotion')
+    const tab = read('ObservationTab.jsx')
+    expect(tab).toContain('promoteObservationIssue(promoteIssue.id, {')
+    expect(tab).toContain("status: requirementLinkEnabled ? 'pending_evaluation' : values.status")
+  })
 })
 
 describe('ObservationMatchQueue structure', () => {
