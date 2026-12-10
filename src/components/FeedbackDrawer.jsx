@@ -1882,11 +1882,12 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
             {feedback.customerVisit ? (
               <div className="page-card-sm"><div className="page-card-header"><span className="page-card-title">省代表回访</span></div>
                 <div className="space-y-3">
-                  {/* ① 谁：短字段横排 */}
+                  {/* ① 谁：短字段横排（ActionCopyIcon：value 为空自动不渲染，复制入参=展示值回退链） */}
                   <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs">
                     <span className="inline-flex items-center gap-1">
                       <Typography.Text type="secondary">客户名称：</Typography.Text>
                       <Typography.Text>{feedback.customerVisit.groupName || feedback.customerVisit.customerName || feedback.customerVisit.userInfoDetail || feedback.customerVisit.userInfo || '—'}</Typography.Text>
+                      <ActionCopyIcon value={feedback.customerVisit.groupName || feedback.customerVisit.customerName || feedback.customerVisit.userInfoDetail || feedback.customerVisit.userInfo || ''} />
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Typography.Text type="secondary">客户编码：</Typography.Text>
@@ -1895,6 +1896,7 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                     <span className="inline-flex items-center gap-1">
                       <Typography.Text type="secondary">登录账号名称：</Typography.Text>
                       <Typography.Text>{feedback.customerVisit.loginAccountName || '—'}</Typography.Text>
+                      <ActionCopyIcon value={feedback.customerVisit.loginAccountName || ''} />
                     </span>
                   </div>
                   {/* ② 说了什么 */}

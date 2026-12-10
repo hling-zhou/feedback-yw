@@ -5,12 +5,15 @@ import { copyTextToClipboard } from '../../lib/clipboard.js'
  * 复制图标组件——内联 data/action-copy.svg，点击即复制 value。
  * value 为空时返回 null（不渲染）。
  *
- * 功能开关：HTTP 非安全上下文下 execCommand('copy') 可能静默丢弃写入
- * （提示"已复制"但粘贴不出），待服务端启用 HTTPS（见 docs/DEPLOY.md
- * §4.4 HTTPS 治本小节）后把此开关改回 true 恢复上线。
+ * 历史：10-28 曾因 HTTP 非安全上下文 execCommand('copy') 假成功整体下线；
+ * 12-10 恢复——同工具函数 copyTextToClipboard 已在竞对·数据不一致清理
+ * 模块（resid 一键复制）上线实测可用，clipboard.js 的 execCommand 兜底
+ * + Drawer 焦点陷阱内写入（resolveCopyHost 覆盖 .ant-drawer-content）
+ * 即当年下线后的治本形态。若再遇假成功，先真机复现定位，勿无声关开关
+ * （守卫 ActionCopyIcon.test.js 会拦）。
  * @type {boolean}
  */
-const COPY_ICON_ENABLED = false
+const COPY_ICON_ENABLED = true
 
 /**
  * @param {{ value?: string | null; className?: string }} props
