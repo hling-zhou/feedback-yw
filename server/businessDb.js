@@ -533,42 +533,54 @@ function migratePatrolGroupActionColumns(db) {
 /**
  * 竞对·数据不一致清理：dedup_key 7段→6段迁移（12-10 拍板去 reason 段）。
  * 旧键含 reason（判定描述非资源身份，随巡检波动会让同一资源堆积多条记录）。
- * 从 raw_json 重算 6 段键（pool_id|resid|resname|user_id|type|资源创建时间）；
- * 重算后冲突的记录组保留最早导入的（pushed_at/id 最小者），其余删除——与导入侧
- * INSERT OR IGNORE「跳过保最早」语义一致。幂等：全表键段数=6 时跳过。
+ * 从 raw_json 重算 6 段键（pool_id|resid|resname|user_id|type|资源创建时间）。
+ * 冲突合并保留优先级（12-10 用户拍板「优先保留有评估/终态的记录」）：
+ *   ① 有评估（assess_decision 非空）或已到终态（status≠pending）> ② 纯 pending 未评估；
+ *   同级内保最早 id（与导入侧 INSERT OR IGNORE「跳过保最早」语义一致）。
+ * 防丢评估边界：先拉后导评估文件场景下评估可能落在晚导入的行——按 id 盲保最早会删掉带评估的行。
+ * 幂等：全表键段数=6 时跳过。
  */
 function migrateDirtyDedupKeySixSegments(db) {
-  const rows = db.prepare('SELECT id, dedup_key, raw_json, pushed_at FROM competitor_dirty_records ORDER BY id').all()
+  const rows = db.prepare('SELECT id, dedup_key, raw_json, assess_decision, status FROM competitor_dirty_records ORDER BY id').all()
   if (rows.length === 0) return
   // 已全部 6 段 → 幂等跳过（新导入从此都是 6 段；存量 7 段才需要迁移）
   const segCount = (k) => String(k || '').split('|').length
   if (rows.every((r) => segCount(r.dedup_key) === 6)) return
-  const seen = new Map()
+  /** 保留优先级：有评估/终态 = 1，纯 pending 未评估 = 0（数值高者保留） */
+  const prio = (r) => ((r.assess_decision && String(r.assess_decision).trim() !== '') || String(r.status || 'pending') !== 'pending' ? 1 : 0)
+  const seen = new Map() // key → { id, prio }
   const toDelete = []
   for (const r of rows) {
+    let key
     if (segCount(r.dedup_key) === 6) {
-      // 已是 6 段（可能前次迁移已跑）：仅登记 seen，不重算
-      if (!seen.has(r.dedup_key)) seen.set(r.dedup_key, r.id)
-      else toDelete.push(r.id)
-      continue
+      // 已是 6 段（可能前次迁移已跑）：不重算，直接参与冲突裁决
+      key = r.dedup_key
+    } else {
+      let raw = {}
+      try { raw = r.raw_json ? JSON.parse(r.raw_json) : {} } catch { raw = {} }
+      // resource_create_time 非直列：从 raw 的 *_create_time 列提取（extractResourceCreateTime 同款逻辑，
+      // 跨模块 import 成环故内联——键序 sort 后非空值 | 连接，与导入侧逐字节一致）
+      const ctKeys = Object.keys(raw).filter((k) => k.endsWith('_create_time') && k !== 'user_create_time' && k !== 'user_modify_time').sort()
+      const ctVal = ctKeys.map((k) => (raw[k] === null || raw[k] === undefined ? '' : String(raw[k]))).filter(Boolean).join('|')
+      key = [
+        String(raw.pool_id ?? ''),
+        String(raw.resid ?? ''),
+        String(raw.resname ?? ''),
+        String(raw.user_id ?? ''),
+        String(raw.type ?? ''),
+        ctVal,
+      ].map((v) => String(v).trim()).join('|')
     }
-    let raw = {}
-    try { raw = r.raw_json ? JSON.parse(r.raw_json) : {} } catch { raw = {} }
-    // resource_create_time 非直列：从 raw 的 *_create_time 列提取（extractResourceCreateTime 同款逻辑，
-    // 跨模块 import 成环故内联——键序 sort 后非空值 | 连接，与导入侧逐字节一致）
-    const ctKeys = Object.keys(raw).filter((k) => k.endsWith('_create_time') && k !== 'user_create_time' && k !== 'user_modify_time').sort()
-    const ctVal = ctKeys.map((k) => (raw[k] === null || raw[k] === undefined ? '' : String(raw[k]))).filter(Boolean).join('|')
-    const key = [
-      String(raw.pool_id ?? ''),
-      String(raw.resid ?? ''),
-      String(raw.resname ?? ''),
-      String(raw.user_id ?? ''),
-      String(raw.type ?? ''),
-      ctVal,
-    ].map((v) => String(v).trim()).join('|')
-    if (!seen.has(key)) {
-      seen.set(key, r.id)
-      db.prepare('UPDATE competitor_dirty_records SET dedup_key = ? WHERE id = ?').run(key, r.id)
+    const p = prio(r)
+    const prev = seen.get(key)
+    if (!prev) {
+      seen.set(key, { id: r.id, prio: p })
+      if (key !== r.dedup_key) db.prepare('UPDATE competitor_dirty_records SET dedup_key = ? WHERE id = ?').run(key, r.id)
+    } else if (p > prev.prio) {
+      // 后行有评估/终态、前行无 → 换保留：删旧行，保留行登基（需要时更新其键）
+      toDelete.push(prev.id)
+      seen.set(key, { id: r.id, prio: p })
+      if (key !== r.dedup_key) db.prepare('UPDATE competitor_dirty_records SET dedup_key = ? WHERE id = ?').run(key, r.id)
     } else {
       toDelete.push(r.id)
     }

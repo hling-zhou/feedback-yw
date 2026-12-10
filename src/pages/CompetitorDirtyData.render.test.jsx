@@ -232,4 +232,21 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(clearRouteSrc).toContain('requireAdmin')
     expect(clearRouteSrc.slice(0, 200)).toContain('clearDirtyRecords')
   })
+
+  it('源码契约⑫列表交互（12-10 拍板）：resid 完整显示 + 一键复制 icon；整行点击移除（入口收敛 resid）', () => {
+    // resid 列：完整显示（无 ellipsis 截断）+ 复制 icon + 点击文字进详情
+    expect(src).toContain("title: '资源 ID', dataIndex: 'resid', key: 'resid', width: 330")
+    expect(src).toContain('copyResid')
+    expect(src).toContain('复制资源 ID')
+    expect(src).toContain("onClick={(e) => copyResid(e, v)}")
+    expect(src).toContain('已复制资源 ID')
+    // resid 列的截断形态禁回潮（ellipsis 会把 36 位 UUID 截成省略号）
+    const residCol = src.slice(src.indexOf("'resid', key: 'resid'"), src.indexOf("'resname', key: 'resname'"))
+    expect(residCol).not.toContain('ellipsis')
+    // 整行点击移除（12-10 拍板）：onRow 点击 handler 与 pointer 手型禁回潮
+    expect(src).not.toContain('onRow={(r) => ({')
+    expect(src).not.toContain("cursor: 'pointer'")
+    // scroll x 匹配实际列宽（65+95+70+100+330+150+200+215+110=1335）
+    expect(src).toContain('scroll={{ x: 1400 }}')
+  })
 })

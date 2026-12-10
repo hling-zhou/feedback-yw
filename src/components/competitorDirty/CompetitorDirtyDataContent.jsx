@@ -533,6 +533,14 @@ export default function CompetitorDirtyDataContent() {
     else message.error('复制失败，请手动复制')
   }
 
+  /** 列表 resid 一键复制（12-10 拍板）：复制后不冒泡——整行点击已移除，仍显式 stopPropagation 防误触。 */
+  const copyResid = async (e, resid) => {
+    e.stopPropagation()
+    const ok = await copyTextToClipboard(String(resid || ''))
+    if (ok) message.success('已复制资源 ID')
+    else message.error('复制失败，请手动复制')
+  }
+
   // ============================================================ 手动拉取（manageTags）
   const doFetch = async (force) => {
     setFetching(true)
@@ -768,11 +776,28 @@ export default function CompetitorDirtyDataContent() {
     { title: 'group', dataIndex: 'group', key: 'group', width: 70, render: (v) => v || '—' },
     { title: '资源类型', dataIndex: 'type', key: 'type', width: 100, ellipsis: true, render: (v) => v || '—' },
     {
-      title: '资源 ID', dataIndex: 'resid', key: 'resid', width: 150, ellipsis: true,
+      // 资源 ID（12-10 拍板）：完整显示不截断（36 位 UUID）+ 一键复制 icon；点击 resid 文字进详情
+      // （整行点击已移除——误触率高，入口收敛到 resid + 名称类信息）
+      title: '资源 ID', dataIndex: 'resid', key: 'resid', width: 330,
       render: (v, r) => (
-        <button type="button" className="!p-0 text-left text-[#165dff] hover:underline" onClick={() => openDetail(r)}>
-          {v || '—'}
-        </button>
+        <Space size={4} className="!flex-nowrap">
+          <button
+            type="button"
+            className="!p-0 text-left font-mono text-xs text-[#165dff] hover:underline"
+            onClick={() => openDetail(r)}
+          >
+            {v || '—'}
+          </button>
+          {v ? (
+            <Tooltip title="复制资源 ID">
+              <Button
+                type="text" size="small" className="!px-1"
+                icon={<CopyOutlined className="text-xs" />}
+                onClick={(e) => copyResid(e, v)}
+              />
+            </Tooltip>
+          ) : null}
+        </Space>
       ),
     },
     { title: '资源名称', dataIndex: 'resname', key: 'resname', width: 150, ellipsis: true, render: (v) => v || '—' },
@@ -892,7 +917,7 @@ export default function CompetitorDirtyDataContent() {
           </Tooltip>
         </div>
 
-        {/* 列表 */}
+        {/* 列表（12-10 拍板：整行点击移除——详情入口收敛到 resid 文字；防误触，行 hover 不再显手型） */}
         <Table
           className="!mt-2"
           rowKey="id"
@@ -900,11 +925,7 @@ export default function CompetitorDirtyDataContent() {
           columns={columns}
           dataSource={records}
           loading={loading}
-          scroll={{ x: 1250 }}
-          onRow={(r) => ({
-            onClick: () => openDetail(r),
-            style: { cursor: 'pointer' },
-          })}
+          scroll={{ x: 1400 }}
           pagination={{
             current: page,
             pageSize,
