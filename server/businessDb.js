@@ -401,6 +401,13 @@ function migrateRecordsTicketIdColumn(db) {
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_records_ticket_unique
      ON records(tenant_id, data_source_type, ticket_id)`,
   )
+  // 12-11 重复索引清理：scripts/import-feedback-xlsx.cjs 灌库脚本历史上建过
+  // idx_records_tenant_src_ticket（同列 partial 唯一索引，WHERE ticket_id IS NOT
+  // NULL），被带入生产 auth.db——与上面的 full 唯一索引语义等价（SQLite UNIQUE
+  // 对 NULL 不判重，partial 条件不改变冲突判定），每条写白维护两份。此处先确保
+  // full 索引存在，再删 partial（DROP 幂等，plan-c/e2e 等无此索引的库 no-op）。
+  // 脚本端已同步改为创建同名 full 索引（往返两端同源）。
+  db.exec('DROP INDEX IF EXISTS idx_records_tenant_src_ticket')
 }
 
 /**
@@ -1316,6 +1323,16 @@ export function initBusinessSchema() {
   // 落点必须在 migrateRecordsIndexColumns 之后：新库 records 建表仅两列，
   // import_month 由该迁移补列——索引先于补列会让新库启动即炸（红测两次实证）。
   db.exec('CREATE INDEX IF NOT EXISTS idx_records_month_desc_id ON records(import_month DESC, id ASC)')
+  // 12-11 深分页性能修复（副本实测 12 倍）：类型过滤 + 分页查询（listRecords 的
+  // dataSourceType(s) IN + import_month 范围 + ORDER BY import_month DESC, id ASC）
+  // 原走 idx_records_source + TEMP B-TREE 全窗排序——offset 越深越慢（用后即评
+  // 单月 2.5 万行实测 offset=24000 达 2.7s/页，25 页拉取 47.6s）。本复合索引
+  // 让单类型查询免排序免深扫（实测回落到 70~86ms/页）；多类型 IN 查询仍做段间
+  // 归并（排序范围从全窗缩到命中行）。COUNT 类查询改选本索引成为 COVERING
+  // INDEX（更快）。写开销 +15%（0.036→0.041ms/条，实测）。
+  // 落点约束同上：含 data_source_type（补列），必须在 migrateRecordsIndexColumns
+  // 之后。partial 起始（tenant_id 不进索引列）对类型过滤无影响。
+  db.exec('CREATE INDEX IF NOT EXISTS idx_records_source_month ON records(data_source_type, import_month DESC, id ASC)')
   migrateRecordsTicketIdColumn(db)
   migratePatrolDiagnosesSuggestionColumn(db)
   migratePatrolRequestsUniqueV2(db)

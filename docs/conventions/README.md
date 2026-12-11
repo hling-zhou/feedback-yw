@@ -46,6 +46,7 @@
 | 门禁引擎分歧判定守卫 | `src/lib/gateCheckEngineDivergenceGuard.test.js`（12-07） | gate-check 误归属二分定性回潮：producerHits=0 占比 ≥80% 应判 escalate_engine（引擎口径分歧）却回潮 restrict_term 误导自动收窄；Fixer 收到 escalate_engine 必须只升级不修改；引擎分歧定性不许顺带把红灯改绿（passed 必须仍 false）；红绿自证 |
 | Fixer 泛词收窄段级安全守卫 | `src/lib/fixerNarrowSegSafetyGuard.test.js`（12-07） | fix-classification 收窄回潮用 substring 把正则当纯文本手术：复合段被掏心（带宽不符→…限速)不符）/全复合段家族被替罪羊改坏漏修真裸段家族/分组段被 split 撕开语义扩散；修后只认「段===裸泛词」精确替换，复合段家族跳过、crossFam 信号只认裸段、升级路径不落空壳 override 键；红绿自证（5 用例三形态全覆盖） |
 | 竞对保障提醒邮件触发器接线守卫 | `server/dirtyReportTriggerWiringGuard.test.js`（12-08） | setDirtyReportTrigger 注入器零生产调用断线回潮（「注入器全仓 grep 只有定义+测试调用 = 断线实锤」，与 12-05 llmTransportOrderGuard 同型）：index.js 必须 import 双函数 + 生产代码非注释行存在接线调用 setDirtyReportTrigger(maybeSendDirtyReportAfterIngestion) + 接线先于 startDirtyDataEmailScheduler（防启动竞态丢首帧）；红绿自证（红证发现纯正则会匹配注释接线，已改非注释行扫描） |
+| records 索引迁移守卫 | `server/recordsIndexMigrationGuard.test.js`（12-11） | 深分页修复复合索引 idx_records_source_month(data_source_type, import_month DESC, id ASC) 被删/列序方向被改回潮（单类型分页 TEMP B-TREE 全窗排序复活，查询计划断言）；灌库脚本残留的 partial 重复索引 idx_records_tenant_src_ticket 清理逻辑丢失（存量库启动迁移路径）；full 唯一索引误删（重复工单号约束存活 + NULL 多行不冲突行为面）；新库从零初始化含补列→索引顺序硬约束（12-07 先例同型）；红绿自证（DROP 注释→存量用例红；CREATE 注释→2 用例红） |
 
 守卫清单以本 README 为登记表——**新增守卫时在本表登记一行**（名称 / 文件 / 拦截什么）。
 Vitest 守卫随 `npm test` 在 CI 运行；审计脚本需按需显式执行，未接入 CI 的脚本不应视为自动拦截。

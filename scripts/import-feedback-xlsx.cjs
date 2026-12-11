@@ -105,9 +105,12 @@ function main() {
     CREATE INDEX IF NOT EXISTS idx_records_import_month ON records(import_month);
     CREATE INDEX IF NOT EXISTS idx_records_source ON records(data_source_type);
     CREATE INDEX IF NOT EXISTS idx_records_tenant ON records(tenant_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_records_tenant_src_ticket
-      ON records(tenant_id, data_source_type, ticket_id)
-      WHERE ticket_id IS NOT NULL;
+    // 12-11 对齐主线 businessDb.js：原 partial 唯一索引 idx_records_tenant_src_ticket
+    // 与主线 idx_records_ticket_unique 同列重复（写路径维护两份）——统一建同名 full
+    // 索引；历史库残留的 partial 由 initBusinessSchema 启动迁移清理。
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_records_ticket_unique
+      ON records(tenant_id, data_source_type, ticket_id);
+    DROP INDEX IF EXISTS idx_records_tenant_src_ticket;
   `);
 
   // 可重入：先清空本批上次灌入的数据（仅删本 batch，不动库内其它数据），再整批写入。
