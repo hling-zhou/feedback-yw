@@ -68,6 +68,18 @@ describe('commit 消息闸门', () => {
     const r = runCommitMsgGate(raw, { collectFn: () => { throw new Error('不应被调用') } })
     expect(r.violations.filter(v => v.includes('[收录]'))).toEqual([])
   })
+
+  it('scope 断言：已登记 scope（含合法 other 映射，如 whats-new）不拦', () => {
+    const raw = 'fix(whats-new): 【更新动态】【功能增强】说明'
+    const r = runCommitMsgGate(raw)
+    expect(r.violations.filter(v => v.includes('SCOPE_TO_MODULE'))).toEqual([])
+  })
+
+  it('scope 断言：未登记 scope 拦截（早期信号）', () => {
+    const raw = 'fix(storage): 【反馈库】【数据修复】说明'
+    const r = runCommitMsgGate(raw)
+    expect(r.violations.some(v => v.includes('未登记 SCOPE_TO_MODULE'))).toBe(true)
+  })
 })
 
 describe('辅助函数', () => {

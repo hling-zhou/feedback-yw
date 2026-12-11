@@ -21,7 +21,7 @@
 //      历史惯性（如 docs(conventions) 登记提交）。
 
 import { readFileSync } from 'node:fs'
-import { commitToWhatsNewItem } from '../src/domain/whatsNewFeed.js'
+import { commitToWhatsNewItem, SCOPE_TO_MODULE } from '../src/domain/whatsNewFeed.js'
 
 const SUBJECT_TYPE_RE = /^(?<type>feat|fix|perf|refactor|chore|docs|test|ci|build|style|revert)(\((?<scope>[^)]+)\))?!?:\s*(?<title>.+)$/i
 
@@ -114,9 +114,11 @@ export function runCommitMsgGate(raw, options = {}) {
       if (!item) {
         violations.push(`[收录] type=${type} 命中收录集但 commitToWhatsNewItem 实测返回 null——该提交将不进更新动态。若属维护性质，加 Changelog: skip trailer；若 scope 映射缺失，登记 SCOPE_TO_MODULE`)
       } else {
-        // scope 映射断言：非 other 兜底（登记缺 | 用错误 scope 的早期信号）
-        if (scope && (item.modules || []).includes('other')) {
-          violations.push(`[收录] scope="${scope}" 未登记 SCOPE_TO_MODULE（module 归 other 兜底）——请对齐映射表或换 workbench 等已登记 scope`)
+        // scope 登记断言：scope 存在但不是 SCOPE_TO_MODULE 的键 = 未登记（会落到
+        // modulesFromScope 的 other 兜底）。注意 whats-new/whatsnew 本身合法登记为
+        // 'other'——判定依据是「键存在性」而非映射值（9db9bfa 先例）。
+        if (scope && !Object.prototype.hasOwnProperty.call(SCOPE_TO_MODULE, scope)) {
+          violations.push(`[收录] scope="${scope}" 未登记 SCOPE_TO_MODULE（module 归 other 兜底）——请登记映射表或换 workbench 等已登记 scope`)
         }
       }
     }
