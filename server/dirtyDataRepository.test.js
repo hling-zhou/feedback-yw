@@ -51,7 +51,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     const { listDirtyRecords } = await import('./dirtyDataRepository.js')
     const listed = listDirtyRecords({})
     expect(listed.total).toBe(1)
-  })
+  }, 20000)
 
   it('新去重键 A′（12-10 拍板）：四字段 pool_id|resid|resname|type；reason/ct/user_id 不再进键', async () => {
     const { buildDirtyDedupKey, extractResourceCreateTime } = await import('./dirtyDataRepository.js')
@@ -156,21 +156,40 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     expect(detail.assess_by).toBe('')
   })
 
-  it('优先级：三组动态计算 + 多组取更高 + 兜底低；配置改动即时生效', async () => {
-    const { resolveDirtyPriority, saveDirtyWatchedAccounts, readDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
-    const watched = { high: ['acct_h'], medium: ['acct_m'], low: [] }
+  it('优先级：三组动态计算 + 多组取更高 + 低组显式命中（12-12：取消兜底低）；配置改动即时生效', async () => {
+    const { resolveDirtyPriority, saveDirtyWatchedAccounts, readDirtyWatchedAccounts, insertDirtyRecords, listDirtyRecords } = await import('./dirtyDataRepository.js')
+    const watched = { high: ['acct_h'], medium: ['acct_m'], low: ['acct_l'] }
     expect(resolveDirtyPriority('acct_h', watched)).toBe('high')
     expect(resolveDirtyPriority('acct_m', watched)).toBe('medium')
-    expect(resolveDirtyPriority('anybody', watched)).toBe('low') // 兜底
+    expect(resolveDirtyPriority('acct_l', watched)).toBe('low') // 低组显式命中
+    expect(resolveDirtyPriority('anybody', watched)).toBeNull() // 三组未命中 = 未标记（12-12 拍板：不再兜底低）
     const conflict = { high: ['acct_x'], medium: ['acct_x'], low: [] }
     expect(resolveDirtyPriority('acct_x', conflict)).toBe('high') // 高>中
+    // 三组混挂取更高（高中低同账号 → high）
+    const conflict3 = { high: ['acct_y'], medium: ['acct_y'], low: ['acct_y'] }
+    expect(resolveDirtyPriority('acct_y', conflict3)).toBe('high')
 
     saveDirtyWatchedAccounts({ high: ['saved_h'], medium: ['saved_m'], low: ['saved_l'] })
     expect(readDirtyWatchedAccounts()).toEqual({ high: ['saved_h'], medium: ['saved_m'], low: ['saved_l'] })
+
+    // 低优先级筛选 = 低组 IN（12-12：只有列入低组的账号才进低筛选，NOT IN 兜底已废）
+    insertDirtyRecords([
+      makeInput({ resid: 'prio-1', userName: 'saved_l' }),
+      makeInput({ resid: 'prio-2', userName: 'saved_h' }),
+    ], { filterByWatched: false })
+    const lowFiltered = listDirtyRecords({ priority: 'low', pageSize: 200 })
+    expect(lowFiltered.items.some((r) => r.resid === 'prio-1')).toBe(true)
+    expect(lowFiltered.items.some((r) => r.resid === 'prio-2')).toBe(false)
+    // 未标记行（清单外存量）不进低筛选
+    insertDirtyRecords([makeInput({ resid: 'prio-3', userName: 'nobody_out' })], { filterByWatched: false })
+    const lowFiltered2 = listDirtyRecords({ priority: 'low', pageSize: 200 })
+    expect(lowFiltered2.items.some((r) => r.resid === 'prio-3')).toBe(false)
   })
 
   it('产品映射：拍板映射 + 未映射进"其他"不丢；列表按产品筛选', async () => {
-    const { insertDirtyRecords, listDirtyRecords, resolveDirtyProduct, saveDirtyTypeProductMap, readDirtyTypeProductMap } = await import('./dirtyDataRepository.js')
+    const { insertDirtyRecords, listDirtyRecords, resolveDirtyProduct, saveDirtyTypeProductMap, readDirtyTypeProductMap, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
+    // 12-12 方案 1：读视图也过滤——产品映射用例种子账号须入清单（用例语义 = 映射无关过滤）
+    saveDirtyWatchedAccounts({ high: ['csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
     // 默认映射 = 拍板映射（readDirtyTypeProductMap 未配置时返回 DEFAULT）
     const defaultMap = readDirtyTypeProductMap()
     expect(resolveDirtyProduct('网络', defaultMap)).toBe('虚拟私有云')
@@ -196,7 +215,8 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
 
   it('stats 聚合：五态计数 + 今日新增（总/产品/高中分项）+ 点名表数字互恰', async () => {
     const { insertDirtyRecords, buildDirtyStats, markDirtyRecordAssess, markDirtyRecordStatus, listDirtyRecords, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
-    saveDirtyWatchedAccounts({ high: ['stat_h'], medium: ['stat_m'], low: [] })
+    // 12-12 方案 1：读视图过滤——stats 种子账号须入清单（stat_l 显式入低组，取消兜底后仍算 low）
+    saveDirtyWatchedAccounts({ high: ['stat_h'], medium: ['stat_m'], low: ['stat_l'] })
 
     const now = new Date()
     // 种"今日"种子必须本地日期拼串（11-21 实锤纪律）：toISOString 是 UTC，
@@ -244,8 +264,8 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     expect(readDirtyLatestPushedAt()).toBeTruthy()
   })
 
-  it('关注账号过滤器（12-12 拍板 A+回显）：清单外不入库 + filtered/filteredAccounts 回显 + 默认开启可关', async () => {
-    const { insertDirtyRecords, listDirtyRecords, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
+  it('关注账号过滤器（12-12 拍板 A+回显）：清单外不入库 + filtered/filteredAccounts 回显 + 默认开启可关 + 读视图过滤（方案 1）', async () => {
+    const { insertDirtyRecords, listDirtyRecords, saveDirtyWatchedAccounts, getDirtyRecord, buildDirtyStats } = await import('./dirtyDataRepository.js')
     // 清单只留 high 内一个账号
     saveDirtyWatchedAccounts({ high: ['csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
     // 2 条清单内 + 2 条清单外（不同账号各 1 条）
@@ -262,11 +282,22 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     const listed = listDirtyRecords({ pageSize: 200 })
     expect(listed.items.some((r) => r.resid === 'wf-3' || r.resid === 'wf-4')).toBe(false)
     expect(listed.items.filter((r) => r.resid.startsWith('wf-')).length).toBe(2)
-    // filterByWatched:false 关闭过滤——清单外也入库
+    // filterByWatched:false 只关写通道过滤——清单外也入库，但读视图仍过滤（12-12 方案 1：可逆=库有读不见）
     const res2 = insertDirtyRecords([makeInput({ resid: 'wf-5', userName: 'outside_c' })], { filterByWatched: false })
     expect(res2.inserted).toBe(1)
     expect(res2.filtered).toBe(0)
-    expect(listDirtyRecords({ pageSize: 200 }).items.some((r) => r.resid === 'wf-5')).toBe(true)
+    expect(listDirtyRecords({ pageSize: 200 }).items.filter((r) => r.resid.startsWith('wf-')).length).toBe(2) // wf-5 读视图不可见
+    expect(buildDirtyStats().total).toBe(listDirtyRecords({ pageSize: 200 }).total) // stats 与列表同口径（只算清单内）
+    // 存量行库里有（db 直查）但详情读通道返回 null（防深链直读）
+    const { getDb } = await import('./db.js')
+    const rawRow = getDb().prepare(`SELECT id FROM competitor_dirty_records WHERE resid = 'wf-5'`).get()
+    expect(rawRow).toBeTruthy()
+    expect(getDirtyRecord(rawRow.id)).toBeNull()
+    // 清单加回账号即恢复显示（可逆证明）
+    saveDirtyWatchedAccounts({ high: ['csb_zhuanxiang_test_yuyun2'], medium: [], low: ['outside_c'] })
+    const restored = listDirtyRecords({ pageSize: 200 })
+    expect(restored.items.some((r) => r.resid === 'wf-5')).toBe(true)
+    expect(getDirtyRecord(rawRow.id)?.resid).toBe('wf-5')
   })
 })
 

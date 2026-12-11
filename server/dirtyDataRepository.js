@@ -172,16 +172,31 @@ export function saveDirtyWatchedAccounts(watched) {
 }
 
 /**
- * 解析单账号优先级：高>中>低；三组都未命中兜底=低（需求原文"其他都为低"）。
+ * 解析单账号优先级：高>中>低；只有显式列入某组的账号才标对应级——
+ * 三组都未命中 = 无优先级 null（12-12 拍板：取消「兜底低」，未列入≠低）。
  * @param {string} userName
  * @param {{ high: string[], medium: string[], low: string[] }} watched
- * @returns {'high' | 'medium' | 'low'}
+ * @returns {'high' | 'medium' | 'low' | null}
  */
 export function resolveDirtyPriority(userName, watched) {
   const name = norm(userName)
   if (name && watched.high.includes(name)) return 'high'
   if (name && watched.medium.includes(name)) return 'medium'
-  return 'low'
+  if (name && watched.low.includes(name)) return 'low'
+  return null
+}
+
+/**
+ * 读视图关注账号过滤（12-12 拍板方案 1）：所有读通道（列表/统计/详情/导出/提醒邮件）
+ * 只呈现关注清单内账号的记录——存量清单外行保留在库但不可见，清单加回账号即恢复显示（可逆）。
+ * 写通道过滤器（insertDirtyRecords）拦新入库，本工具拦读出——两侧同一 watched 真源。
+ * @param {{ high: string[], medium: string[], low: string[] }} watched
+ * @returns {{ sql: string, params: string[] } | null} null = 清单全空（不滤——空清单全隐=清空页面，语义错误）
+ */
+export function watchedScopeFilter(watched) {
+  const all = [...watched.high, ...watched.medium, ...watched.low]
+  if (all.length === 0) return null
+  return { sql: `user_name IN (${all.map(() => '?').join(',')})`, params: all }
 }
 
 /** @returns {Record<string, string>} */
@@ -383,6 +398,9 @@ export function listDirtyRecords(options = {}) {
   const params = []
   /** @type {string[]} */
   const where = []
+  // 读视图关注账号过滤（12-12 方案 1）：存量清单外行不可见（库保留可逆）
+  const scope = watchedScopeFilter(watched)
+  if (scope) { where.push(scope.sql); params.push(...scope.params) }
   if (options.product && options.product !== '全部') {
     if (options.product === '其他') {
       // "其他"兜底 tab = 未映射的 main_type（map 反查拿不到——map 里只有已映射键，
@@ -408,22 +426,16 @@ export function listDirtyRecords(options = {}) {
   } else if (options.status === 'pending') {
     where.push("status = 'pending'")
   }
-  // 优先级筛选落 SQL：高/中 = 关注账号显式匹配，低 = 不在关注名单（动态计算同口径）
-  if (options.priority === 'high' || options.priority === 'medium') {
-    const list = options.priority === 'high' ? watched.high : watched.medium
+  // 优先级筛选落 SQL：高/中/低 = 关注账号显式匹配（12-12 拍板：低也只认低组名单，
+  // 取消「未列入兜底低」——三组都未命中 = 无优先级，进列表但不属任何优先级筛选项）
+  if (options.priority === 'high' || options.priority === 'medium' || options.priority === 'low') {
+    const list = watched[options.priority]
     if (list.length > 0) {
       where.push(`user_name IN (${list.map(() => '?').join(',')})`)
       params.push(...list)
     } else {
-      where.push('1 = 0') // 空名单：无高/中记录，语义正确（非静默丢）
+      where.push('1 = 0') // 空名单：无该优先级记录，语义正确（非静默丢）
     }
-  } else if (options.priority === 'low') {
-    const all = [...watched.high, ...watched.medium]
-    if (all.length > 0) {
-      where.push(`user_name NOT IN (${all.map(() => '?').join(',')})`)
-      params.push(...all)
-    }
-    // 关注名单全空 → 全部都是低优先级，不加条件
   }
   // 复合搜索（模糊 LIKE，先例 patrolQuery requestId 形态）
   const s = options.search || {}
@@ -434,10 +446,13 @@ export function listDirtyRecords(options = {}) {
 
   const highList = watched.high
   const mediumList = watched.medium
+  const lowList = watched.low
+  // 排序：高>中>低>未标记（12-12：三组未命中=无优先级，排最后——不再兜底低）
   const prioCase =
     `CASE WHEN user_name IN (${highList.map(() => '?').join(',') || "''"}) THEN 0 ` +
-    `WHEN user_name IN (${mediumList.map(() => '?').join(',') || "''"}) THEN 1 ELSE 2 END`
-  const prioParams = [...highList, ...mediumList]
+    `WHEN user_name IN (${mediumList.map(() => '?').join(',') || "''"}) THEN 1 ` +
+    `WHEN user_name IN (${lowList.map(() => '?').join(',') || "''"}) THEN 2 ELSE 3 END`
+  const prioParams = [...highList, ...mediumList, ...lowList]
 
   const totalRow = db.prepare(`SELECT COUNT(*) AS n FROM competitor_dirty_records ${whereSql}`).get(...params)
   const rows = db
@@ -471,9 +486,12 @@ export function buildDirtyStats(options = {}) {
   const map = options.typeProductMap || readDirtyTypeProductMap()
   const todayLocal = localDateStr(new Date())
 
-  const rows = db
-    .prepare(`SELECT main_type, user_name, status, assess_decision, pushed_at FROM competitor_dirty_records`)
-    .all()
+  const rows = (() => {
+    // 读视图关注账号过滤（12-12 方案 1）：统计卡片/提醒邮件同口径只算清单内账号
+    const scope = watchedScopeFilter(watched)
+    const sql = `SELECT main_type, user_name, status, assess_decision, pushed_at FROM competitor_dirty_records${scope ? ' WHERE ' + scope.sql : ''}`
+    return scope ? db.prepare(sql).all(...scope.params) : db.prepare(sql).all()
+  })()
   /** @type {Record<string, Record<string, number>>} product → status → count */
   const byProduct = {}
   /** @type {Record<string, number>} 今日新增（按产品） */
@@ -549,6 +567,9 @@ export function getDirtyRecord(id) {
   if (!row) return null
   const watched = readDirtyWatchedAccounts()
   const map = readDirtyTypeProductMap()
+  // 读视图关注账号过滤（12-12 方案 1）：清单外行详情不可见（与列表一致，防深链直读）
+  const scope = watchedScopeFilter(watched)
+  if (scope && !scope.params.includes(String(row.user_name || ''))) return null
   let raw = {}
   try {
     raw = JSON.parse(String(row.raw_json || '{}'))
@@ -774,7 +795,8 @@ export const DIRTY_RAW_COLUMN_ORDER = [
 export const EXPORT_DIRTY_COLUMNS = ['优先级', '状态', ...DIRTY_RAW_COLUMN_ORDER]
 
 /** 优先级导出映射（英文码→中文，与页面 PRIORITY_META label 同词）。 */
-export const PRIORITY_EXPORT_LABEL = { high: '高', medium: '中', low: '低' }
+// null = 未标记（12-12：三组未命中不再兜底低——只有列入低组的账号才标低）
+export const PRIORITY_EXPORT_LABEL = { high: '高', medium: '中', low: '低', null: '未标记' }
 
 /** 记录 → 五态中文标签（导出状态列值域，与页面 STATUS_META 同词；dirtyPhase 同投影）。 */
 export function dirtyPhaseLabel(r) {
@@ -799,6 +821,9 @@ export function listDirtyExportRows(options = {}) {
   const map = options.typeProductMap || readDirtyTypeProductMap()
   const where = []
   const params = []
+  // 读视图关注账号过滤（12-12 方案 1）：导出与列表同口径，清单外行不出导出表
+  const scope = watchedScopeFilter(watched)
+  if (scope) { where.push(scope.sql); params.push(...scope.params) }
   if (options.product && options.product !== '全部') {
     if (options.product === '其他') {
       const mappedTypes = Object.keys(map)

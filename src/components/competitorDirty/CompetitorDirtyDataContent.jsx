@@ -812,6 +812,8 @@ export default function CompetitorDirtyDataContent() {
     {
       title: '优先级', dataIndex: 'priority', key: 'priority', width: 65,
       render: (v) => {
+        // 12-12 拍板：三组未命中=未标记（灰弱显），不再兜底低
+        if (!v) return <span className="text-xs text-ink-300">未标记</span>
         const m = PRIORITY_META[v] || PRIORITY_META.low
         return <span style={{ color: m.color, fontWeight: 600 }}>{m.label}</span>
       },
@@ -1115,10 +1117,13 @@ export default function CompetitorDirtyDataContent() {
         onCancel={() => setWatchedOpen(false)}
       >
         <div className="!mt-2 space-y-4">
+          <p className="text-xs text-ink-400">
+            清单外账号的记录不入库；已入库的清单外记录不再显示，加回清单即恢复。
+          </p>
           {[
             { key: 'high', label: '高优先级', color: '#d4380d', hint: '命中即为高' },
             { key: 'medium', label: '中优先级', color: '#d48806', hint: '命中即为中' },
-            { key: 'low', label: '低优先级', color: '#4e5969', hint: '未列入高/中的账号兜底也是低' },
+            { key: 'low', label: '低优先级', color: '#4e5969', hint: '只有列入低组的账号才标为低，未列入任何组不标级' },
           ].map((g) => (
             <div key={g.key}>
               <div className="mb-1 flex items-center gap-2">

@@ -58,8 +58,8 @@ describe.skipIf(!sqliteAvailable)('dirtyDataReportScheduler 提醒邮件', () =>
     const g1 = mailRepo.createMailGroup({ name: '组A', emails: ['a1@test.local', 'a2@test.local'], cc: ['cc1@test.local'] })
     const g2 = mailRepo.createMailGroup({ name: '组B', emails: ['b1@test.local'], cc: ['cc1@test.local'] })
     groupIds = [g1.id, g2.id]
-    // 关注账号：高/中各一，低走兜底
-    repo.saveDirtyWatchedAccounts({ high: ['rep_h'], medium: ['rep_m'], low: [] })
+    // 关注账号：高/中/低各一显式入组（12-12 拍板：取消兜底低——rep_l 必须显式列低组才标低；过滤器也要求种子账号在清单内）
+    repo.saveDirtyWatchedAccounts({ high: ['rep_h'], medium: ['rep_m'], low: ['rep_l'] })
   })
 
   afterAll(() => {

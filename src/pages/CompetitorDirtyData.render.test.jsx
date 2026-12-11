@@ -156,11 +156,15 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(src).toContain('JSON.stringify(detail.raw, null, 2)')
   })
 
-  it('源码契约⑤关注账号三组可维护（01:05 拍板）+ 优先级色 + 兜底低', () => {
+  it('源码契约⑤关注账号三组可维护（01:05 拍板）+ 优先级色 + 低组显式命中（12-12：取消兜底低）', () => {
     expect(src).toContain("'high'")
     expect(src).toContain("'medium'")
     expect(src).toContain("'low'")
-    expect(src).toContain('未列入高/中的账号兜底也是低')
+    // 12-12 拍板：低组 hint 明示「只有列入低组才标低」，未列入任何组=未标记
+    expect(src).toContain('只有列入低组的账号才标为低')
+    expect(src).not.toContain('未列入高/中的账号兜底也是低')
+    // 未标记行显示（null 不再兜底 PRIORITY_META.low）
+    expect(src).toContain('未标记')
     // 高/中/低优先级色（列表色点同色语义）
     expect(src).toContain("high: { label: '高', color: '#d4380d' }")
     expect(src).toContain("medium: { label: '中', color: '#d48806' }")
@@ -296,5 +300,11 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(importBlock).toContain('data?.filtered')
     expect(importBlock).toContain('关注账号过滤 ${data.filtered} 条')
     expect(importBlock).toContain('data.filteredAccounts?.length || 0')
+  })
+
+  it('源码契约⑯关注账号弹窗说明（12-12 方案 1）：清单外存量不可见 + 加回即恢复', () => {
+    // 弹窗顶部说明文案：读视图过滤语义对用户可见（非静默隐藏）
+    expect(src).toContain('清单外账号的记录不入库')
+    expect(src).toContain('已入库的清单外记录不再显示，加回清单即恢复')
   })
 })

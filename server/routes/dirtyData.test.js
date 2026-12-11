@@ -85,7 +85,7 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     type: overrides.mainType || '网络', mainType: overrides.mainType || '网络',
     resid: overrides.resid, resname: `Subnet_${overrides.resid}`,
     reason: overrides.reason || 'evn_beier_resource不一致',
-    userName: overrides.userName || 'route_l', userId: `CIDC-U-${overrides.resid}`,
+    userName: overrides.userName || 'route_x', userId: `CIDC-U-${overrides.resid}`,
     resourceCreateTime: '2026-11-30 13:38:47',
     customerName: '中移苏研-测试组', customerId: 'CIDC-A-86d4',
     poolName: '广西-南宁3', region: '省级', raw: {},
@@ -101,7 +101,8 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
   }
 
   it('① records/stats 详情查询：viewer 可读；records 列表带 priority/product 动态字段', async () => {
-    repo.saveDirtyWatchedAccounts({ high: ['route_h', 'csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
+    // 12-12 方案 1：读视图过滤——路由用例所有种子账号入清单（route_x 显式低组，排序断言不变）
+    repo.saveDirtyWatchedAccounts({ high: ['route_h', 'csb_zhuanxiang_test_yuyun2'], medium: [], low: ['route_x'] })
     repo.insertDirtyRecords([
       makeInput({ resid: 'rt-1', userName: 'route_h', mainType: '网络' }),
       makeInput({ resid: 'rt-2', userName: 'route_x', mainType: '专线' }),
