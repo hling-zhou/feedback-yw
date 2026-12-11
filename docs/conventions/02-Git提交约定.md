@@ -70,6 +70,7 @@ Add password support, refactor catalog panel, and update resume draft.
 ## 项目附加提交约定
 
 - **不 push**：push 仅在用户明确指令时执行（11-10 实例：本地领先 origin 多个 commit 常态化存在）。
+- **commit 消息标准形态（12-12 拍板，09218ba 先例）**：`fix(workbench): 【洞察工作台】【性能优化】用后即评整月拉取 47.6s 修到秒级`——Conventional 前缀 + 【功能】【类型】双标签混排。机制依据：whats-new 的 SUBJECT_RE title 组 `(?<title>.+)` 使【】标签随标题原样收录，**纯【】开头格式不被解析**（parseConventionalSubject 返回 null，overrides 通道在解析之前、救不了解析失败）。选型规则：type 用 feat/fix（默认收录集，perf 需 includeImprovement 开关）；scope 对齐 SCOPE_TO_MODULE（workbench→洞察工作台）；功能【】须产品界面真名（埋点映射单源 src/lib/usageModuleMap.js 原文照抄）。字数指标照 commit-cn：标题整行 ≤72 码点、【】后 ≤40 字、body ≤8 行（空行也数）、每行 ≤72——提交前用 `commitToWhatsNewItem` node import 实测收录。**裁决纪律：任何"仓库硬约束让位 cn 格式"的判断须先实测约束真实存在；让位的只是格式外壳，cn 的字数/现象写清/产品视角指标仍逐条对照。**
 - **amend 仅限用户明确指令**（如补 trailer），且仅限未 push 的提交。
 - **更新动态只收录 feat/fix**（11-11 拍板）：chore/docs/test 等类型代码层天然不收录（`WHATS_NEW_INCLUDED_TYPES = new Set(['feat','fix'])`），**无需加 skip trailer**；`Changelog: skip` 只用于"会被收录但属维护性质"的 feat/fix（如纯改名/重构/构建修复类）。whats-new 由 prebuild 生成，范围 `scripts/whats-new.since..HEAD` 勿前移；`commitToWhatsNewItem` 可 node import 实测验证一条 commit 是否会入选。先例：a6e8403 全局改名 feat 带 `Changelog: skip`。
 - **更新动态类别语义判据（12-06 拍板成文）**：type 前缀决定读者看到的类别，提交时按判据选型、骑墙时按规则裁决：
