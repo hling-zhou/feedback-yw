@@ -8,6 +8,7 @@ import PostUseReportIssueLinker from '../feedbacks/PostUseReportIssueLinker.jsx'
 import PostUseAttachments from '../feedbacks/PostUseAttachments.jsx'
 import FieldEditorMeta from '../feedbacks/FieldEditorMeta.jsx'
 import PostUseOptimizationSection from '../feedbacks/PostUseOptimizationSection.jsx'
+import ActionCopyIcon from '../common/ActionCopyIcon.jsx'
 
 /**
  * @param {object} props
@@ -88,9 +89,9 @@ export default function PostUseJiraDrawer({
             <Typography.Text type="secondary">基础信息</Typography.Text>
             <Descriptions size="small" column={1} className="mt-2" bordered labelStyle={{ whiteSpace: 'nowrap' }}>
               <Descriptions.Item label="数据月份">{item.importMonth || '—'}</Descriptions.Item>
-              <Descriptions.Item label="客户名称">{item.customerName || '—'}</Descriptions.Item>
-              <Descriptions.Item label="客户编码">{item.customerCode || '—'}</Descriptions.Item>
-              <Descriptions.Item label="登录账号名称">{item.loginAccountName || '—'}</Descriptions.Item>
+              <Descriptions.Item label="客户名称">{item.customerName || '—'}<ActionCopyIcon value={item.customerName || ''} /></Descriptions.Item>
+              <Descriptions.Item label="客户编码">{item.customerCode || '—'}<ActionCopyIcon value={item.customerCode || ''} /></Descriptions.Item>
+              <Descriptions.Item label="登录账号名称">{item.loginAccountName || '—'}<ActionCopyIcon value={item.loginAccountName || ''} /></Descriptions.Item>
               <Descriptions.Item label="产品名称">{item.productName || '—'}</Descriptions.Item>
               <Descriptions.Item label="客户反馈">{item.customerFeedback ? <span>【原话】{item.customerFeedback}</span> : '—'}</Descriptions.Item>
               {item.scoreSource === '投诉回访' && (

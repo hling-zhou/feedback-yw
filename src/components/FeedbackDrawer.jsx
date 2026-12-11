@@ -1892,6 +1892,7 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                     <span className="inline-flex items-center gap-1">
                       <Typography.Text type="secondary">客户编码：</Typography.Text>
                       <Typography.Text>{feedback.customerVisit.customerCode || '—'}</Typography.Text>
+                      <ActionCopyIcon value={feedback.customerVisit.customerCode || ''} />
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Typography.Text type="secondary">登录账号名称：</Typography.Text>

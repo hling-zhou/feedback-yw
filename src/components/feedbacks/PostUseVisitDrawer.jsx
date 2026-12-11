@@ -11,6 +11,7 @@ import PostUseReportIssueLinker from './PostUseReportIssueLinker.jsx'
 import PostUseAttachments from './PostUseAttachments.jsx'
 import FieldEditorMeta from './FieldEditorMeta.jsx'
 import PostUseOptimizationSection from './PostUseOptimizationSection.jsx'
+import ActionCopyIcon from '../common/ActionCopyIcon.jsx'
 
 /** @typedef {import('../../lib/postUseRating/visitRecords.js').PostUseVisitRecord} PostUseVisitRecord */
 
@@ -167,9 +168,9 @@ export default function PostUseVisitDrawer({ record, open, onClose, onSaved, onP
             <Typography.Text type="secondary">基础信息</Typography.Text>
             <Descriptions size="small" column={1} className="mt-2" bordered labelStyle={{ whiteSpace: 'nowrap' }}>
               <Descriptions.Item label="数据月份">{record.importMonth || record.visitMonth || '—'}</Descriptions.Item>
-              <Descriptions.Item label="客户名称">{record.groupName || record.customerName || '—'}</Descriptions.Item>
-              <Descriptions.Item label="客户编码">{record.customerCode || '—'}</Descriptions.Item>
-              <Descriptions.Item label="登录账号名称">{record.loginAccountName || '—'}</Descriptions.Item>
+              <Descriptions.Item label="客户名称">{record.groupName || record.customerName || '—'}<ActionCopyIcon value={record.groupName || record.customerName || ''} /></Descriptions.Item>
+              <Descriptions.Item label="客户编码">{record.customerCode || '—'}<ActionCopyIcon value={record.customerCode || ''} /></Descriptions.Item>
+              <Descriptions.Item label="登录账号名称">{record.loginAccountName || '—'}<ActionCopyIcon value={record.loginAccountName || ''} /></Descriptions.Item>
               <Descriptions.Item label="产品名称">{record.productName || '—'}</Descriptions.Item>
               <Descriptions.Item label="用户反馈原文">{record.userFeedbackText ? <span>【原话】{record.userFeedbackText}</span> : '—'}</Descriptions.Item>
               <Descriptions.Item label="回访结果">{record.visitResult || '—'}</Descriptions.Item>
