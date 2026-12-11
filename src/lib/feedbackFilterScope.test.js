@@ -3,6 +3,7 @@ import { createEmptyFeedbackFilters, applyFeedbackFilterPatch } from './feedback
 import { FEEDBACK_LANE_POST_USE, FEEDBACK_LANE_TICKETS } from '../domain/postUseRatingImport.js'
 import {
   cascadeClearProductDependentFilters,
+  filterPostUseQuickScopeRecords,
   libraryFilterOptionRecords,
   listFeedbackLibraryProducts,
   scopeFeedbacksByProduct,
@@ -81,5 +82,30 @@ describe('listFeedbackLibraryProducts', () => {
       '弹性公网IP',
       '虚拟私有云',
     ])
+  })
+})
+
+describe('filterPostUseQuickScopeRecords（产品下拉计数随重点关注联动）', () => {
+  const records = [
+    { id: '1', product: '弹性公网IP', ratingScore: 6 },
+    { id: '2', product: '弹性公网IP', ratingScore: 10, commentText: '很满意' },
+    { id: '3', product: '虚拟私有云', ratingScore: 10, commentText: '退订失败' },
+  ]
+
+  it('attention 收窄到非10分或10分含负面，计数随行过滤同口径', () => {
+    const narrowed = filterPostUseQuickScopeRecords(records, 'attention')
+    expect(narrowed.map((r) => r.id)).toEqual(['1', '3'])
+    // 计数链：收窄后进 listProducts 统计，每产品计数 = 当前快捷范围内条数
+    const products = listFeedbackLibraryProducts(narrowed, [], FEEDBACK_LANE_POST_USE)
+    expect(products.map((item) => ({ name: item.name, count: item.count }))).toEqual([
+      { name: '弹性公网IP', count: 1 },
+      { name: '虚拟私有云', count: 1 },
+    ])
+  })
+
+  it('all / 空值原样返回（显示全部=全量计数）', () => {
+    expect(filterPostUseQuickScopeRecords(records, 'all')).toBe(records)
+    expect(filterPostUseQuickScopeRecords(records, '')).toBe(records)
+    expect(filterPostUseQuickScopeRecords(records)).toBe(records)
   })
 })

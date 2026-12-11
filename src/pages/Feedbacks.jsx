@@ -44,6 +44,7 @@ import { listResourcePools } from '../lib/productTaxonomy.js'
 import { countByField } from '../lib/productAnalytics.js'
 import {
   cascadeClearProductDependentFilters,
+  filterPostUseQuickScopeRecords,
   libraryFilterOptionRecords,
   listFeedbackLibraryProducts,
   scopeFeedbacksByProduct,
@@ -821,14 +822,21 @@ export default function Feedbacks() {
   )
 
   const products = useMemo(() => {
-    if (!isCustomerVisitLane) return listFeedbackLibraryProducts(filterOptionRecords, catalogProducts, feedbackLane)
+    if (!isCustomerVisitLane) {
+      // 2026-12-12 联动修正：产品下拉计数随「重点关注/显示全部」收窄——统计源与表格行
+      // 过滤（filtered memo 的 matchesPostUseQuickScopeFilter 分支）同口径，避免计数恒为全量。
+      const optionRecords = isPostUseLane
+        ? filterPostUseQuickScopeRecords(filterOptionRecords, filters.postUseQuickScope)
+        : filterOptionRecords
+      return listFeedbackLibraryProducts(optionRecords, catalogProducts, feedbackLane)
+    }
     const counts = new Map()
     for (const record of customerVisitPeriodRecords) {
       const name = customerVisitProductName(record, catalogProducts)
       if (name) counts.set(name, (counts.get(name) || 0) + 1)
     }
     return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name, 'zh'))
-  }, [isCustomerVisitLane, customerVisitPeriodRecords, catalogProducts, feedbackLane, filterOptionRecords])
+  }, [isCustomerVisitLane, customerVisitPeriodRecords, catalogProducts, feedbackLane, filterOptionRecords, isPostUseLane, filters.postUseQuickScope])
 
   useEffect(() => {
     if (!filters.product) return

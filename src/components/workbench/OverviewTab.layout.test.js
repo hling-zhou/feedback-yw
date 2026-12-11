@@ -29,4 +29,12 @@ describe('OverviewTab journey map', () => {
       overview.indexOf('<OverviewJourneyMap'),
     )
   })
+
+  it('keeps journey product dropdown counts in sync with the source switcher (12-12 联动修正)', () => {
+    // 计数源必须经 filterRecordsByJourneySource(currentRecords, sourceFilter) 收窄，
+    // 与旅程图数据（buildJourneyStages 内同款过滤）同口径——回潮即红。
+    const map = fs.readFileSync(new URL('./OverviewJourneyMap.jsx', import.meta.url), 'utf8')
+    expect(map).toContain('filterRecordsByJourneySource(currentRecords, sourceFilter)')
+    expect(map).toContain('listProducts(productCountRecords)')
+  })
 })

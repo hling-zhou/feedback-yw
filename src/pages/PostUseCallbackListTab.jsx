@@ -150,22 +150,8 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     [scopedItems, allProductNames, settings?.postUseKeyCustomers, ticketRecords],
   )
 
-  // 产品下拉选项 = 全产品清单内容计数（每产品 tab 内可见行数 = recommendations + nonTenRecords）
-  const productOptions = useMemo(() => {
-    const counts = new Map()
-    for (const item of allLists.recommendations) {
-      const name = String(item.productName || '').trim()
-      if (name) counts.set(name, (counts.get(name) || 0) + 1)
-    }
-    for (const item of allLists.nonTenRecords) {
-      const name = String(item.productName || '').trim()
-      if (name) counts.set(name, (counts.get(name) || 0) + 1)
-    }
-    return [...counts].map(([name, count]) => ({ value: name, label: `${name} (${count})` }))
-      .sort((a, b) => a.value.localeCompare(b.value, 'zh'))
-  }, [allLists])
-
-  const totalRowCount = allLists.recommendations.length + allLists.nonTenRecords.length
+  // 产品下拉选项 +「全部产品」计数定义在 isArchived/isDispatched 之后（TDZ：计数过滤
+  // 依赖这两个周期包含判定函数）——见下方 countSourceFilter。
 
   const selectedItems = useMemo(
     () => (selectedProduct ? scopedItems.filter((record) => record.product === selectedProduct) : scopedItems),
@@ -289,6 +275,40 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     },
     [dispatchedKeys],
   )
+
+  // ── 产品下拉选项 +「全部产品」计数（2026-12-12 联动修正） ──
+  // 两个 Checkbox 快捷筛选（已纳入产品部回溯/已纳入省代表回访）收窄表格行
+  // （filteredQuestionnaireRows/filteredCallbackRecords 同款 item 级判定），
+  // 计数源与表格行同口径（口径先例：反馈库 quickScope 修复 + 11-23 本 tab 计数拍板）。
+  // 未勾选任何 Checkbox 时 countSourceFilter 恒 true，行为与修正前完全一致
+  //（11-23 守卫「计数 = allLists 产出」语义不破坏，产物仍是产出而非输入 scopedItems）。
+  // TDZ：本块必须定义在 isArchived/isDispatched 之后（依赖二者）。
+  const countSourceFilter = useCallback(
+    (item) => {
+      if (filterArchivedOnly && !isArchived(item.itemKey || '')) return false
+      if (filterDispatchedOnly && !isDispatched(item.itemKey || '')) return false
+      return true
+    },
+    [filterArchivedOnly, filterDispatchedOnly, isArchived, isDispatched],
+  )
+  const productOptions = useMemo(() => {
+    const counts = new Map()
+    for (const item of allLists.recommendations) {
+      if (!countSourceFilter(item)) continue
+      const name = String(item.productName || '').trim()
+      if (name) counts.set(name, (counts.get(name) || 0) + 1)
+    }
+    for (const item of allLists.nonTenRecords) {
+      if (!countSourceFilter(item)) continue
+      const name = String(item.productName || '').trim()
+      if (name) counts.set(name, (counts.get(name) || 0) + 1)
+    }
+    return [...counts].map(([name, count]) => ({ value: name, label: `${name} (${count})` }))
+      .sort((a, b) => a.value.localeCompare(b.value, 'zh'))
+  }, [allLists, countSourceFilter])
+
+  const totalRowCount = allLists.recommendations.filter(countSourceFilter).length
+    + allLists.nonTenRecords.filter(countSourceFilter).length
 
   const currentKeys = useMemo(
     () => [

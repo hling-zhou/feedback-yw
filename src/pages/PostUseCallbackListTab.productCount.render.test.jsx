@@ -88,7 +88,9 @@ const html = renderToStaticMarkup(
 describe('PostUseCallbackListTab 产品下拉计数口径守卫（计数 = 清单产出，非输入记录）', () => {
   it('源码层：计数数据源锚在构建产出 allLists（从 scopedItems 直接计数的回潮即红）', () => {
     // 全部产品总数 = recommendations + nonTenRecords（构建产出），不从 scopedItems.length 取
-    expect(source).toContain('const totalRowCount = allLists.recommendations.length + allLists.nonTenRecords.length')
+    // 12-12 联动修正：产出再经 countSourceFilter（Checkbox 快捷筛选）收窄——
+    // 过滤对象仍是构建产出 item，scopedItems 输入计数回潮照红
+    expect(source).toContain('const totalRowCount = allLists.recommendations.filter(countSourceFilter).length')
     // 每产品计数从 allLists.recommendations / allLists.nonTenRecords 聚合
     expect(source).toContain('for (const item of allLists.recommendations)')
     expect(source).toContain('for (const item of allLists.nonTenRecords)')
@@ -96,6 +98,15 @@ describe('PostUseCallbackListTab 产品下拉计数口径守卫（计数 = 清�
     expect(source).toContain(': allLists,')
     // 回潮断言：旧的 scopedItems 计数形态不得回来
     expect(source).not.toContain('全部产品 (${scopedItems.length})')
+  })
+
+  it('源码层：计数随 Checkbox 快捷筛选联动（12-12 同型修复，计数源与表格行同口径）', () => {
+    // countSourceFilter 必须消费两个 Checkbox 快捷开关（消费链断裂即红）
+    expect(source).toContain('if (filterArchivedOnly && !isArchived(item.itemKey')
+    expect(source).toContain('if (filterDispatchedOnly && !isDispatched(item.itemKey')
+    // 产品计数与「全部产品」计数共用同一过滤源（两套口径即红）
+    expect(source).toContain('const productOptions = useMemo')
+    expect(source).toContain('}, [allLists, countSourceFilter])')
   })
 
   it('渲染层：全部产品计数 = 构建产出（1 个聚合组），不是输入记录数（4）', () => {

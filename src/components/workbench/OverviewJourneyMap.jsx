@@ -6,6 +6,7 @@ import { filterFeedbacks } from '../../lib/productAnalytics.js'
 import {
   buildJourneyStages,
   collectOverviewJourneyRecordsForMonths,
+  filterRecordsByJourneySource,
   resolveJourneyComparisonWindow,
 } from '../../lib/ticketStoryModel.js'
 import TicketJourneyMap from './TicketJourneyMap.jsx'
@@ -36,6 +37,7 @@ export default function OverviewJourneyMap({
     if (controlled) onProductChange(next)
     else setProductLocal(next)
   }
+  /** @type {import('react').StateHook<'all' | 'complaint' | 'consultation'>} */
   const [sourceFilter, setSourceFilter] = useState('all')
   const comparison = useMemo(() => resolveJourneyComparisonWindow(currentPeriod), [currentPeriod])
   const currentRecords = useMemo(
@@ -48,9 +50,16 @@ export default function OverviewJourneyMap({
   )
   const enabledProducts = useMemo(() => getEnabledProducts(), [])
   const catalogReady = useMemo(() => isManagedCatalogLoaded(), [])
+  // 2026-12-12 联动修正：产品下拉计数随「全部反馈/投诉/咨询」来源开关收窄——
+  // 统计源与旅程图数据（buildJourneyStages 内 filterRecordsByJourneySource）同口径，
+  // 避免切「投诉」后计数仍为投诉+咨询合计。口径先例：反馈库 quickScope 修复（同日）。
+  const productCountRecords = useMemo(
+    () => filterRecordsByJourneySource(currentRecords, sourceFilter),
+    [currentRecords, sourceFilter],
+  )
   const products = useMemo(
-    () => catalogReady ? filterProductsByCatalog(enabledProducts, listProducts(currentRecords)) : listProducts(currentRecords),
-    [currentRecords, enabledProducts, catalogReady],
+    () => catalogReady ? filterProductsByCatalog(enabledProducts, listProducts(productCountRecords)) : listProducts(productCountRecords),
+    [productCountRecords, enabledProducts, catalogReady],
   )
 
   useEffect(() => {

@@ -11,6 +11,7 @@ import {
 } from '../domain/postUseRatingImport.js'
 import { EMPTY_FILTER_TOKEN } from './feedbackFilters.js'
 import { listProducts } from './productTaxonomy.js'
+import { matchesPostUseQuickScopeFilter } from './postUseRating/libraryFilters.js'
 
 /**
  * @param {FeedbackRecord[]} feedbacks
@@ -19,6 +20,20 @@ import { listProducts } from './productTaxonomy.js'
 export function scopeFeedbacksByProduct(feedbacks, product) {
   if (!product) return feedbacks
   return feedbacks.filter((fb) => (fb.product || '未标注产品') === product)
+}
+
+/**
+ * 反馈库 · 用后即评产品下拉计数：按「重点关注/显示全部」快捷开关收窄统计范围。
+ * 与表格行过滤同口径（Feedbacks filtered memo 的 matchesPostUseQuickScopeFilter 分支）：
+ * attention = 非 10 分，或 10 分但反馈原因含负面表述；其余值（all/空）原样返回。
+ * 计数口径先例：PostUseCallbackListTab 产品下拉（2026-11-23 拍板「计数必须反映实际显示行数」）。
+ *
+ * @param {FeedbackRecord[]} records
+ * @param {string} [quickScope] '' | 'attention' | 'all'
+ */
+export function filterPostUseQuickScopeRecords(records, quickScope = '') {
+  if (quickScope !== 'attention') return records
+  return records.filter(matchesPostUseQuickScopeFilter)
 }
 
 /**

@@ -58,4 +58,11 @@ describe('Feedbacks lane-scoped notices', () => {
     expect(source).toContain('selectedTicketIdSet')
     expect(source).toContain('formatClusterTicketSetChipLabel')
   })
+
+  it('keeps product dropdown counts in sync with the post-use quick scope switch', () => {
+    // 2026-12-12 联动修正：产品下拉计数源必须经 filterPostUseQuickScopeRecords 收窄，
+    // 与表格行过滤（matchesPostUseQuickScopeFilter 分支）同口径——回潮即红。
+    expect(source).toContain('filterPostUseQuickScopeRecords(filterOptionRecords, filters.postUseQuickScope)')
+    expect(source).toContain('matchesPostUseQuickScopeFilter(fb)')
+  })
 })
