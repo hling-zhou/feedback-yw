@@ -74,6 +74,8 @@ export const SCOPE_TO_MODULE = {
   settings: 'settings',
   auth: 'settings',
   users: 'settings',
+  'competitor-dirty': 'competitor_dirty',
+  competitor_dirty: 'competitor_dirty',
   'whats-new': 'other',
   whatsnew: 'other',
 }

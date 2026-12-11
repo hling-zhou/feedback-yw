@@ -1,9 +1,282 @@
 {
-  "generatedAt": "2026-12-06T08:59:53.007Z",
+  "generatedAt": "2026-12-11T17:42:39.561Z",
   "source": "git",
   "since": "cd90639575443379fec09d401aed9a167f59d4bc",
-  "repoCommit": "7d149afb769a0e2123028e1036808f518509dd68",
+  "repoCommit": "ace4fdc38133f2f58ac2f71d1f1c4f525c5a2f3e",
   "items": [
+    {
+      "id": "ace4fdc38133f2f58ac2f71d1f1c4f525c5a2f3e",
+      "title": "【更新动态】【bug修复】闸门 scope 断言假阳性修正",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-12",
+      "appVersion": null,
+      "summary": "现象：合法登记为 other 的 scope（如 whats-new，9db9bfa 先例）被误判\n\"未登记\"拦截。修正：判定依据从映射值含 other 改为键存在性；补两个\nscope 专项用例（已登记 other 不拦/未登记拦截）。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "79ba5f7e89302c4c82a5b98dd60990b19976733c",
+      "title": "【更新动态】【功能增强】commit 消息闸门立项",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-12",
+      "appVersion": null,
+      "summary": "背景：09218ba amend 复盘暴露四类失误形态全部靠人工纪律拦截，无硬闸门。\n改动：scripts/commitMsgGate.mjs（五规则：纯【】死路/零标签/字数/收录断言\n实测+scope 登记断言）+ 守卫测试 14 用例（collectFn 注入隔离收录链）+\nhook 薄壳 commit-msg（pre-commit 同构：逻辑入库 hook 本地）+ README/\n02 约定登记。真机自证：纯【】拦/混排过/逃生门生效；断言级红绿自证。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "09218ba506f991ca6d431fb223c68855c82301d3",
+      "title": "【洞察工作台】【性能优化】用后即评整月拉取 47.6s 修到秒级",
+      "category": "fix",
+      "modules": [
+        "workbench"
+      ],
+      "publishedAt": "2026-12-12",
+      "appVersion": null,
+      "summary": "现象：整月 25 页拉取实测 47.6s——每页对命中全窗排序再按 offset 丢弃，\n越深越慢（实测 2.7s/页）。\n\n- 新增复合索引 idx_records_source_month：单类型免排序免深扫（实测\n  2.7s→70ms/页）；两值 IN 归并缩到命中行，COUNT 走覆盖索引受益。\n- 清理灌库脚本残留的重复唯一索引（与在用唯一索引同列等价），脚本端同步对齐。\n- 新增守卫 recordsIndexMigrationGuard.test.js（6 用例，含存量残留清理），并登记 README。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "046ba1b41b0e32a2d14b6d4a545b376ca40f47a0",
+      "title": "五态验收修正批——UI 走查三处 + tab 计数修复 + 导入链式评估同步 + admin 一键清空",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-09",
+      "appVersion": null,
+      "summary": "- UI 走查：统计卡片一行 6 列摆平；⑤ 处理反馈去状态冗余行（抽屉头部已有 Tag）；\n  ①②④ KV 值左对齐单源收敛（键定宽 w-32 + 值紧跟，先例 FeedbackDrawer）\n- fix 产品 tab 计数恒 0：五态化漏改旧键 byProduct[p]?.pending → sumProductStats\n  五态求和单源（tab 计数与「总数」卡片共用）\n- 导入(备用)链式升级：数据段后自动评估同步「是否清理」列——BCOP 回传文件一份进两层\n  （评估列不存在则零副作用静默）；IMAP 用户名掩码防回存（GET 脱敏回显含 *** 视为未修改，\n  防 z*** 掩码覆盖真用户名致 454 登录失败）\n- admin 一键清空（requireAdmin + danger 强确认 + 审计）：清表 + ingestion state 一并重置\n  （防服务重启 catchUp 误判「今天已拉」跳过补拉），支撑清空→导入历史评估→补拉近期重放流",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "9854e18f7c33d98861c00edfdcfa6e004f717152",
+      "title": "清理流程两段式重设计——评估先行五态体系 + BCOP 评估回传导入",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-09",
+      "appVersion": null,
+      "summary": "评估与反馈拆为串行两段：pending 按评估决策拆「待评估/待清理」（assess_decision 五列幂等迁移），\n纳入清理后方可反馈结果（status 路由 include 前置 409 硬校验），不予清理为评估终态。\n操作从列表收进抽屉处理区（浅蓝底两段单选组，阶段二仅结果反馈区），列表操作列改状态列，\nadmin reset 扩展为清回未评估。新增 /assess-import 通道承接 BCOP excel 回传：\n「是否清理」列「是，备注」复合值前缀归一（逗号后进评估备注），dedup_key 匹配\n只写评估层，已评估/终态行防改判跳过（实物 234 行红绿自证：updated 224 / empty 10 / 重跑全 skipped）。\ndigest 五态化（总览带待评估/待清理分解）+ 状态筛选深链直达。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "3d066a96c70685eebf91d85e0669c0062d0ddf13",
+      "title": "状态明细显示体系收敛——四态改值语 + 删除列独立 + 规则 Tooltip",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-09",
+      "appVersion": null,
+      "summary": "五轮拍板一体收敛（12-08~12-09，234 行×21 底层全量实证驱动）：\n- 改名三处：底层状态明细→状态明细；只显示有值底层→只显示有值；显示全部底层→显示全部\n- 存在/在用值改「是/否」（原「存在/缺失」），表头标注原始字段名（is_*/is_*_used/is_*_deleted）\n- 删除列独立：1=红已删除/0=灰未删除/-1=灰—/空=灰无数据，不再借存在列文字区分\n- -1 统一收敛为灰「—」：结构性不适用无信息量，不写文字（原「不适用」）\n- 联动规则（数据实证）：存在=-1 时在用恒 0、删除恒空 → 三格同显「—」；\n  在用联动占位 0 不算有值，行过滤收紧防 -1/0 组合 3931 处全数亮出\n- 规则 Tooltip：「③ 状态明细」标题行内加 InfoCircleOutlined，hover 展示\n  完整显示规则（含联动两句与「只显示有值」口径，UNDERLAY_RULE_TOOLTIP 单源）\n\n渲染测试契约③④同步：新增删除列/表头字段名/联动/Tooltip 断言 11 条，\n负断言防「不适用」「renderQuadState(v,{deleted})」回潮，9 用例全绿。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "ad567da3eda3204cb73c7d03b88d23d0fe4b7523",
+      "title": "提醒邮件处理入口接通公共地址——配置后渲染直达链接",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-08",
+      "appVersion": null,
+      "summary": "- sendDirtyReport 调 renderDirtyDigestHtml 时传入 getPublicAppUrl()\n  （先例对齐 patrolReportBuilder：配置驱动，Settings→邮件→平台访问地址）；\n  修复前模板有 appUrl 参数但生产调用未传——「处理入口」恒为纯文本，\n  收件人无法点击直达页面。\n- 配置了公共地址 → 渲染 /competitor-dirty 直达链接（点名表行带\n  priority=high&status=pending 查询串直达待处理高优过滤视图）；\n  未配置则降级纯文本（同巡检日报缺省形态，不硬编码地址）。\n- 新用例⑥b：未配置→无 <a href>；配置→链接渲染正确；用后清置不污染他例。\n\n验证：scheduler 12 用例全绿（env -u NODE_OPTIONS）；typecheck 零新增。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "e422f0389e7627ff7d9a4dad0578a98513ee45c4",
+      "title": "列表交互四升级——整行点击进详情 + 复合搜索 + 刷新按钮 + 文案统一",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-08",
+      "appVersion": null,
+      "summary": "- 整行点击打开详情抽屉（onRow 先例对齐巡检列表），操作列三按钮\n  stopPropagation 防误触详情\n- 复合搜索组件 DirtyCompositeFilter（通用 CompositeFilter 外壳，巡检\n  同款 chips 形态）：优先级枚举 + 资源类型/资源ID/账号名称文本三字段，\n  后端 SQL LIKE 模糊匹配（先例 patrolQuery requestId 形态）\n- 刷新按钮与复合搜索同排居右（Tooltip 刷新列表），点击刷新列表+统计\n- 「不予修复」→「不予处理」：操作列 + 抽屉两处统一（状态标签口径对齐）\n- 根治既有缺陷：priority 筛选由分页后内存过滤上移 SQL WHERE（先过滤后\n  分页）——total 虚高、每页条数不齐一并修复；高/中=关注账号显式 IN，\n  低=NOT IN，与动态计算同口径\n\n验证：渲染测试 9 绿；后端 repository+路由 17 绿；真实链路实测\n优先级/类型/resid/账号模糊与组合查询全命中；typecheck 触碰文件零新增。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "e5f4185d5e4dbd5055400ba5f1de88ee4dd2dca2",
+      "title": "提醒邮件触发链两断点修复——触发器接线缺失 + 发送测试假成功提示",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-08",
+      "appVersion": null,
+      "summary": "排障四层根因（用户报告\"设置落库成功+发送测试都没收到邮件\"）中属代码\n缺陷的两层：\n\n一、触发器断线（接线层）：dirtyDataEmailIngestion 的「落库成功即发」\n设计为经 setDirtyReportTrigger 注入报告触发器（循环依赖防火墙：拉取\n模块不 import 报告模块），但接线动作从未写——注入器全仓只有定义+测试\n调用，生产入口 index.js 从未注入，提醒邮件永远不触发且零报错。\n修复：index.js 接线 setDirtyReportTrigger(maybeSendDirtyReportAfterIngestion)，\n置于 startDirtyDataEmailScheduler 之前防启动竞态丢首帧。\n\n二、发送测试假成功（感知层）：doSendTest 对 ok:true 且 skipped!=='quiet'\n一律提示\"测试邮件已发送\"——后端实际返回 skipped:'disabled'（提醒未启用\n被静默跳过）也被提示成功，用户被误导以为已发出。\n修复：穷举 skipped 语义逐分支提示——disabled → warning 引导先开「启用\n提醒」开关并保存；quiet → info 提示平静日跳过；真发成功才 success。\n\n守卫 dirtyReportTriggerWiringGuard.test.js（3 用例红绿自证）：import 双查\n+ 接线存在（非注释行扫描——红证发现纯正则会匹配被注释的接线）+ 接线\n先于调度启动；README 守卫清单同步登记。\n\n不在本 commit：传输层遗留 SMTP 授权码失效（454，通道 10-17 创建以来零\n成功发信）属用户配置非代码缺陷，待用户在 Settings→邮件 tab 更新授权码\n后页面点「发送测试」收尾验证。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "f57d8858203bd9b8118f0510109798438bf63df6",
+      "title": "走查修复——复制全部走公共剪贴板工具兜底 + 主列表列宽调整",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-08",
+      "appVersion": null,
+      "summary": "- 复制全部改用 copyTextToClipboard（execCommand 兜底）：部署端 HTTP 非安全\n  上下文下 navigator.clipboard 为 undefined，裸调用必报「浏览器剪贴板不可用」\n  （先例 ApiKeyPanel/McpGuide 同款公共工具，新组件漏抄先例）\n- 主列表列宽：账号名称 160→215（长账号 csb_zhuanxiang_test_yuyun2 完整显示）、\n  资源池 120→95、优先级 80→65；scroll.x 1200→1250 对齐列宽总和——\n  scroll.x 小于列宽总和时 antd 等比压缩列，声明宽不生效（走查实测根因）\n\n真机验证：账号列完整显示（用户肉眼确认）；渲染测试 9 + clipboard 工具\n测试 7 全绿；typecheck 触碰文件零新增。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "1df5a4ab5ad4c77252df6a61190b56f757f4f143",
+      "title": "竞对保障·数据不一致清理工作台全链",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-08",
+      "appVersion": null,
+      "summary": "新模块：每日 18:00 拉取「竞品账号不一致数据」邮件（手动补拉兜底）→\nxlsx 95 列解析按七字段去重键入库（不可改判状态机 pending→三态，\nadmin reset 唯一回边）→ 前端按产品分 tab（映射驱动）展示，\n关注账号动态计算高/中/低优先级 → 运营逐条反馈处理状态\n（editRecord 门控+二次确认）→ 落库成功即发提醒邮件\n（高/中账号点名表+产品分布，数字与页面统计同源）。\n\n- server: repository（去重/状态机/聚合）+ 邮件拉取（IMAP mock 注入）\n  + 提醒邮件（build/render/send 三段）+ 15 条路由（07 判据表登记）\n- 前端: /competitor-dirty 页面（产品 tabs/统计卡片联动/详情抽屉\n  六组四态显示）+ AppShell 菜单（上下 divider 对称收口）+ 埋点登记\n- 守卫: gateConsistencyGuard 新增 editRecord 正反断言\n  （requireAdmin 工厂括号防挂死）；AppShell divider 基线 3→4\n- Excel 手动导入备用通道（base64，import 权限）\n\n设计真源: docs/DESIGN-竞对保障数据不一致清理.md",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "a3ce0843fec6e716ba9582b97a6bb39541dfc214",
+      "title": "指派集快照随报告落库——重聚类后重算不再失效",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-07",
+      "appVersion": null,
+      "summary": "12-06 缓存 miss 报失效是 fail-visible 设计，但重聚类（月度聚题覆盖缓存）\n会让所有历史 LLM 报告的重算全部失效——每次月度聚题后整个推荐报告列表\n事实上报废，用户被迫逐个重新纳入。指派集真源随报告自身持久化。\n\n- 快照回退：LLM 卡缓存 miss 时优先读 report.sourceRecordIds（上次缓存\n  命中时写入的快照）恢复指派集，无快照才报失效——fail-visible 保底\n  不删；\n- 快照写入：explicitRecordIds 取到即写回 report.sourceRecordIds，随\n  saveTopicReport 落库持久化（preserveTopicReportActors 透传，字段\n  天然保留），下次重算不依赖缓存存活；\n- 优先序：缓存卡在 → 用缓存卡最新聚题 + 快照同步刷新；缓存 miss →\n  快照兜底（旧聚题视角）；两者皆无 → 失效报错。纳入分析首次生成走\n  同一链路，首次即快照，纳入端零改动。\n\n存量边界：feature 前生成的报告无快照，重算仍报失效需重新纳入（已\n如实告知）；今后生成的报告全部自带快照。红绿：generateJob.test\n21→24（回退/写入/优先序三态）。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "7dd00abf89e4ff86b2bf9d3688e2d40ef134cf9d",
+      "title": "失效 LLM 报告整组沉底加来源失效标记——列表对齐当前聚题缓存",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-07",
+      "appVersion": null,
+      "summary": "重聚类后旧 LLM 报告的来源推荐卡已不在当前缓存，但列表仍按时间混排——\n用户看到的「活跃题」与「已被替换的历史题」无法区分，失效报告挤占前排。\n\n- sortTopicReportsForViewer 第三参 activeSourceIds：排序键扩为\n  「失效分组沉底 → 我的优先 → 时间倒序」；失效判定 = sourceId 以\n  llm: 开头且不在集合；custom/规则来源不参与失效判定（视为活跃）；\n  缺省参数行为退回旧排序，旧调用方不炸。\n- TopicAnalysis.jsx 接线：cards 非空时传 new Set(cards.map(id))；\n  cards 空态（缓存未载）不传集合 = 全活跃，防缓存加载前误沉底。\n  报告卡加灰 Tag「来源推荐已失效」。\n- 测试：排序纯函数红绿（活跃/失效分组、custom 不参与、缺省退化路径）\n  + 源码 marker 守卫 2 例（数据驱动帧 SSR 拍不到，照抄 Wave3 双 tab 组\n  先例）。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "94f8e33f5c43f785e3d9b7fabd9eea5e64dd9587",
+      "title": "聚题 keywords 题内零命中剔除——根治全量版主题漂移",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-07",
+      "appVersion": null,
+      "summary": "线上先例：「退订释放与关联计费不透明」全量版漂成「解封与恢复路径」。\nkeywords 混入题内代表记录原话零命中的概括词/泛化词（「配额上限」形态），\nOR 匹配把场外同词记录吸进全量版语料池，二次深读到变味原话，主题翻掉。\n\nA 档三件套：\n- prompt 两句约束——禁「恢复/失败/路径」类通用词单独作关键词、产品词\n  必须列首位；\n- keepInTopicKeywords 质量清洗——落装层按题内代表记录原话实测过滤，\n  零命中即剔除（与 strictLabels「只选不造」同判据族，宁少词不脏词）；\n- cleanKeywords 拆两层职责分离：形态层（去空白/截断/去重/≤8）导出直测，\n  质量层在 applyClusterResult 落装时过滤。\n\n离线审计实锤（本地真实缓存 24 卡 143 词）：剔 39 词（27%）全为 LLM\n概括词，零卡全词被剔——无误伤。存量 v8 缓存 keywords 不追溯，重跑聚题\n（缓存重建）后生效。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "16fd97c879e913c6a5496c92f2bb3dba2d25fe24",
+      "title": "报告四章易读性重设计——假说卡片化/行式分隔/截断展开/前缀剥除",
+      "category": "improvement",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-07",
+      "appVersion": null,
+      "summary": "②「客户在说什么」与③「为什么发生」此前是整段 13px 文本连排(实测深读态\n③章 ≈1300 字连续正文),无信息分层、核心判断埋段中、条目无边界,扫读无\n锚点;④章三列 grid 语义过载列 3 大面积留白。本轮按「③卡片 + ②④行式」\n拍板重设计:\n\n- 新建 ClampExpandText 共享组件: 三行截断 + 就地展开,阈值按真实容器\n  宽度分档(引文 120 字/假说 180 字)——阈值抄 FeedbackDrawer 720px 抽屉\n  口径是错的,②③章渲染在整页容器,红测两轮才逼出该事实。\n- ③章假说卡片化: 主假说 metric-card 灰底卡(头行序号+徽标+右对齐佐证\n  计数→正文→展开/元数据行),开放假说白底虚线描边区分维度外语义;\n  headline 升格 14px 头行(17px 是①章全页唯一大字拍板,不占)。\n- 渲染层两层前缀剥除: 标记层「这是假设：/（假设）/假设这是/假设：/裸\n  假设」六形态 + 排名标签层「…的机制：」——排序语义由「假说 N」次序\n  承担,诚实语义由章副标题+徽标承担。样本版/全量版两批 LLM 产物 24 条\n  实跑 24/24 剥净零残留,完整陈述句(「…机制是…」)无误伤。不动 prompt、\n  不动存量数据,剥不掉原样显示(无害降级)。\n- ②章行式: 「代表性原话(N 条)」小节题头 + 左竖线引文三行截断展开 +\n  条目底分隔(对齐④章 RecRow 拍板);移除「在反馈库打开」冗余链接。\n- ④章单列行式: 序号+徽标+标题→行动句→为什么副行→依据链接,替换三列\n  grid;「验证假说」改聚合单行,假说不在④章复读。\n- 四态 fallback 文案接入(deepReadState→CauseAnalysis)。\n\n渲染测试 53/53(含新建 Chapters23.render.test.jsx 15 例)。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "45b1ae8d59c29b49e474c7a9e3ca8fa61cb47cfb",
+      "title": "V2 重构主体——指派集直取/渠道排噪/深读契约扩展/主题全量版",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-07",
+      "appVersion": null,
+      "summary": "四条线一次落地(各 Wave 独立可追溯):\n\n- Wave0 双重过滤修复: LLM 指派集被 collectVoiceEvidence 二次词汇否决\n  → 全空素材的「成功」报告(12-06 部署端实证)。skipTopicMatch 直取\n  + matchNote 诚实化,判据沉淀防缺陷触发规则 §28。\n- Wave0 T2.1 渠道排噪: 报告链接入 tracedIndex(与推荐链同口径单源\n  buildServerTracedCustomerIndex),未溯源的官网/短信/选项类用后即评\n  噪音不再漏进报告;前端经 HTTP 拉溯源清单构建。\n- Wave1 深读契约三扩展: ③锚定开放假说(openHypotheses ≤3 条,锚引语\n  id 白名单) ④countText 进 payload(数字以文本结论形态传递,LLM 只\n  转述不重算) ⑤四态可观测(deepReadState ∈ applied/failed/\n  unavailable/invalid_output)。④章 LLM 开放建议(openRecommendations\n  ≤5 条,锚真实记录 id,标注 AI 建议);「验证假说」改聚合单行,假说\n  不再在④章复读。\n- Wave3 主题全量版: 聚题同次调用产出 keywords → 召回闸门 ≥50% 过闸\n  的主题用检索词扫近 6 个月全量产 reportV2Full(样本版答「这批人说\n  什么」,全量版答「面上规模」),详情页双 tab;缓存 version bump 8\n  触发旧卡重跑补齐 keywords。修复 v2 customer 专题匹配恒 false 的\n  潜伏 bug(V1 语义对齐)。\n- 其他: 删除 V1 collectEvidence(活代码零消费);面板口径文案收敛;\n  报告详情页透出「更新于 updatedAt」;cache hint 文案修正。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "fc385eb5506c3dc32602e7258389908a6f662f8e",
+      "title": "records 复合索引根治聚题触发后全 API 暗窗 157s",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-07",
+      "appVersion": null,
+      "summary": "listRecords 的 ORDER BY import_month DESC, id ASC 是混合方向复合排序,\n单列索引覆盖不了 → SQLite 每页对全窗 5.7 万行做临时 B-tree 排序再\nOFFSET 丢弃,44 页分页把排序重复 44 遍(实测单页 1.74s vs 走本索引\n0.014s,125 倍差)——聚题触发后事件循环被同步链占满,全 API 暗窗\n157s 零响应。加 idx_records_month_desc_id 复合索引直击排序热点,\n端到端复测暗窗 157s → 最大单次 5.48s。全站分页请求同受益。\n\n落点必须在 migrateRecordsIndexColumns 之后:新库 records 建表仅两列,\nimport_month 由该迁移补列——索引先于补列会让新库启动即炸(红测两次\n实证)。首启自动建索引,5.7 万行约 1-2 秒一次性。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "c80f789d3fc52fbbf7444c4f21ccd479b6900737",
+      "title": "面板三要素——生成时间透出/AI 聚题徽标/抽样口径说明",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-06",
+      "appVersion": null,
+      "summary": "12-06 用户拍板三件（业务视角，不掺实现词）：\n- 生成时间：头部显示「生成于 YYYY-MM-DD HH:mm」（缓存 savedAt 透传，\n  TopicAnalysis 读缓存处存 state 传 props；缺省不显示不造假）\n- AI 聚题徽标：llmGenerated 卡带紫色「AI 聚题」Tag，规则卡无——\n  用户可一眼分辨专题来源（是否 LLM 参与）\n- 抽样口径说明：每卡脚注「专题与样本由系统从近 6 个月反馈中抽样识别，\n  纳入分析后按系统数据全量匹配」——消除「N 条=全量样本」误读，\n  同时告知报告内是全量匹配（兜底事实）\n\n渲染测试 +4 路（renderToStaticMarkup 真渲染，源码正则够不着条件分支）：\n生成时间透出/缺省不造假/AI 徽标恰一张卡/抽样说明文案。map 回调\nany cast 顺带清掉面板文件 17 条历史 TS2339 基线（tsc 净减）。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "a679142873a0822d77625efd48cb933eefe70b18",
+      "title": "LLM 推荐卡缓存 miss 不再静默回退——空素材假报告改 failed 可见",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-06",
+      "appVersion": null,
+      "summary": "部署端实证（用户提供深读响应原文）：LLM 深读真实被调（moma flash、\nfinish stop），但 prompt 仅 212 tokens——payload 全空，模型诚实回\n「专题无原话，暂无法归因」。根因回溯：LLM 聚题卡（sourceRecommendationId\n前缀 llm:）缓存被重建后找不到原卡 → 静默回退关键词重匹配 → 人话标题\n（如「弹性负载均衡：专题无原话」）分词后与记录原话匹配必然归零 →\ncollectVoiceEvidence matched=0 → 深读收到空素材，「机制深读未启用」\n假象 + 空报告成功落库。\n\n修：llm: 前缀卡缓存 miss 时 throw（报告 failed，错误文案指引「重新\n从推荐面板纳入分析」）；非 llm 卡保持静默回退（报告不断供，原行为）。\nfailed 可见优于空素材成功——静默成功比失败更难排查。\n\n测试 +1 路：llm 卡 miss → failed + 错误文案断言；规则卡 miss → ready\n（回退保持）。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "71bb127c18a70871a99279ef4f1ec31fc5fb5cd8",
+      "title": "聚题覆盖三件套——25 题上限/客户卡限 5 进池/截断审计可观测",
+      "category": "feature",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-06",
+      "appVersion": null,
+      "summary": "用户三问实证驱动（12-06 拍板）：\n① 「为什么只有 12 题」——上限是 12-05 精选拍板非量化推导，且落装层\n   break 静默截断，「没共性」与「想出第 13 题被截」产物上不可区分。\n   修：12→25（prompt 同步），配套截断审计——clusterTopicsWithLlm 返回\n   扩展 { topics, rawData }，调度器量测 raw vs 落装写审计\n   clusterRawTopicCount/clusterTruncated，「为什么只有 N 题」从此有数据可答。\n② 客户卡占席——16 客户卡占 51 代表 23%（单客户聚合视角与语义聚题错位）。\n   修：按 score 排序限 5 张进池，席位自动回流主题卡。\n③ 面板容量联动——聚题 25 > 面板 20 会静默吃 5 题。修：面板 20→30\n   （LLM 25 + 规则卡补位 ≤5，assembleRecommendCards 补位收紧；LLM\n   失败降级路径不经组装函数，规则卡底线不受影响）。\n\n真数据端到端实测（真库+真网关）：代表 196（客户卡限 5 后）/ raw=25 /\n落装=25 / truncated=false / completion 20775/32768 余量 37% / 25 题\n含退订退款/域名续订/资源自助查询等 13 个旧 12 题形态下被挤掉的小主题。\n\n缓存版本 6→7：题数形态变更，旧缓存自动失效。测试 41+ 绿（25 上限\n断言/截断审计/客户卡限 5 三新组）。",
+      "commitUrl": null,
+      "source": "git"
+    },
+    {
+      "id": "abf38af3920f2010b1d55ec33b9cb508670d8e46",
+      "title": "测试互扰根治——每用例独立持久库",
+      "category": "fix",
+      "modules": [
+        "other"
+      ],
+      "publishedAt": "2026-12-06",
+      "appVersion": null,
+      "summary": "共享库下全链用例先跑会推进「已处理数据日」，11-26 护栏①（数据日\n≤ 已处理日拒绝重灌）使后序用例同数据日重灌在组包前被拒中断、\ndump 不落，形成「单跑绿、全量红」互扰（混合池拆批用例基线红实例）。\nfreshDb() 每用例独立库，状态互不可见。",
+      "commitUrl": null,
+      "source": "git"
+    },
     {
       "id": "4dff50a80777acef01fa78a545043082f7c26de0",
       "title": "配额与权限申请域定义收紧——剔除限速/限流/轻载/灰度字面误吸",
@@ -2328,277 +2601,6 @@
       "publishedAt": "2026-11-01",
       "appVersion": null,
       "summary": "独立「留观升级」档信息密度低且割裂流转视角：Segmented 收为两档，\n投诉/咨询档以 sources=ticket,observation 多值过滤合并展示，行内\n「留观」徽标可辨；用后即评档保持纯净不双列。举措详情抽屉新增\n「留观证据」区块，经 promotedFromObservation 回链拉取原问题全部\n确认关联，工单证据可点开、评价证据带原话摘录——消除合并后评价\n关联在页面上的盲区。留观问题页「已升级」跳转指向合并视图。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "400cf23e86df9dde3b9e3770621a75db5eb70846",
-      "title": "修复 5 处未定义引用导致的页面崩溃与按钮失灵",
-      "category": "fix",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-11-01",
-      "appVersion": null,
-      "summary": "tsc --checkJs 探查揪出的运行时缺陷：产品举措 tab 引用外层组件的\nsearchParams 挂载即崩；工作台 URL 带 tab 参数崩；回访导入的\n「下载未匹配 CSV」按钮函数从未实现；本地周期 404 分支缺 import；\n标签候选导出误用 export-from 不产生的本地绑定。并为两个页面补\n真渲染冒烟测试（按 URL 参数渲染整页，红绿验证过能抓到此类 bug）。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "41e4f99ab392f924f57b9fe10cdf577a243b2a7a",
-      "title": "转留观新建判定修复与留观页布局对齐",
-      "category": "fix",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-11-01",
-      "appVersion": null,
-      "summary": "新建留观时域层判定只看 observationIssueId，而新建路径要建完才有 ID，\n导致预填了摘要仍被「请先选择要关联的留观问题」拦截；改为关联看 ID、\n新建看摘要二选一。同时移除待办列表多余的转留观图标（抽屉内已有入口），\n留观问题 tab 清单与队列改为白卡片布局，与其它页签一致。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "3e52528108626f4c4927dde9965068d79eaff6d7",
-      "title": "行动建议聚合规则复核支持自动化执行，并workbuddy取结果自动分析、调优规则（每周一上午11:30）",
-      "category": "feature",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-11-01",
-      "appVersion": null,
-      "summary": "pull-deploy-artifacts.sh 新增 --login <user>:<pass> 参数，\n通过 POST /api/auth/login 获取 JWT，无需手动传 token；\n拉取失败时统计失败数并以 exit 1 退出，便于自动化检测。\n\n新增 docs/pipeline-auto-review-guide.md，固化自动化复核方法论：\n门禁状态判断 → 产物分析 → 批判性复核 → 精修正则 → 深度验证 → commit。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "1c915e763e1f1952e6374865ca3243c137b7fbb9",
-      "title": "打标任务记录中执行结果统计优化",
-      "category": "fix",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-11-01",
-      "appVersion": null,
-      "summary": "",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "efaabbc29ced270428d562171a0440e3bed556a1",
-      "title": "ELB/云专线 curated 正则补词修复未归类",
-      "category": "fix",
-      "modules": [
-        "tags"
-      ],
-      "publishedAt": "2026-11-01",
-      "appVersion": null,
-      "summary": "ELB: forward 补拉流/连接重置/nginx转发，bw 补秒级超带宽/承载能力，\nprovision 补监听器删除/NLB TCP/流式传输/退订虚IP，\nsecurity 补误判攻击/IP封禁，health 补排查无异常/Redis慢日志。\n云专线: outage 补传输故障/省侧故障，provision 补开通进度缓慢/境外/虚拟接口/迁移，\nrenew 补到期冻结/自动退订/解冻，unsub 补退订后仍显示，\ndoc 补加密能力/故障切换/VPC下挂专线。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "4b69191a0cc31223735f71faf44c52fef9c87be1",
-      "title": "\"带宽提升\"类工单从\"其他\"修正为\"配额与权限申请\"",
-      "category": "fix",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-11-01",
-      "appVersion": null,
-      "summary": "QUOTA_LIMIT_ASK_RE 补\"带宽提升|带宽配额|带宽.*扩容|扩容.*带宽\"，\nQUANTITY_UNLOCK_RE 同步补词使旅程匹配到\"配额与数量\"节点；\n删除 matchesQuota 中对\"扩容带宽/带宽提升\"的排除逻辑，\n因为这类请求本质是提升配额上限而非单纯升降配。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "cbe170837deaf5b7396364bcae404ea3a0e6434f",
-      "title": "问题纳入留观功能（详情抽屉、留观问题清单、待办-留观-举措流转）",
-      "category": "feature",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-31",
-      "appVersion": null,
-      "summary": "同类反馈反复上报时单条处理完即沉底、证据无法积累，也构不成立即举措；\n以留观问题为容器跨源沉淀工单与评价证据，命中建议人工复核，达到阈值\n一键升级为正式举措，会议待办亦可直接转入，形成 待办→留观→举措 的\n完整流转链路。含判别引擎（锚点/关键词/FTS 三通道，LLM 降级不出高置信）、\n导入后自动识别与手动扫描、CSV 导出及升级阈值提示。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "15216ed5202bf6f4cc9f7da7fcdde1412acead9a",
-      "title": "新增流水线产物下载接口与本地拉取脚本",
-      "category": "feature",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-31",
-      "appVersion": null,
-      "summary": "部署环境跑完规则生产副驾后，evidence-rows/gate-report 等分析产物在服务器 dist/ 目录，\n无法从页面获取。新增 GET /api/storage/pipeline/artifacts/:filename 接口（文件名白名单 + view 权限），\n配合 scripts/pull-deploy-artifacts.sh 一键拉回到本地 dist/ 做混淆方向分析与漏匹配补词。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "4278c49fa55582123807a323f7ce4796b8e0ce75",
-      "title": "EIP 分类法正则精修",
-      "category": "fix",
-      "modules": [
-        "tags"
-      ],
-      "publishedAt": "2026-10-31",
-      "appVersion": null,
-      "summary": "quota_apply.re 删泛词「有效期信息」并追加退订回收类 exclude，阻止纯有效期/退订未释放工单被误吸；\nquota_validity.re 及 validity_short/recycle_missing 子议题补精准覆盖词（有效期仅/恢复默认值/退订后配额释放）；\nrecycle_missing 删掉反方向 exclude（原排除恰是应命中的工单）。\n另给 connect/doc/monitor/cap/gray/provision/unsub 7 类目补 re 覆盖词修复漏匹配。\n门禁验证 42/42 PASS，EIP 未归类率 2.4%→1.1%、子议题 39→53。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "80dfa52ea7dc8febbe7a3231c67a57c4100163ca",
-      "title": "get_post_use_trace 支持 trace 模式（产品部溯源）",
-      "category": "feature",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-25",
-      "appVersion": null,
-      "summary": "新增 viewType=trace 从 post_use_jira_items 表查询溯源记录，含客户反馈/推荐理由/处理进展/关联举措批量拉取。visit 模式返回新增 viewType 字段向后兼容。postUseJiraRepository.list 的 limit<=0 时不分页，供需要内存二次过滤的调用方拉全量。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "35cfeebda7713d4585bf7fcc66ea2a53f41af11e",
-      "title": "MCP 数据服务安全加固与分页修复",
-      "category": "fix",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-25",
-      "appVersion": null,
-      "summary": "HOST 改 127.0.0.1 避免外网暴露；SSE 会话 10 分钟超时自动清理；密钥查看加速率限制（5 次/5 分钟）和格式校验；searchTickets/getPostUseRatings/getPostUseTrace 改内存分页修复 DB 分页+内存过滤导致分页错误；getPostUseRatings/Trace 补全脱敏参数化；partial_editor/viewer 隐藏 /mcp-guide 路由。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "694872b5cf875869818c9245c3e46f3d00dd56b1",
-      "title": "新增 IMPORTABLE_DATA_SOURCE_TYPES 排除 reminder 渗入导入页与筛选器",
-      "category": "fix",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-25",
-      "appVersion": null,
-      "summary": "reminder 是邮件通道非真实数据来源，出现在导入下拉和筛选选项里会误导用户。新增常量（5 项排除 reminder），14 个消费方改用此子集；DATA_SOURCE_TYPES 保留给 mail channel 和 registry 校验。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "bb40c195af208ff0624eddf6e65020211b46b030",
-      "title": "修复预览/发送接口 Fastify schema 双重包装",
-      "category": "fix",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-25",
-      "appVersion": null,
-      "summary": "reminderPreviewBodySchema/reminderSendBodySchema 多包了一层 { body: {} }，Fastify strict mode 报 unknown keyword: \"body\"，展平为纯 JSON Schema。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "b79c8a6ee4be492eeb254a465842907b061fe5e6",
-      "title": "新增工单提醒周报功能（规则引擎 + LLM 增强 + 邮件渲染 + 悬浮入口）",
-      "category": "feature",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-24",
-      "appVersion": null,
-      "summary": "- server/reminderRuleEngine.js: 六类待办规则引擎（投诉工单/咨询工单/产品部溯源/回访结果待评估/未完成举措/分析会后待办），按产品分组+动态算收件人\n- server/reminderLlmEnhancer.js: 每产品串行调 LLM 生成概述与趋势，失败不阻断\n- server/reminderMailRenderer.js: A+B 邮件组合——正文内联摘要+附件 HTML（Tab 切换），未完成举措超期标红/临近30天标橙\n- server/reminderSchema.js + routes/reminders.js: POST /api/reminders/preview + /send（requireAdmin）\n- src/components/ReminderFab.jsx: 右下角琥珀色悬浮按钮（仅 admin 可见）\n- src/components/ReminderSendModal.jsx: 选周期→预览→确认发送弹窗\n- enums.js/mail.js/mailRepository.js: 新增 reminder 数据源类型+预置邮件模板（防删）\n- AppShell/index.js: 注册路由+渲染 FAB 与 Modal\n- index.css: .reminder-fab 样式",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "4c05d68114e4778f1ae2b370f8595f067f38ab0c",
-      "title": "新增 MCP 数据服务（SSE Server + tools + 共享密钥面板 + 指南页）",
-      "category": "feature",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-24",
-      "appVersion": null,
-      "summary": "- server/mcp-server.mjs: 独立 SSE MCP Server（端口 3002），暴露工单/产品/标签只读 tools\n- server/mcp/{auth,tools}: 共享密钥鉴权 + 6 类只读查询（产品目录/分类法/工单明细/聚合统计/用后即评/举措进展）\n- server/routes/mcp.js: HTTP 桥接路由（/api/mcp/tools, /api/mcp/call）\n- src/lib/mcpClient.js: 前端 fetch 封装\n- src/pages/McpGuide.jsx: 数据服务使用指南页（密钥管理+接入说明+能力清单）\n- src/components/admin/McpSharedKeysPanel.jsx: 共享密钥 CRUD 面板\n- src/domain/apiKey.js: 新增 mcp:read / mcp:full 两个 scope\n- AppShell/Settings/router: 导航新增 MCP 入口（NEW 徽标+分隔线），设置页接入密钥面板\n- package.json: 新增 mcp 启动脚本",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "d12fec6476ad2985dc616f582e0be8533953d769",
-      "title": "反馈库导出接入脱敏选择弹窗",
-      "category": "feature",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-24",
-      "appVersion": null,
-      "summary": "分析结果外发时客户名称/编码/登录账号及正文中的密码/IP 属敏感\n信息，导出前由用户选择脱敏范围，默认全开。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "369510e8055e998093d96624b89b333e84cd073d",
-      "title": "用后即评三视图补全导出（评分/溯源/回访含举措列）",
-      "category": "feature",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-24",
-      "appVersion": null,
-      "summary": "线下留档需要可导出：评分视图与产品部溯源此前无法导出；客服部\n回访导出补上抽屉录入的举措/详情/排期。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "c5936610e874cb3e0b9edadb14fabf5ead64f316",
-      "title": "产品目录支持配置五类负责人",
-      "category": "feature",
-      "modules": [
-        "tags"
-      ],
-      "publishedAt": "2026-10-24",
-      "appVersion": null,
-      "summary": "产品经理/设计师/运维三线/运营/测试需落到具体人，负责人从\n系统用户中选择并随目录持久化。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "d4e507f379c10b1338a1ec27a843e7762cf57821",
-      "title": "账号增加中文名/邮箱，展示名优先中文名",
-      "category": "feature",
-      "modules": [
-        "settings"
-      ],
-      "publishedAt": "2026-10-24",
-      "appVersion": null,
-      "summary": "用户列表与经办人展示只有登录名，中文环境可读性差；邮箱留空\n自动生成 username@cmss.chinamobile.com，为后续通知铺路。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "7683a54d55ca95b57a8357bcc12e953f342ce246",
-      "title": "存档产品部回溯经办人校验提示分类明细，经办人列 fixed right，tab 加角标",
-      "category": "fix",
-      "modules": [
-        "other"
-      ],
-      "publishedAt": "2026-10-24",
-      "appVersion": null,
-      "summary": "assigneeOverrides 是本地 state，跨 tab 重置导致误报未填经办人。\n存档提示改为按 tab 分类带客户/产品/工单号明细，tab label 加\nBadge 角标显示待填数。两个 checkbox 列宽 108→92，经办人列加\nfixed right + 宽 140→120，解决经办人列被遮挡不可见。",
-      "commitUrl": null,
-      "source": "git"
-    },
-    {
-      "id": "d708b659aa2696e6a850e698ff03806d67c7d7da",
-      "title": "用后即评详情抽屉+列表+导入导出增加集团名称/登录账号/相应投诉工单",
-      "category": "feature",
-      "modules": [],
-      "publishedAt": "2026-10-24",
-      "appVersion": null,
-      "summary": "客服部回访、产品部回溯、投诉工单详情抽屉统一增加登录账号名称\n和相应投诉工单（投诉回访条件渲染）；客户名称优先取集团名称。\n工单列表新增客户名称+登录账号名称两列（读 sourceColumns）。\n抽屉标题工单号旁加复制图标。",
       "commitUrl": null,
       "source": "git"
     }

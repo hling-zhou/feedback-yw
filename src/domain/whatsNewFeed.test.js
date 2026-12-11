@@ -39,6 +39,8 @@ describe('whatsNewFeed parse', () => {
     expect(modulesFromScope('taxonomy')).toEqual(['tags'])
     expect(modulesFromScope('')).toEqual([])
     expect(modulesFromScope('unknown-scope')).toEqual(['other'])
+    expect(modulesFromScope('competitor-dirty')).toEqual(['competitor_dirty'])
+    expect(modulesFromScope('whats-new')).toEqual(['other'])
   })
 
   it('keeps full body and strips git trailers from summary', () => {
