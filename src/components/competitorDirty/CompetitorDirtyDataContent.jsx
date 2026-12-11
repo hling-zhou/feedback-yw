@@ -596,7 +596,7 @@ export default function CompetitorDirtyDataContent() {
       if (matchedMails === 0) {
         message.warning('未拉取到主题命中的邮件（当天窗口）')
       } else {
-        message.success(`拉取 ${matchedMails} 封邮件：新增 ${totalInserted} 条，去重跳过 ${totalSkipped} 条`)
+        message.success(`拉取 ${matchedMails} 封邮件：新增 ${totalInserted} 条，去重跳过 ${totalSkipped} 条${data?.totalFiltered ? `，关注账号过滤 ${data.totalFiltered} 条（清单外 ${data.filteredAccounts?.length || 0} 个账号）` : ''}`)
       }
       refreshAll()
     } catch (err) {
@@ -763,7 +763,7 @@ export default function CompetitorDirtyDataContent() {
           // 评估列不存在/无匹配行——链式段静默，不打断主导入成功回执
         }
       }
-      message.success(`导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条${data?.merged ? `（其中合并更新 ${data.merged} 条）` : ''}${assessMsg}`)
+      message.success(`导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条${data?.merged ? `（其中合并更新 ${data.merged} 条）` : ''}${data?.filtered ? `，关注账号过滤 ${data.filtered} 条（清单外 ${data.filteredAccounts?.length || 0} 个账号）` : ''}${assessMsg}`)
       setImportOpen(false)
       refreshAll()
     } catch (err) {

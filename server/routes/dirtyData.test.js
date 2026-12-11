@@ -53,6 +53,13 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     await app.ready()
 
     repo = await import('../dirtyDataRepository.js')
+    // 12-12 过滤器上线：路由测试 xlsx 路径（经路由无法传 meta）所需账号统一入清单；
+    // makeInput 种子路径显式传 filterByWatched:false（用例①②③语义 = 过滤无关的优先级/状态机）
+    repo.saveDirtyWatchedAccounts({
+      high: ['route_h', 'csb_zhuanxiang_test_yuyun2'],
+      medium: [],
+      low: [],
+    })
     // mock IMAP（空邮件——路由测试不重数据链路）
     const ingestion = await import('../dirtyDataEmailIngestion.js')
     ingestion.setImapClientFactory(() => ({
@@ -84,9 +91,9 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     poolName: '广西-南宁3', region: '省级', raw: {},
   })
 
-  /** 种 1 条待处理记录并返回 id。 */
+  /** 种 1 条待处理记录并返回 id（12-12 过滤器：种子路径显式关过滤——用例语义为过滤无关行为）。 */
   const seedOne = async (resid) => {
-    const r = repo.insertDirtyRecords([makeInput({ resid })])
+    const r = repo.insertDirtyRecords([makeInput({ resid })], { filterByWatched: false })
     expect(r.inserted).toBe(1)
     const listed = await app.inject({ method: 'GET', url: '/api/dirty-data/records?pageSize=200', headers: auth(adminToken) })
     const item = listed.json().items.find((x) => x.resid === resid)
@@ -94,11 +101,11 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
   }
 
   it('① records/stats 详情查询：viewer 可读；records 列表带 priority/product 动态字段', async () => {
-    repo.saveDirtyWatchedAccounts({ high: ['route_h'], medium: [], low: [] })
+    repo.saveDirtyWatchedAccounts({ high: ['route_h', 'csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
     repo.insertDirtyRecords([
       makeInput({ resid: 'rt-1', userName: 'route_h', mainType: '网络' }),
       makeInput({ resid: 'rt-2', userName: 'route_x', mainType: '专线' }),
-    ])
+    ], { filterByWatched: false })
     const res = await app.inject({ method: 'GET', url: '/api/dirty-data/records?pageSize=50', headers: auth(viewerToken) })
     expect(res.statusCode).toBe(200)
     const body = res.json()
@@ -277,15 +284,17 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
   })
 
   it('⑧ import 备用通道（12-10 收紧为 admin 专属）：editor/viewer 403；admin 上传 base64 xlsx 入库去重', async () => {
+    // ⑥ 曾把清单覆盖为 w_a/w_b/w_c —— xlsx 路径用例自带清单，不依赖用例执行顺序
+    repo.saveDirtyWatchedAccounts({ high: ['csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
     const XLSX = await import('xlsx')
     const wb = XLSX.utils.book_new()
     const rows = [
-      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: 'r1', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: 'r1', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
       // 12-10 A′ 键改版：4 段键（pool|resid|resname|type）——reason/ct/user_id 任一变 → 仍同键
       // （hed3 实证：ct 一有一空判不同键 → 双行；reason 4 天内「已删除」→「;」）
-      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: '已删除', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
-      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: '已删除', user_name: 'imp_user', user_id: '', bcop_openstack_create_time: null },
-      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-2', resname: 'Subnet_imp-2', reason: 'r2', user_name: 'imp_user', user_id: 'U1', bcop_openstack_create_time: '2026-12-01 09:00:00' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: '已删除', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-1', resname: 'Subnet_imp-1', reason: '已删除', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: '', bcop_openstack_create_time: null },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'imp-2', resname: 'Subnet_imp-2', reason: 'r2', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', bcop_openstack_create_time: '2026-12-01 09:00:00' },
     ]
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'data')
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
@@ -317,10 +326,11 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
   })
 
   it('⑨ 评估回传导入（editRecord 权限，12-09 链式）：复合值前缀归一 + 防改判 + viewer 403', async () => {
+    repo.saveDirtyWatchedAccounts({ high: ['csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
     const XLSX = await import('xlsx')
     const mkRow = (resid, assess) => ({
       pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid, resname: `Subnet_${resid}`, reason: 'evn不一致',
-      user_name: 'assess_user', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47',
+      user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', bcop_openstack_create_time: '2026-11-30 13:38:47',
       ...(assess === undefined ? {} : { 是否清理: assess }),
     })
     // 3 行：复合值是（include+备注） / 否（ignore+备注） / 空（跳过）
@@ -371,6 +381,7 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
   })
 
   it('⑪ 导出（12-10 拍板 a）+ 状态列回导闭环：97 列序 + 产品过滤 + 五态映射 + 终态保护', async () => {
+    repo.saveDirtyWatchedAccounts({ high: ['csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
     const XLSX = await import('xlsx')
     const { EXPORT_DIRTY_COLUMNS, DIRTY_RAW_COLUMN_ORDER } = await import('../dirtyDataRepository.js')
 
@@ -408,9 +419,9 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     // 线下改状态：as-1 待清理→已清理（结果类，待清理行可收）；as-3 待评估→待清理（评估类）
     const wbBack = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wbBack, XLSX.utils.json_to_sheet([
-      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-1', resname: 'Subnet_as-1', user_name: 'assess_user', user_id: 'U1', 状态: '已清理' },
-      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-3', resname: 'Subnet_as-3', user_name: 'assess_user', user_id: 'U1', 状态: '待清理' },
-      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-2', resname: 'Subnet_as-2', user_name: 'assess_user', user_id: 'U1', 状态: '待清理' }, // 终态行 → 跳过
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-1', resname: 'Subnet_as-1', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', 状态: '已清理' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-3', resname: 'Subnet_as-3', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', 状态: '待清理' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-2', resname: 'Subnet_as-2', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', 状态: '待清理' }, // 终态行 → 跳过
     ]), 'data')
     const backB64 = XLSX.write(wbBack, { type: 'buffer', bookType: 'xlsx' }).toString('base64')
     const rBack = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(editorToken), payload: { fileBase64: backB64, filename: 'roundtrip.xlsx' } })
@@ -431,7 +442,7 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     // ---- Part 3：防改判（待清理行收评估类 → 跳过）----
     const wbAgain = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wbAgain, XLSX.utils.json_to_sheet([
-      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-3', resname: 'Subnet_as-3', user_name: 'assess_user', user_id: 'U1', 状态: '不予清理' },
+      { pool_id: 'CIDC-RP-45', group: '2', type: '网络', main_type: '网络', resid: 'as-3', resname: 'Subnet_as-3', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', 状态: '不予清理' },
     ]), 'data')
     const rAgain = await app.inject({ method: 'POST', url: '/api/dirty-data/assess-import', headers: auth(editorToken), payload: { fileBase64: XLSX.write(wbAgain, { type: 'buffer', bookType: 'xlsx' }).toString('base64'), filename: 'flip.xlsx' } })
     expect(rAgain.json()).toMatchObject({ updated: 0, skipped: 1 })

@@ -232,6 +232,10 @@ export async function runDirtyDataEmailIngestion(options = {}) {
   const messages = await fetchEmailsSince(config, since)
   let totalInserted = 0
   let totalSkipped = 0
+  // 关注账号过滤聚合（12-12 拍板 A+回显）：拉取结果带过滤计数与清单外账号名单
+  let totalFiltered = 0
+  /** @type {Map<string, number>} */
+  const filteredAccounts = new Map()
   let matchedMails = 0
   /** @type {string[]} */
   const errors = []
@@ -254,6 +258,10 @@ export async function runDirtyDataEmailIngestion(options = {}) {
       })
       totalInserted += res.inserted
       totalSkipped += res.skipped
+      totalFiltered += res.filtered || 0
+      for (const fa of res.filteredAccounts || []) {
+        filteredAccounts.set(fa.account, (filteredAccounts.get(fa.account) || 0) + fa.count)
+      }
     } catch (err) {
       errors.push(`邮件处理失败 ${parsedSubject}: ${err instanceof Error ? err.message : String(err)}`)
     }
@@ -283,7 +291,8 @@ export async function runDirtyDataEmailIngestion(options = {}) {
     }
   }
 
-  return { matchedMails, totalInserted, totalSkipped, errors }
+  const filteredAccountList = [...filteredAccounts.entries()].sort((a, b) => b[1] - a[1]).map(([account, count]) => ({ account, count }))
+  return { matchedMails, totalInserted, totalSkipped, totalFiltered, filteredAccounts: filteredAccountList, errors }
 }
 
 /** 只解析主题（避免全量 MIME 解析两次）。 @param {{ raw: string }} message */

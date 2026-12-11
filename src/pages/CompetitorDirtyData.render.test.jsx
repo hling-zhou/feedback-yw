@@ -284,4 +284,17 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(exportBlock).toContain('URL.revokeObjectURL')
     expect(exportBlock).toContain('getStoredToken')
   })
+
+  it('源码契约⑮关注账号过滤回显（12-12 拍板 A+回显）：拉取/导入提示语带过滤数与清单外账号数', () => {
+    // 拉取提示：totalFiltered 回显 + filteredAccounts 名单长度
+    const fetchBlock = src.slice(src.indexOf('const doFetch'), src.indexOf('const doImport'))
+    expect(fetchBlock).toContain('data?.totalFiltered')
+    expect(fetchBlock).toContain('关注账号过滤 ${data.totalFiltered} 条')
+    expect(fetchBlock).toContain('data.filteredAccounts?.length || 0')
+    // 导入提示：filtered 回显（doImport 在文件尾部，取到末尾）
+    const importBlock = src.slice(src.indexOf('const doImport'))
+    expect(importBlock).toContain('data?.filtered')
+    expect(importBlock).toContain('关注账号过滤 ${data.filtered} 条')
+    expect(importBlock).toContain('data.filteredAccounts?.length || 0')
+  })
 })

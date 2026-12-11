@@ -137,6 +137,7 @@ ignored/cleaned/uncleanable ──(admin reset)──▶ pending   [仅此回边
 - 推送时间 pushed_at = 入库时刻（后推送显示在前面 → 排序键 pushed_at DESC, id DESC）。
 - "最新数据时间"= MAX(pushed_at)，精确到秒展示。
 - 去重语义（12-10 A′）：INSERT OR IGNORE(dedup_key)——同键记录不重复插入；命中已有行时 reason/resource_create_time/user_id+user_name 字段级时效合并（空不覆盖、有值覆盖），raw_json 保首次档案。同推送内与历史跨推送重复都不导入，与需求"不重复导入"一致。
+- **关注账号过滤器（12-12 拍板 A+回显）**：`insertDirtyRecords` 按 watched 清单（meta `competitor_dirty_watched_accounts_v1`，部署端为准）过滤——user_name 不在 high/medium/low 任一组的记录**不入库**；三通道（邮件拉取/Excel 导入/后台种子）共用同一过滤入口。默认开启（`filterByWatched !== false`），测试种子可显式关。**回显不静默**：insert 返回 `filtered`（条数）+ `filteredAccounts`（账号→行数名单）；邮件链路聚合为 `totalFiltered` + `filteredAccounts`；前端拉取/导入提示语带「关注账号过滤 N 条（清单外 M 个账号）」。
 
 ## 4. 前端设计（/competitor-dirty）
 
@@ -214,6 +215,7 @@ is_* / *_used / *_create_time 三元组取值语义见上表 3a/3b 行（四态�
 - **优先级动态计算**：关注账号配置改动对存量记录即时生效（无快照列），避免配置变更触发重跑。
 - **云组网 tab 数据少**（样例仅 1 条）：tab 保留，空态照常。
 - **reason 为空**：列表原样显示空（不做"无"填充——字段原样语义）。
+- **关注账号过滤器只拦新入库**（12-12 拍板）：历史存量行不受影响（过滤器在 insert 通道，不回溯清表）；清单收窄后，清单外旧记录仍在列表可见。如需清掉存量，走 admin 一键清空 + 重新拉取（数据源邮件可重放）。
 - **导出→线下改状态→回导闭环（12-10 拍板）**：导出表「状态」列（页面五态同词）可线下直改后经 assess-import 回导——待清理→仅评估段；不予清理→评估出口即终态；已清理/无法清理→两段一次写全。保护：终态行导入不翻案（与页面同规则，reset 是 admin 唯一回边）；待清理行拒收评估类值（防改判）；未评估行四类全收。无状态列/值不识回落「是否清理」老路（12-09 BCOP 形态一行不动）。
 - **脱敏**：本页数据为内部测试账号/资源，无客户敏感信息（customer_name 为内部组织名），暂不接入脱敏管道；如后续接入真实客户数据再立项。
 - **授权码**：页面配置，GET 永不回明文（脱敏 `****`），POST 传空=不变更。

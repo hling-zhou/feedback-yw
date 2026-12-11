@@ -119,12 +119,12 @@ describe.skipIf(!sqliteAvailable)('dirtyDataEmailIngestion', () => {
     const xlsxBuf = await buildXlsxBuffer([
       {
         pool_id: 'CIDC-RP-45', resid: 'chain-1', type: '网络', main_type: '网络', resname: 'S1',
-        user_name: 'chain_user', user_id: 'CIDC-U-9', reason: '链路', pool_name: '广西-南宁3', region: '省级',
+        user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'CIDC-U-9', reason: '链路', pool_name: '广西-南宁3', region: '省级',
         bcop_openstack_create_time: '2026-11-30 13:38:47',
       },
       {
         pool_id: 'CIDC-RP-45', resid: 'chain-1', type: '网络', main_type: '网络', resname: 'S1',
-        user_name: 'chain_user', user_id: 'CIDC-U-9', reason: '链路', pool_name: '广西-南宁3', region: '省级',
+        user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'CIDC-U-9', reason: '链路', pool_name: '广西-南宁3', region: '省级',
         bcop_openstack_create_time: '2026-11-30 13:38:47',
       },
     ])
@@ -181,7 +181,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataEmailIngestion', () => {
     const today = new Date()
     const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)
     const xlsxBuf = await buildXlsxBuffer([
-      { pool_id: 'P1', resid: 'y-1', type: '网络', main_type: '网络', resname: 'Y1', user_name: 'yu', user_id: 'U1', reason: 'y' },
+      { pool_id: 'P1', resid: 'y-1', type: '网络', main_type: '网络', resname: 'Y1', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', reason: 'y' },
     ])
     const yMail = buildMimeWithAttachment('竞品账号不一致数据-昨日', xlsxBuf, yesterday)
 

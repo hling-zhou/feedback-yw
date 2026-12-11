@@ -260,7 +260,11 @@ function isBlankReason(v) {
  *   新有值 = 更新巡检判定（旧空值被补上）；新空值不冲掉已有值（`;` 不覆盖「已删除」）。
  *   raw_json 不更新（保首次导入档案）。返回 { inserted, skipped, merged, dedupKeys }。
  * @param {DirtyRecordInput[]} inputs
- * @param {{ pushedAt?: string, emailDate?: string, trigger?: string }} meta
+ * @param {{ pushedAt?: string, emailDate?: string, trigger?: string,
+ *           watched?: { high: string[], medium: string[], low: string[] },
+ *           filterByWatched?: boolean }} meta
+ * filterByWatched（12-12 拍板 A+回显）：默认 true——关注清单外账号记录不入库（白名单语义），
+ * 被过滤计数与账号名单随返回值回显（不静默）；显式传 false 关闭过滤。
  */
 export function insertDirtyRecords(inputs, meta = {}) {
   const db = getDb()
@@ -286,6 +290,29 @@ export function insertDirtyRecords(inputs, meta = {}) {
   /** 字段级时效合并（12-10 拍板）：新空 → 保旧（空不覆盖）；新有值 → 覆盖（含新旧都有值：最新巡检判定为准） */
   const pick = (oldVal, newVal, isBlank) => (isBlank(newVal) ? oldVal : newVal)
   const isBlankPlain = (v) => String(v ?? '').trim() === ''
+  // 关注账号过滤器（12-12 拍板 A+回显）：清单外账号记录不入库（白名单语义）；
+  // 被过滤行计数 + 清单外账号名单回显（不静默——上游新账号发数据可见，手动补清单可恢复）。
+  const watched = meta.watched || readDirtyWatchedAccounts()
+  const allowNames = new Set([...watched.high, ...watched.medium, ...watched.low])
+  const filterEnabled = meta.filterByWatched !== false
+  let filtered = 0
+  const filteredAccounts = new Map() // user_name → 行数
+  const acceptedInputs = []
+  if (filterEnabled) {
+    for (const input of inputs) {
+      const name = norm(input.userName)
+      if (name && !allowNames.has(name)) {
+        filtered += 1
+        filteredAccounts.set(name, (filteredAccounts.get(name) || 0) + 1)
+        continue
+      }
+      acceptedInputs.push(input)
+    }
+  } else {
+    acceptedInputs.push(...inputs)
+  }
+  const filteredAccountList = [...filteredAccounts.entries()].map(([account, count]) => ({ account, count }))
+  inputs = acceptedInputs
   let inserted = 0
   let skipped = 0
   let merged = 0
@@ -334,7 +361,7 @@ export function insertDirtyRecords(inputs, meta = {}) {
     }
     skipped += 1
   }
-  return { inserted, skipped, merged, total: inputs.length, dedupKeys }
+  return { inserted, skipped, merged, filtered, filteredAccounts: filteredAccountList, total: inputs.length + filtered, dedupKeys }
 }
 
 /**

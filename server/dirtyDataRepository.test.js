@@ -44,7 +44,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     const { initBusinessSchema } = await import('./businessDb.js')
     const { insertDirtyRecords } = await import('./dirtyDataRepository.js')
     initBusinessSchema()
-    const res = insertDirtyRecords([makeInput({ resid: 'dup-init-1' })])
+    const res = insertDirtyRecords([makeInput({ resid: 'dup-init-1' })], { filterByWatched: false })
     expect(res.inserted).toBe(1)
     initBusinessSchema()
     initBusinessSchema()
@@ -89,27 +89,27 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
   it('去重导入 A′（12-10 拍板）：同键命中跳过 + 字段级时效合并「空不覆盖、有值覆盖」', async () => {
     const { insertDirtyRecords, listDirtyRecords } = await import('./dirtyDataRepository.js')
     // 场景 1：首行 reason 空 → 次行 reason 有值 → 命中合并，值被补上
-    insertDirtyRecords([makeInput({ resid: 'm1', reason: '' })])
-    const r2 = insertDirtyRecords([makeInput({ resid: 'm1', reason: '已删除' })])
+    insertDirtyRecords([makeInput({ resid: 'm1', reason: '' })], { filterByWatched: false })
+    const r2 = insertDirtyRecords([makeInput({ resid: 'm1', reason: '已删除' })], { filterByWatched: false })
     expect(r2.inserted).toBe(0)
     expect(r2.skipped).toBe(1)
     expect(r2.merged).toBe(1)
     // 场景 2：已有 reason「已删除」→ 新行 `;`（纯分号=无原因）→ 空不覆盖
-    const r3 = insertDirtyRecords([makeInput({ resid: 'm1', reason: ';' })])
+    const r3 = insertDirtyRecords([makeInput({ resid: 'm1', reason: ';' })], { filterByWatched: false })
     expect(r3.merged).toBe(0)
     // 场景 3：有值覆盖有值——新巡检判定变更 → 行值更新为最新有值
-    const r4 = insertDirtyRecords([makeInput({ resid: 'm1', reason: 'evn_beier_resource不一致' })])
+    const r4 = insertDirtyRecords([makeInput({ resid: 'm1', reason: 'evn_beier_resource不一致' })], { filterByWatched: false })
     expect(r4.merged).toBe(1)
     const listed = listDirtyRecords({ pageSize: 200 })
     const row = listed.items.find((r) => r.resid === 'm1')
     expect(row.reason).toBe('evn_beier_resource不一致')
     // 场景 4：ct / user_id 同语义（hed3 双行根因：ct 一有一空；user_id 510 组空值漏采）
-    insertDirtyRecords([makeInput({ resid: 'm2', resourceCreateTime: '' })])
-    const rc = insertDirtyRecords([makeInput({ resid: 'm2', resourceCreateTime: '2026-12-06 10:00:00' })])
+    insertDirtyRecords([makeInput({ resid: 'm2', resourceCreateTime: '' })], { filterByWatched: false })
+    const rc = insertDirtyRecords([makeInput({ resid: 'm2', resourceCreateTime: '2026-12-06 10:00:00' })], { filterByWatched: false })
     expect(rc.merged).toBe(1)
     const row2 = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'm2')
     expect(row2.resource_create_time).toBe('2026-12-06 10:00:00')
-    const ru = insertDirtyRecords([makeInput({ resid: 'm2', userId: 'CIDC-U-new1' })])
+    const ru = insertDirtyRecords([makeInput({ resid: 'm2', userId: 'CIDC-U-new1' })], { filterByWatched: false })
     expect(ru.merged).toBe(1)
     const row3 = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'm2')
     expect(row3.user_id).toBe('CIDC-U-new1')
@@ -119,7 +119,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
 
   it('两段式状态机（12-09）：未评估反馈 null → 评估 include → 结果三态；非 pending 再改 null', async () => {
     const { insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus, listDirtyRecords } = await import('./dirtyDataRepository.js')
-    const ins = insertDirtyRecords([makeInput({ resid: 'st-1', reason: 'st' })])
+    const ins = insertDirtyRecords([makeInput({ resid: 'st-1', reason: 'st' })], { filterByWatched: false })
     const id = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'st-1').id
     // 未评估直接反馈 → null（路由层 409）
     expect(markDirtyRecordStatus(id, 'cleaned', 'alice')).toBeNull()
@@ -142,7 +142,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
 
   it('评估出口即终态（12-09）：ignore → status=ignored；admin reset：唯一回边清评估段；pending 行 reset 无效果', async () => {
     const { insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus, resetDirtyRecordToPending, listDirtyRecords } = await import('./dirtyDataRepository.js')
-    insertDirtyRecords([makeInput({ resid: 'rs-1', reason: 'rs' })])
+    insertDirtyRecords([makeInput({ resid: 'rs-1', reason: 'rs' })], { filterByWatched: false })
     const id = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'rs-1').id
     expect(resetDirtyRecordToPending(id)).toBeNull() // pending 非 pending 条件不满足
     // 评估 ignore（备注由路由层必填校验，repository 直收）→ 直达终态 ignored
@@ -181,7 +181,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     insertDirtyRecords([
       makeInput({ resid: 'pm-vpc', reason: 'pm1', mainType: '网络', raw: { ...makeRaw('pm-vpc'), user_create_time: '2024-01-01 00:00:00' } }),
       makeInput({ resid: 'pm-unk', reason: 'pm2', mainType: '全新type' }),
-    ])
+    ], { filterByWatched: false })
     const vpc = listDirtyRecords({ product: '虚拟私有云', pageSize: 200 })
     expect(vpc.items.some((r) => r.resid === 'pm-vpc')).toBe(true)
     expect(vpc.items.some((r) => r.resid === 'pm-unk')).toBe(false)
@@ -209,8 +209,8 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
       { ...makeInput({ resid: 'sx-1', reason: 'sx1', userName: 'stat_h', mainType: '网络' }), },
       { ...makeInput({ resid: 'sx-2', reason: 'sx2', userName: 'stat_m', mainType: '专线' }) },
       { ...makeInput({ resid: 'sx-3', reason: 'sx3', userName: 'stat_l', mainType: '共享带宽' }) },
-    ], { pushedAt: todayIso })
-    insertDirtyRecords([makeInput({ resid: 'sx-old', reason: 'sxold', userName: 'stat_l', mainType: '网络' })], { pushedAt: oldIso })
+    ], { pushedAt: todayIso, filterByWatched: false })
+    insertDirtyRecords([makeInput({ resid: 'sx-old', reason: 'sxold', userName: 'stat_l', mainType: '网络' })], { pushedAt: oldIso, filterByWatched: false })
 
     // 今日一条：评估纳入 → 已清理（12-09 两段式：结果反馈前须评估）
     const id2 = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'sx-2').id
@@ -243,6 +243,31 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     expect(readDirtyReportConfig()).toEqual({ enabled: true, groupIds: ['g1'], channelId: 'ch1', includeQuiet: false })
     expect(readDirtyLatestPushedAt()).toBeTruthy()
   })
+
+  it('关注账号过滤器（12-12 拍板 A+回显）：清单外不入库 + filtered/filteredAccounts 回显 + 默认开启可关', async () => {
+    const { insertDirtyRecords, listDirtyRecords, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
+    // 清单只留 high 内一个账号
+    saveDirtyWatchedAccounts({ high: ['csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
+    // 2 条清单内 + 2 条清单外（不同账号各 1 条）
+    const res = insertDirtyRecords([
+      makeInput({ resid: 'wf-1' }),
+      makeInput({ resid: 'wf-2' }),
+      makeInput({ resid: 'wf-3', userName: 'outside_a' }),
+      makeInput({ resid: 'wf-4', userName: 'outside_b' }),
+    ])
+    expect(res.inserted).toBe(2)
+    expect(res.filtered).toBe(2)
+    expect(res.filteredAccounts).toEqual([{ account: 'outside_a', count: 1 }, { account: 'outside_b', count: 1 }])
+    // 清单外记录确实没入库
+    const listed = listDirtyRecords({ pageSize: 200 })
+    expect(listed.items.some((r) => r.resid === 'wf-3' || r.resid === 'wf-4')).toBe(false)
+    expect(listed.items.filter((r) => r.resid.startsWith('wf-')).length).toBe(2)
+    // filterByWatched:false 关闭过滤——清单外也入库
+    const res2 = insertDirtyRecords([makeInput({ resid: 'wf-5', userName: 'outside_c' })], { filterByWatched: false })
+    expect(res2.inserted).toBe(1)
+    expect(res2.filtered).toBe(0)
+    expect(listDirtyRecords({ pageSize: 200 }).items.some((r) => r.resid === 'wf-5')).toBe(true)
+  })
 })
 
 /** @returns {import('./dirtyDataRepository.js').DirtyRecordInput} */
@@ -256,7 +281,7 @@ function makeInput(overrides = {}) {
     resid,
     resname: `Subnet_${resid}`,
     reason: overrides.reason ?? '',
-    userName: overrides.userName || 'zlb_xmz_test_zhangyu01',
+    userName: overrides.userName || 'csb_zhuanxiang_test_yuyun2', // 默认关注清单 high 内账号（12-12 过滤器上线后存量用例语义不变）
     userId: overrides.userId || 'CIDC-U-9a8e',
     resourceCreateTime: overrides.resourceCreateTime || '2026-11-30 13:38:47',
     customerName: '中移苏研-测试组',
