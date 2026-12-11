@@ -323,12 +323,116 @@ export async function getTicketDetail(params, apiKey) {
  * }} params
  * @param {import('../apiKeyRepository.js').ApiKeyRecord | null} apiKey
  */
+/** 解析 importMonth 参数 → { from, to } 月份范围（YYYY-MM，无效返回 null） */
+function resolveImportMonthRange(params) {
+  if (!params.importMonth) return null
+  const m = String(params.importMonth).slice(0, 7)
+  if (!/^\d{4}-\d{2}$/.test(m)) return null
+  return { from: m, to: m }
+}
+
+/**
+ * get_post_use_ratings 无内存过滤参数时的 SQL fast-path（12-12 性能修复）。
+ * stats 走 json_extract 聚合（0 行传输），分页走 SQL 窗（LIMIT/OFFSET 只拉当页）。
+ * 排序键与既有内存路径一致（import_month DESC, id ASC——idx_records_source_month
+ * 复合索引形态，深页免全窗排序），页内容与全量路径对拍等价（12-12 探针实证）。
+ * SQL 无用户输入拼接：月份范围经 /^\d{4}-\d{2}$/ 白名单校验后以参数传入。
+ *
+ * @param {{ importMonth?: string }} params
+ * @param {{ limit: number, offset: number, opts: ReturnType<typeof resolveDesensitizeOptions>, importMonth: { from: string, to: string } | null }} ctx
+ */
+function getPostUseRatingsSqlFastPath(params, ctx) {
+  const db = getDb()
+  const { limit, offset, opts, importMonth } = ctx
+
+  const monthWhere = importMonth ? ' AND import_month >= ? AND import_month <= ?' : ''
+  /** @type {unknown[]} */
+  const monthParams = importMonth ? [importMonth.from, importMonth.to] : []
+
+  // stats 聚合：有效分的 avgScore/低分/分布一次 GROUP BY 全出（score 值域小）。
+  // 注意 total 语义分层（对齐既有内存路径）：外层 total = 匹配条数（含 ratingScore
+  // 为 null 的记录），stats.total = 有效分条数——旧路径两者本就不等（2026-08
+  // 实测 24847 vs 24756，91 条 null 分记录），fast-path 须保同语义。
+  const distRows = db.prepare(`
+    SELECT CAST(json_extract(payload, '$.ratingScore') AS TEXT) AS score, COUNT(*) AS n
+    FROM records
+    WHERE data_source_type = 'post_use_rating' AND json_extract(payload, '$.ratingScore') IS NOT NULL${monthWhere}
+    GROUP BY score`).all(...monthParams)
+
+  let validScoreTotal = 0
+  let sum = 0
+  let lowScoreCount = 0
+  /** @type {Record<string, number>} */
+  const distribution = {}
+  for (const row of distRows) {
+    const n = Number(row.n)
+    const s = Number(row.score)
+    validScoreTotal += n
+    sum += s * n
+    if (Number.isFinite(s) && s <= 7) lowScoreCount += n
+    distribution[String(row.score)] = n
+  }
+  const avgScore = validScoreTotal ? Math.round((sum / validScoreTotal) * 100) / 100 : 0
+
+  // 外层 total = 匹配条数（含 null 分记录，对齐旧路径 records.length 语义）
+  const { matchedTotal } = db.prepare(`
+    SELECT COUNT(*) AS matchedTotal
+    FROM records
+    WHERE data_source_type = 'post_use_rating'${monthWhere}`).get(...monthParams)
+
+  // 分页窗：排序键与内存路径一致，窗内逐条 parse + 投影（≤ MAX_LIMIT 条）
+  const rows = db.prepare(`
+    SELECT payload FROM records
+    WHERE data_source_type = 'post_use_rating'${monthWhere}
+    ORDER BY import_month DESC, id ASC
+    LIMIT ? OFFSET ?`).all(...monthParams, limit, offset)
+
+  const items = rows.map((row) => {
+    const r = JSON.parse(row.payload)
+    return {
+      id: r.id || '',
+      importMonth: r.importMonth || '',
+      product: r.product || r.productName || '',
+      createdAt: r.createdAt || '',
+      channel: r.channel || '',
+      ratingScore: r.ratingScore ?? null,
+      customerName: desensitizeColumnValue(r.customerName, 'groupName', opts),
+      customerCode: desensitizeColumnValue(r.customerCode, 'groupCustomerCode', opts),
+      commentText: desensitizeText((r.commentText || r.rawText || '').slice(0, 500), opts),
+    }
+  })
+
+  return {
+    total: matchedTotal,
+    records: items,
+    stats: {
+      avgScore,
+      total: validScoreTotal,
+      lowScoreCount,
+      lowScoreRatio: validScoreTotal ? Math.round((lowScoreCount / validScoreTotal) * 1000) / 1000 : 0,
+      distribution,
+    },
+  }
+}
+
 export async function getPostUseRatings(params, apiKey) {
   const limit = clampLimit(params.limit)
   const offset = clampOffset(params.offset)
   const opts = resolveDesensitizeOptions(params.desensitize, apiKey)
 
-  // 不在 DB 层做 limit/offset，因为后续还有内存过滤（产品/客户/渠道/分数）
+  // 有内存过滤参数时（product/customerName/channel/minScore/maxScore 是 payload
+  // 字段的内存语义，DB 层无精确等价），保留既有全量路径；无过滤参数走 SQL
+  // fast-path：stats 聚合 + 分页窗在 DB 层完成（12-12 修复——原形态全量拉
+  // payload + JSON.parse：本地 5.7 万条 2.7s，生产 18 万条约 5.5s，其中
+  // stats 聚合仅 0.03s，瓶颈全在拉取+解析）。
+  const hasMemoryFilters = Boolean(
+    params.product || params.customerName || params.channel
+    || params.minScore != null || params.maxScore != null,
+  )
+  if (!hasMemoryFilters) {
+    return getPostUseRatingsSqlFastPath(params, { limit, offset, opts, importMonth: resolveImportMonthRange(params) })
+  }
+
   const query = {
     dataSourceType: 'post_use_rating',
     fields: 'list',
