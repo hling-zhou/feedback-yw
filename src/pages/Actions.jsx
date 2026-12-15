@@ -96,6 +96,7 @@ import ActionItemStatusTag from '../components/tags/ActionItemStatusTag.jsx'
 import ActionItemConflictModal from '../components/ActionItemConflictModal.jsx'
 import ActionItemCompositeFilter from '../components/actions/ActionItemCompositeFilter.jsx'
 import LinkedTicketsCell from '../components/actions/LinkedTicketsCell.jsx'
+import ImpactedProductsCell from '../components/actions/ImpactedProductsCell.jsx'
 import PostUseLinkedFeedbackCell from '../components/actions/PostUseLinkedFeedbackCell.jsx'
 import RequirementTicketsCell from '../components/actions/RequirementTicketsCell.jsx'
 import CopyableEllipsisCell from '../components/actions/CopyableEllipsisCell.jsx'
@@ -134,6 +135,7 @@ import {
   buildActionItemJourneyL1FilterOptions,
   buildActionItemProblemTypeFilterOptions,
 } from '../domain/actionItemDisplay.js'
+import { getAnalysisEnabledProducts } from '../lib/productCatalog/analysisScope.js'
 
 /** @typedef {import('../domain/actionItem.js').ActionItem} ActionItem */
 /** @typedef {import('../domain/actionItem.js').ActionItemStatus} ActionItemStatus */
@@ -172,9 +174,17 @@ function scheduleWarningClass(level) {
 const LINKED_FEEDBACK_HEADER_HINTS = {
   ticket: '关联的投诉/咨询工单：在工单详情「确立举措」处选择本举措后自动建立关联，点击工单号可跳转原单。',
   post_use: '关联的用后即评记录：产品部溯源与省代表回访中关联本举措的条数，悬停查看明细。',
-  api_patrol: '关联的失败请求 RequestID：在「API巡检 → 失败请求」抽屉确立本举措后，按失败组回填关联的请求标识。',
+  api_patrol: '巡检举措不挂工单；来源失败组见举措详情抽屉。',
 }
 const REQUIREMENT_TICKET_HEADER_HINT = `需求工单号：${REQUIREMENT_TICKET_FIELD_TIP}`
+
+/** 「影响产品」表头提示（12-14 需求2）：关联反馈实际覆盖的产品去重（与归属列对照） */
+const IMPACTED_PRODUCTS_HEADER_HINTS = {
+  ticket: '该举措关联的投诉/咨询工单实际覆盖的产品（去重），悬停查看每产品条数。',
+  post_use: '关联的用后即评溯源/回访记录覆盖的产品（去重），悬停查看每产品条数。',
+  api_patrol: '巡检举措不挂工单，无影响产品。',
+  observation: '该举措关联记录覆盖的产品（去重）；留观纯评价类证据无产品、不计入。',
+}
 
 /**
  * @param {Object} props
@@ -280,6 +290,10 @@ function ProductActionsTab() {
   )
   const [statsByProduct, setStatsByProduct] = useState(
     /** @type {import('../lib/actionItemClient.js').ActionItemProductStatusRow[]} */ ([]),
+  )
+  // 影响产品筛选选项：范围实存（stats 出口带出，当前范围内关联反馈实际覆盖的产品名去重清单）
+  const [impactedProductOptions, setImpactedProductOptions] = useState(
+    /** @type {{ label: string; value: string }[]} */ ([]),
   )
 
   const [insightPeriodId, setInsightPeriodId] = useState(
@@ -490,6 +504,18 @@ function ProductActionsTab() {
     [scopeItemsForFilters, catalogProductsForFilters],
   )
 
+  // 12-14 C0（拍板 #7）：添加举措弹窗产品下拉 = 两开关并集全量（enabled || analysisPostUseRating），
+  // 脱离筛选器「范围外+列表实存」收窄口径——shared_bw 这类仅开用后即评的产品也能作为
+  // 新建归属。口径与 ActionItemSelect/TicketTodoSelect 下拉同判据（「选得到的必然筛得到」）。
+  const addFormProductOptions = useMemo(
+    () =>
+      getAnalysisEnabledProducts(catalogProductsForFilters).map((product) => ({
+        value: product.key,
+        label: product.name,
+      })),
+    [catalogProductsForFilters],
+  )
+
   const productNameByKey = useMemo(() => {
     const map = buildProductNameByKeyMap()
     for (const option of productOptions) {
@@ -589,6 +615,10 @@ function ProductActionsTab() {
         })
       }
       setStatsByProduct(byProduct)
+      // 影响产品选项口径 = 范围实存：与 stats 同源（baseScopeQuery 范围），选得到的必然筛得到
+      setImpactedProductOptions(
+        (data.impactedProductNames || []).map((name) => ({ label: name, value: name })),
+      )
     } catch (err) {
       console.warn('[Actions] 加载统计失败:', err)
       message.warning(err instanceof Error ? err.message : '加载统计失败')
@@ -661,7 +691,7 @@ function ProductActionsTab() {
     setExporting(true)
     try {
       const statsData = await getActionItemStats(effectiveQuery)
-      const exported = await exportActionItemsWithQuery({
+      const { exported, degradedImpactedCount } = await exportActionItemsWithQuery({
         query: effectiveQuery,
         statsByProduct: statsData.byProduct?.length ? statsData.byProduct : undefined,
         periodTicketIdSet: periodTicketIdSet,
@@ -673,6 +703,12 @@ function ProductActionsTab() {
         bySource: scope === 'all_sources',
       })
       message.success(`已导出 ${exported} 条举措（${scope === 'all_sources' ? '按来源分表' : '分产品统计 + 举措清单'}）`)
+      // 修正⑤（12-14 拍板「逐条拉 + 如实降级」）：post_use 影响产品取数失败行如实提示，禁静默
+      if (degradedImpactedCount > 0) {
+        message.warning(
+          `${degradedImpactedCount} 条用后即评举措的「影响产品」因接口失败降级为 —，请对照页面悬停核对`,
+        )
+      }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '导出失败')
     } finally {
@@ -1176,9 +1212,10 @@ function ProductActionsTab() {
 
   const columns = [
     {
-      title: '产品名称',
+      // 12-14 拍板：影响产品列上线后与归属列形成「落地对象 vs 实际影响」对照，归属列更名（原「产品名称」）
+      title: '产品（落地对象）',
       dataIndex: 'productName',
-      width: 100,
+      width: 130,
       fixed: 'left',
       render: (_, record) => resolveActionItemProductDisplayName(record, productNameByKey) || '—',
     },
@@ -1205,6 +1242,24 @@ function ProductActionsTab() {
             </Tooltip>
           ) : null}
         </span>
+      ),
+    },
+    {
+      // 12-14 需求2：影响产品 = 关联反馈实际覆盖产品（与归属列「落地对象」形成对照）。
+      // 取数走 resolveLinkedTicketIds 同 resolver（修正①）+ 11-07 双读；api_patrol 恒 —。
+      title: <ColumnTitleWithHint title="影响产品" hint={IMPACTED_PRODUCTS_HEADER_HINTS[actionSource]} />,
+      key: 'impactedProducts',
+      width: 96,
+      ellipsis: true,
+      render: (_, record) => (
+        <div onClick={(event) => event.stopPropagation()}>
+          <ImpactedProductsCell
+            record={record}
+            source={actionSource}
+            linkedTicketIds={resolveLinkedTicketIds(record)}
+            feedbackByTicketId={feedbackByTicketId}
+          />
+        </div>
       ),
     },
     {
@@ -1439,6 +1494,8 @@ function ProductActionsTab() {
         value={actionSource}
         onChange={(value) => {
           setActionSource(/** @type {'ticket' | 'post_use' | 'api_patrol'} */ (value))
+          // 切档清空复合筛选（12-15 拍板）：周期筛选/时间范围属页头范围维度，保留
+          setFilters(clearAllActionItemFilters())
           setPage(1)
         }}
         options={ACTION_SOURCE_SEGMENTS}
@@ -1523,6 +1580,7 @@ function ProductActionsTab() {
             statusOptions: FILTER_STATUS_OPTIONS,
             problemTypeOptions,
             journeyL1Options,
+            impactedProductOptions,
             productNameByKey,
           }}
         />
@@ -1578,7 +1636,7 @@ function ProductActionsTab() {
             <Select placeholder="选择举措归属档位" options={ACTION_SOURCE_SELECT_OPTIONS} />
           </Form.Item>
           <Form.Item name="productKey" label="产品">
-            <Select allowClear placeholder="可选" options={productOptions} />
+            <Select allowClear placeholder="可选" options={addFormProductOptions} />
           </Form.Item>
           <Form.Item
             name="content"

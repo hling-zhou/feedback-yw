@@ -44,11 +44,21 @@ describe('Actions page tabs', () => {
     expect(source).not.toContain("title: '最近更新时间'")
     expect(source).not.toContain("title: '最近更新人员'")
     expect(source).toContain("title: '最近更新'")
-    // 保留的核心列
-    expect(source).toContain("title: '产品名称'")
+    // 保留的核心列（12-14 更名：产品名称 → 产品（落地对象），影响产品列上线的伴生调整）
+    expect(source).toContain("title: '产品（落地对象）'")
+    expect(source).not.toContain("title: '产品名称'")
     expect(source).toContain("title: '问题'")
     expect(source).toContain("title: '举措'")
     expect(source).toContain("title: '状态'")
+    // 12-14 需求2：影响产品列插在「举措」与「关联反馈」之间（列序断言防错位回潮）
+    expect(source).toContain('title="影响产品"')
+    const actionColIdx = source.indexOf("title: '举措'")
+    const impactedColIdx = source.indexOf('title="影响产品"')
+    const linkedColIdx = source.indexOf('title="关联反馈"')
+    expect(impactedColIdx).toBeGreaterThan(actionColIdx)
+    expect(impactedColIdx).toBeLessThan(linkedColIdx)
+    // 影响产品 cell 必须走 resolveLinkedTicketIds 同 resolver（修正①：与关联反馈列周期口径同源）
+    expect(source).toContain('linkedTicketIds={resolveLinkedTicketIds(record)}')
   })
 })
 
@@ -83,5 +93,60 @@ describe('工单详情抽屉叠加语义守卫（2026-11-04 关闭详情后举�
     expect(body).not.toContain('setEditing(null)')
     // 叠加语义必须保留：打开工单详情
     expect(body).toContain('setSelectedDirect(record)')
+  })
+})
+
+describe('关联反馈表头 hint 口径（12-14 E6：巡检档不挂工单语义）', () => {
+  const source = fs.readFileSync(new URL('./Actions.jsx', import.meta.url), 'utf8')
+
+  it('api_patrol 档 hint 为「来源失败组见举措详情抽屉」，旧 RequestID 回填话术不得回潮', () => {
+    expect(source).toContain("api_patrol: '巡检举措不挂工单；来源失败组见举措详情抽屉。'")
+    // 旧话术把「关联反馈」误导成 RequestID 回填，与 E4 抽屉分区（来源失败组）口径冲突
+    expect(source).not.toContain('按失败组回填关联的请求标识')
+    expect(source).not.toContain('关联的失败请求 RequestID')
+  })
+})
+
+describe('复合筛选影响产品接线（12-15 需求6：改名 + 新增筛选）', () => {
+  const source = fs.readFileSync(new URL('./Actions.jsx', import.meta.url), 'utf8')
+  const filterModelSource = fs.readFileSync(
+    new URL('../lib/actionItemFilterModel.js', import.meta.url),
+    'utf8',
+  )
+  const compositeFilterSource = fs.readFileSync(
+    new URL('../components/actions/ActionItemCompositeFilter.jsx', import.meta.url),
+    'utf8',
+  )
+
+  it('「产品」筛选 label 改名「产品（落地对象）」，旧裸「产品」label 禁回潮', () => {
+    expect(filterModelSource).toContain("productKeys: '产品（落地对象）'")
+    expect(filterModelSource).toContain("impactedProductName: '影响产品'")
+    // 旧 label 回潮即红：裸「产品」与落地对象/影响产品口径混淆
+    expect(filterModelSource).not.toContain("productKeys: '产品'")
+    // 归组口径：影响产品属「关联」组（关联反馈的属性），落地对象属「举措」组
+    expect(filterModelSource).toContain("keys: ['ticketId', 'impactedProductName']")
+  })
+
+  it('影响产品选项 = stats 出口范围实存（loadStats 消费 → options 透传）', () => {
+    // loadStats 消费 impactedProductNames 建 options
+    expect(source).toContain('setImpactedProductOptions(')
+    expect(source).toContain('data.impactedProductNames')
+    // 复合筛选组件透传
+    expect(source).toContain('impactedProductOptions,')
+    // 空态占位文案同步新口径
+    expect(compositeFilterSource).toContain(
+      '选择属性筛选（产品（落地对象）、影响产品、状态、关联工单…）',
+    )
+    expect(compositeFilterSource).not.toContain('选择属性筛选（产品、状态、关联工单…）')
+  })
+
+  it('切档清空复合筛选（12-15 拍板），周期筛选/时间范围保留', () => {
+    // Segmented onChange 内必须有 setFilters(clearAllActionItemFilters())
+    const segmentedStart = source.indexOf('<Segmented')
+    expect(segmentedStart).toBeGreaterThanOrEqual(0)
+    const segmentedEnd = source.indexOf('options={ACTION_SOURCE_SEGMENTS}', segmentedStart)
+    expect(segmentedEnd).toBeGreaterThan(segmentedStart)
+    const segmentedBlock = source.slice(segmentedStart, segmentedEnd)
+    expect(segmentedBlock).toContain('setFilters(clearAllActionItemFilters())')
   })
 })

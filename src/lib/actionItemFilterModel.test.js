@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   actionItemFiltersToListQuery,
   buildActionItemProductFilterOptions,
+  clearActionItemFilterKey,
   countActiveActionItemFilters,
   createEmptyActionItemFilters,
   formatActionItemFilterChipLabel,
@@ -9,19 +10,22 @@ import {
 } from './actionItemFilterModel.js'
 import {
   buildActionItemFilterPatchFromDraft,
+  getActionItemFilterEditorKind,
   isActionItemFilterDraftValid,
+  readActionItemFilterDraftValue,
 } from './actionItemFilterEditors.js'
 
 describe('actionItemFilterModel', () => {
   it('lists active chip keys and formats labels', () => {
-    const values = {
+    // 12-15 需求6：新键 impactedProductName 加入后，statuses 字面量需显式 ActionItemStatus[] 标注
+    const values = /** @type {import('./actionItemFilterModel.js').ActionItemFilterValues} */ ({
       ...createEmptyActionItemFilters(),
       productKeys: ['vpc', 'eip'],
-      statuses: ['pending_evaluation'],
+      statuses: /** @type {import('./actionItemFilterModel.js').ActionItemStatus[]} */ (['pending_evaluation']),
       ticketId: 'T-001',
       problemType: '故障',
       journeyL1: '使用',
-    }
+    })
     // 「数据来源」筛选项已删（11-24 拍板：档位入口单源=Segmented tab，列表筛选不再重复档维度）
     expect(listActiveActionItemFilterChipKeys(values)).toEqual([
       'ticketId',
@@ -134,5 +138,100 @@ describe('actionItemFilterEditors', () => {
     ).toEqual({
       statuses: ['pending_evaluation', 'in_progress'],
     })
+  })
+})
+
+describe('painPoint 全链（12-14 需求4：问题模糊筛选）', () => {
+  /** @type {import('./actionItemFilterModel.js').ActionItemFilterValues} */
+  const base = createEmptyActionItemFilters()
+
+  it('editor kind 为 text、draft 读写与校验', () => {
+    expect(getActionItemFilterEditorKind('painPoint')).toBe('text')
+    const withPain = { ...base, painPoint: '带宽不足' }
+    expect(readActionItemFilterDraftValue('painPoint', withPain)).toBe('带宽不足')
+    expect(buildActionItemFilterPatchFromDraft('painPoint', '  带宽  ')).toEqual({
+      painPoint: '带宽',
+    })
+    expect(isActionItemFilterDraftValid('painPoint', '带宽')).toBe(true)
+    expect(isActionItemFilterDraftValid('painPoint', '   ')).toBe(false)
+  })
+
+  it('chip 激活、label、clear 与 listQuery 透传', () => {
+    const values = { ...base, painPoint: '带宽不足' }
+    expect(listActiveActionItemFilterChipKeys(values)).toEqual(['painPoint'])
+    expect(countActiveActionItemFilters(values)).toBe(1)
+    expect(formatActionItemFilterChipLabel('painPoint', values)).toBe('带宽不足')
+    const cleared = clearActionItemFilterKey('painPoint', values)
+    expect(cleared.painPoint).toBe('')
+    expect(listActiveActionItemFilterChipKeys(cleared)).toEqual([])
+    expect(actionItemFiltersToListQuery(values)).toEqual({
+      painPoint: '带宽不足',
+    })
+    expect(actionItemFiltersToListQuery(base)).toEqual({})
+  })
+})
+
+describe('impactedProductName 全链（12-15 需求6：影响产品筛选）', () => {
+  /** @type {import('./actionItemFilterModel.js').ActionItemFilterValues} */
+  const base = createEmptyActionItemFilters()
+
+  it('editor kind 为 enum、draft 读写与校验', () => {
+    expect(getActionItemFilterEditorKind('impactedProductName')).toBe('enum')
+    const withImpacted = { ...base, impactedProductName: '弹性IP' }
+    expect(readActionItemFilterDraftValue('impactedProductName', withImpacted)).toBe('弹性IP')
+    expect(buildActionItemFilterPatchFromDraft('impactedProductName', '  弹性IP  ')).toEqual({
+      impactedProductName: '弹性IP',
+    })
+    expect(isActionItemFilterDraftValid('impactedProductName', '弹性IP')).toBe(true)
+    expect(isActionItemFilterDraftValid('impactedProductName', '')).toBe(false)
+    expect(isActionItemFilterDraftValid('impactedProductName', null)).toBe(false)
+  })
+
+  it('chip 激活顺序（「关联」组）、label、clear 与 listQuery 透传', () => {
+    const values = /** @type {import('./actionItemFilterModel.js').ActionItemFilterValues} */ ({
+      ...base,
+      ticketId: 'T-100',
+      impactedProductName: '弹性IP',
+      productKeys: ['vpc'],
+      statuses: /** @type {import('./actionItemFilterModel.js').ActionItemStatus[]} */ (['in_progress']),
+    })
+    // 「影响产品」归「关联」组（与关联工单并列），chip 顺序 = ticketId → impactedProductName → productKeys → statuses
+    expect(listActiveActionItemFilterChipKeys(values)).toEqual([
+      'ticketId',
+      'impactedProductName',
+      'productKeys',
+      'statuses',
+    ])
+    expect(countActiveActionItemFilters(values)).toBe(4)
+    expect(formatActionItemFilterChipLabel('impactedProductName', values)).toBe('弹性IP')
+    const cleared = clearActionItemFilterKey('impactedProductName', values)
+    expect(cleared.impactedProductName).toBe('')
+    expect(listActiveActionItemFilterChipKeys(cleared)).toEqual([
+      'ticketId',
+      'productKeys',
+      'statuses',
+    ])
+    expect(actionItemFiltersToListQuery(values)).toEqual({
+      ticketId: 'T-100',
+      impactedProductName: '弹性IP',
+      productKeys: 'vpc',
+      statuses: 'in_progress',
+    })
+    expect(actionItemFiltersToListQuery(base)).toEqual({})
+  })
+
+  it('枚举选项来自 options.impactedProductOptions（范围实存口径）', async () => {
+    const { listActionItemEnumOptionsForFilterKey } = await import('./actionItemFilterEditors.js')
+    const options = {
+      impactedProductOptions: [
+        { label: '弹性IP', value: '弹性IP' },
+        { label: '共享带宽', value: '共享带宽' },
+      ],
+    }
+    expect(listActionItemEnumOptionsForFilterKey('impactedProductName', base, options)).toEqual([
+      { label: '弹性IP', value: '弹性IP' },
+      { label: '共享带宽', value: '共享带宽' },
+    ])
+    expect(listActionItemEnumOptionsForFilterKey('impactedProductName', base, {})).toEqual([])
   })
 })

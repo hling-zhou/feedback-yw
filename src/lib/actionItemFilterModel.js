@@ -12,26 +12,30 @@ import { isAnalysisEnabledProduct } from './productCatalog/analysisScope.js'
  * @property {string[]} productKeys
  * @property {ActionItemStatus[]} statuses
  * @property {string} ticketId
+ * @property {string} impactedProductName - 影响产品（12-15 需求6：关联反馈实际覆盖的产品名，单选，与列展示同字面）
  * @property {string} problemType
  * @property {string} journeyL1
+ * @property {string} painPoint - 问题模糊搜索（painPointSnapshot 子串匹配，12-14 需求4）
  */
 
 /** @typedef {keyof ActionItemFilterValues} ActionItemFilterKey */
 
 /** @type {{ label: string; keys: ActionItemFilterKey[] }[]} */
 export const ACTION_ITEM_FILTER_GROUPS = [
-  { label: '关联', keys: ['ticketId'] },
+  { label: '关联', keys: ['ticketId', 'impactedProductName'] },
   { label: '举措', keys: ['productKeys', 'statuses'] },
-  { label: '问题维度', keys: ['problemType', 'journeyL1'] },
+  { label: '问题维度', keys: ['painPoint', 'problemType', 'journeyL1'] },
 ]
 
 /** @type {Record<ActionItemFilterKey, string>} */
 export const ACTION_ITEM_FILTER_LABELS = {
-  productKeys: '产品',
+  productKeys: '产品（落地对象）',
   statuses: '状态',
   ticketId: '关联反馈号',
+  impactedProductName: '影响产品',
   problemType: '问题类型',
   journeyL1: '用户旅程',
+  painPoint: '问题',
 }
 
 /** @returns {ActionItemFilterValues} */
@@ -40,8 +44,10 @@ export function createEmptyActionItemFilters() {
     productKeys: [],
     statuses: [],
     ticketId: '',
+    impactedProductName: '',
     problemType: '',
     journeyL1: '',
+    painPoint: '',
   }
 }
 
@@ -57,10 +63,14 @@ export function isActionItemFilterActive(values, key) {
       return values.statuses.length > 0
     case 'ticketId':
       return Boolean(values.ticketId.trim())
+    case 'impactedProductName':
+      return Boolean(values.impactedProductName.trim())
     case 'problemType':
       return Boolean(values.problemType.trim())
     case 'journeyL1':
       return Boolean(values.journeyL1.trim())
+    case 'painPoint':
+      return Boolean(values.painPoint.trim())
     default:
       return false
   }
@@ -74,10 +84,12 @@ export function listActiveActionItemFilterChipKeys(values) {
   /** @type {ActionItemFilterKey[]} */
   const keys = []
   if (isActionItemFilterActive(values, 'ticketId')) keys.push('ticketId')
+  if (isActionItemFilterActive(values, 'impactedProductName')) keys.push('impactedProductName')
   if (isActionItemFilterActive(values, 'productKeys')) keys.push('productKeys')
   if (isActionItemFilterActive(values, 'statuses')) keys.push('statuses')
   if (isActionItemFilterActive(values, 'problemType')) keys.push('problemType')
   if (isActionItemFilterActive(values, 'journeyL1')) keys.push('journeyL1')
+  if (isActionItemFilterActive(values, 'painPoint')) keys.push('painPoint')
   return keys
 }
 
@@ -111,10 +123,14 @@ export function formatActionItemFilterChipLabel(key, values, ctx = {}) {
     }
     case 'ticketId':
       return values.ticketId.trim()
+    case 'impactedProductName':
+      return values.impactedProductName.trim()
     case 'problemType':
       return values.problemType.trim()
     case 'journeyL1':
       return values.journeyL1.trim()
+    case 'painPoint':
+      return values.painPoint.trim()
     default:
       return ''
   }
@@ -173,11 +189,17 @@ export function clearActionItemFilterKey(key, current) {
     case 'ticketId':
       patch.ticketId = ''
       break
+    case 'impactedProductName':
+      patch.impactedProductName = ''
+      break
     case 'problemType':
       patch.problemType = ''
       break
     case 'journeyL1':
       patch.journeyL1 = ''
+      break
+    case 'painPoint':
+      patch.painPoint = ''
       break
     default:
       break
@@ -249,8 +271,10 @@ export function buildActionItemProductFilterOptions(scopeItems = [], productName
  *   productKeys?: string
  *   statuses?: string
  *   ticketId?: string
+ *   impactedProductName?: string
  *   problemType?: string
  *   journeyL1?: string
+ *   painPoint?: string
  * }}
  */
 export function actionItemFiltersToListQuery(filters) {
@@ -258,7 +282,9 @@ export function actionItemFiltersToListQuery(filters) {
     productKeys: filters.productKeys.length ? filters.productKeys.join(',') : undefined,
     statuses: filters.statuses.length ? filters.statuses.join(',') : undefined,
     ticketId: filters.ticketId.trim() || undefined,
+    impactedProductName: filters.impactedProductName.trim() || undefined,
     problemType: filters.problemType.trim() || undefined,
     journeyL1: filters.journeyL1.trim() || undefined,
+    painPoint: filters.painPoint.trim() || undefined,
   }
 }

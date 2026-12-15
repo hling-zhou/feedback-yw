@@ -25,6 +25,9 @@ import {
 import { requirementTicketProgressRepository } from './requirementTicketProgressRepository.js'
 import { storageRepository } from './storageRepository.js'
 import { observationRepository } from './observationRepository.js'
+import { postUseJiraRepository } from './postUseJiraRepository.js'
+import { META_KEY_POST_USE_VISITS } from '../src/lib/postUseRating/visitRecords.js'
+import { normalizePostUseActionIds } from '../src/domain/postUseActions.js'
 import {
   actionItemMatchesJourneyL1Filter,
   actionItemMatchesProblemTypeFilter,
@@ -45,9 +48,11 @@ import { buildProblemCentricView } from '../src/domain/actionProblemScope.js'
  * @property {'ticket' | 'post_use' | 'observation' | 'api_patrol'} [source] - 举措来源过滤（单值，兼容旧调用）
  * @property {('ticket' | 'post_use' | 'observation' | 'api_patrol')[]} [sources] - 举措来源过滤（多值合并视图，优先于 source）
  * @property {string} [ticketId] - 关联工单号
+ * @property {string} [impactedProductName] - 影响产品（12-15 需求6：关联反馈实际覆盖的产品名；集合包含语义，与列展示同字面）
  * @property {string} [linkedDataSources] - 逗号分隔多选
  * @property {string} [problemType] - 问题类型（快照/首单回退）
  * @property {string} [journeyL1] - 用户旅程一级（快照/首单回退）
+ * @property {string} [painPoint] - 问题模糊搜索（painPointSnapshot 子串匹配，12-14 需求4）
  * @property {string} [firstProposedFrom] - YYYY-MM-DD
  * @property {string} [firstProposedTo] - YYYY-MM-DD
  * @property {string} [insightPeriodId] - 仅保留关联到该周期内工单的举措
@@ -130,6 +135,79 @@ function buildFeedbackLookupForActionItems(items) {
   return map
 }
 
+/**
+ * 影响产品名集合 lookup（12-15 需求6）：按档位口径为举措集合构建「举措 → 产品名 Set」。
+ * - ticket/observation 档：全部 linkedTicketIds → 工单 product || productName（全集，与列同口径）；
+ * - post_use 档：溯源 traces + 回访 visits 一次预聚合（防 N 举措 N 次调用）；
+ * - api_patrol 档：恒空集（设计内——巡检举措关联的是失败组，无影响产品）。
+ * @param {ActionItem[]} items
+ * @returns {Map<string, Set<string>>}
+ */
+function buildImpactedProductNamesForActionItems(items) {
+  /** @type {Map<string, Set<string>>} */
+  const map = new Map()
+  if (!items.length) return map
+
+  const needsTicketLookup = items.some(
+    (item) => item.source === 'ticket' || item.source === 'observation' || !item.source,
+  )
+  const needsPostUseLookup = items.some((item) => item.source === 'post_use')
+
+  /** 工单号 → 产品名（11-07 双读：payload product 优先，导入原始列回退） */
+  let productNameByTicketId = null
+  if (needsTicketLookup) {
+    const { records } = storageRepository.listRecords({})
+    productNameByTicketId = new Map()
+    for (const record of records) {
+      const ticketId = record.ticketId?.trim()
+      if (!ticketId || productNameByTicketId.has(ticketId)) continue
+      const name = String(record?.product ?? record?.productName ?? '').trim()
+      if (name) productNameByTicketId.set(ticketId, name)
+    }
+  }
+
+  /** 举措 → 溯源/回访产品名集合（一次全量预聚合） */
+  let postUseNamesByActionId = null
+  if (needsPostUseLookup) {
+    postUseNamesByActionId = new Map()
+    const { traces, visits } = listPostUseActionSourcesAll()
+    for (const entry of [...traces, ...visits]) {
+      const ids = normalizePostUseActionIds(entry?.actionIds, entry?.actionId)
+      const name = String(entry?.product ?? entry?.productName ?? '').trim()
+      if (!name || !ids.length) continue
+      for (const id of ids) {
+        if (!postUseNamesByActionId.has(id)) postUseNamesByActionId.set(id, new Set())
+        postUseNamesByActionId.get(id).add(name)
+      }
+    }
+  }
+
+  for (const item of items) {
+    const set = new Set()
+    if (item.source === 'post_use') {
+      for (const name of postUseNamesByActionId?.get(item.id) || []) set.add(name)
+    } else if (item.source !== 'api_patrol') {
+      for (const ticketId of item.linkedTicketIds || []) {
+        const name = productNameByTicketId?.get(String(ticketId).trim())
+        if (name) set.add(name)
+      }
+    }
+    if (set.size) map.set(item.id, set)
+  }
+  return map
+}
+
+/**
+ * post_use 全量溯源/回访行（listPostUseActionSources 的全量形态，服务端进程内消费）。
+ * @returns {{ traces: Array<Record<string, unknown>>, visits: Array<Record<string, unknown>> }}
+ */
+function listPostUseActionSourcesAll() {
+  const traces = postUseJiraRepository.list({ limit: 0 }).items
+  const raw = storageRepository.getMeta(META_KEY_POST_USE_VISITS)
+  const visits = Array.isArray(raw?.records) ? raw.records : []
+  return { traces, visits }
+}
+
 function filterActionItemsInMemory(query, items) {
   let filtered = items
 
@@ -170,6 +248,21 @@ function filterActionItemsInMemory(query, items) {
     filtered = filtered.filter((item) =>
       actionItemMatchesProblemTypeFilter(item, problemType, feedbackByTicketId),
     )
+  }
+
+  if (query.painPoint?.trim()) {
+    const painPointNeedle = query.painPoint.trim().toLowerCase()
+    filtered = filtered.filter((item) =>
+      String(item.painPointSnapshot || '').toLowerCase().includes(painPointNeedle),
+    )
+  }
+
+  // 影响产品（12-15 需求6）：举措影响产品名集合包含所选名字 → 命中。
+  // 口径与 ImpactedProductsCell/导出同源（ticket 全集工单双读名 / post_use 溯源回访 / 巡检空集）。
+  if (query.impactedProductName?.trim()) {
+    const impactedName = query.impactedProductName.trim()
+    const namesByActionId = buildImpactedProductNamesForActionItems(filtered)
+    filtered = filtered.filter((item) => namesByActionId.get(item.id)?.has(impactedName) || false)
   }
 
   if (query.journeyL1?.trim()) {
@@ -426,6 +519,23 @@ function aggregateActionItemsByProductStatus(query = {}) {
   })
 }
 
+/**
+ * 影响产品名去重清单（12-15 需求6「范围实存」选项口径）：当前 query 范围内
+ * 全部举措的影响产品名并集，有序去重——「选得到的必然筛得到」。
+ * @param {ActionItemListQuery} [query]
+ * @returns {string[]}
+ */
+function listImpactedProductNames(query = {}) {
+  const { items } = getFilteredActionItems(query)
+  const namesByActionId = buildImpactedProductNamesForActionItems(items)
+  /** @type {Set<string>} */
+  const names = new Set()
+  for (const set of namesByActionId.values()) {
+    for (const name of set) names.add(name)
+  }
+  return [...names].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+}
+
 function getTicketIdToDataSourceMap() {
   const { records } = storageRepository.listRecords({})
   /** @type {Map<string, import('../src/domain/enums.js').DataSourceType>} */
@@ -475,6 +585,7 @@ export const actionItemRepository = {
   deleteActionItem,
   countActionItemsByStatus,
   aggregateActionItemsByProductStatus,
+  listImpactedProductNames,
   unlinkTicketsFromActionItems,
   buildProblemReductionView,
 }

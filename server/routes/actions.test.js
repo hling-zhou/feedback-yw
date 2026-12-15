@@ -665,6 +665,245 @@ describeActions('actions API (P4-1)', () => {
     expect(multiIds).not.toContain(complaintItem.id)
   })
 
+  it('filters action items by painPoint fuzzy match（12-14 需求4：问题筛选 + 三出口同源）', async () => {
+    const hitRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: {
+        content: '带宽优化举措',
+        painPointSnapshot: '客户反馈带宽不足，高峰期限速',
+      },
+    })
+    expect(hitRes.statusCode).toBe(201)
+    const hitItem = JSON.parse(hitRes.body).item
+
+    const missRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: {
+        content: '文档补充举措',
+        painPointSnapshot: '产品文档缺少示例',
+      },
+    })
+    expect(missRes.statusCode).toBe(201)
+    const missItem = JSON.parse(missRes.body).item
+
+    // 命中：子串匹配
+    const byKeyword = await app.inject({
+      method: 'GET',
+      url: '/api/actions?painPoint=%E5%B8%A6%E5%AE%BD', // 带宽
+      headers: authHeader('viewer'),
+    })
+    const byKeywordBody = JSON.parse(byKeyword.body)
+    expect(byKeywordBody.total).toBe(1)
+    expect(byKeywordBody.items[0].id).toBe(hitItem.id)
+
+    // 大小写不敏感
+    const byCase = await app.inject({
+      method: 'GET',
+      url: '/api/actions?painPoint=%E9%AB%98%E5%B3%B0%E6%9C%9F', // 高峰期（子串命中）
+      headers: authHeader('viewer'),
+    })
+    expect(JSON.parse(byCase.body).total).toBe(1)
+    expect(JSON.parse(byCase.body).items[0].id).toBe(hitItem.id)
+
+    // 空串 = 未启用（两条都在）
+    const byEmpty = await app.inject({
+      method: 'GET',
+      url: '/api/actions?painPoint=',
+      headers: authHeader('viewer'),
+    })
+    const byEmptyIds = JSON.parse(byEmpty.body).items.map((item) => item.id)
+    expect(byEmptyIds).toContain(hitItem.id)
+    expect(byEmptyIds).toContain(missItem.id)
+
+    // 三出口同源（修正④）：stats 与 list 同一 painPoint 过滤下口径一致
+    const statsRes = await app.inject({
+      method: 'GET',
+      url: '/api/actions/stats?painPoint=%E5%B8%A6%E5%AE%BD',
+      headers: authHeader('viewer'),
+    })
+    const statsBody = JSON.parse(statsRes.body)
+    const statsTotal = Object.values(statsBody.counts || {}).reduce((sum, n) => sum + n, 0)
+    expect(statsTotal).toBe(1)
+    expect(statsBody.byProduct?.length).toBe(1)
+  })
+
+  it('filters action items by impactedProductName across sources（12-15 需求6：影响产品筛选三档口径）', async () => {
+    const { storageRepository } = await import('../storageRepository.js')
+    const { postUseJiraRepository } = await import('../postUseJiraRepository.js')
+    const { META_KEY_POST_USE_VISITS } = await import('../../src/lib/postUseRating/visitRecords.js')
+
+    // —— ticket 档造数：两条工单不同产品，一条举措双关联（全集命中口径）——
+    storageRepository.putRecord({
+      id: 'rec-impacted-a',
+      ticketId: 'T-IMPACT-A',
+      product: '弹性IP',
+      dataSourceType: 'complaint_ticket',
+      tenantId: 'default',
+      schemaVersion: 1,
+      recordStatus: 'analyzed',
+    })
+    storageRepository.putRecord({
+      id: 'rec-impacted-b',
+      ticketId: 'T-IMPACT-B',
+      product: '共享带宽',
+      dataSourceType: 'complaint_ticket',
+      tenantId: 'default',
+      schemaVersion: 1,
+      recordStatus: 'analyzed',
+    })
+    // 双关联举措：命中「弹性IP」也命中「共享带宽」（全集非首单，与列同口径）
+    const dualRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: { content: '双产品关联举措', linkedTicketIds: ['T-IMPACT-A', 'T-IMPACT-B'] },
+    })
+    expect(dualRes.statusCode).toBe(201)
+    const dualItem = JSON.parse(dualRes.body).item
+
+    const singleRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: { content: '单产品关联举措', linkedTicketIds: ['T-IMPACT-B'] },
+    })
+    expect(singleRes.statusCode).toBe(201)
+    const singleItem = JSON.parse(singleRes.body).item
+
+    // 无关联举措：任何影响产品都不命中
+    const noneRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: { content: '无关联举措' },
+    })
+    expect(noneRes.statusCode).toBe(201)
+    const noneItem = JSON.parse(noneRes.body).item
+
+    // —— post_use 档造数：traces 关联产品「云直播」——
+    const postUseRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: { content: '用后即评关联举措', source: 'post_use' },
+    })
+    expect(postUseRes.statusCode).toBe(201)
+    const postUseItem = JSON.parse(postUseRes.body).item
+    postUseJiraRepository.importMany([{
+      itemKey: `pu-impacted-test-${postUseItem.id}`,
+      importMonth: '2026-11',
+      customerName: '影响产品测试客户',
+      productName: '云直播',
+      status: '已回复',
+      actions: [],
+      rowNumber: 1,
+    }], { id: 'test-editor', username: 'test-editor' })
+    const savedTrace = postUseJiraRepository
+      .list({ importMonth: '2026-11' })
+      .items.find((item) => item.customerName === '影响产品测试客户')
+    expect(savedTrace?.id).toBeTruthy()
+    postUseJiraRepository.updateActionLink(savedTrace.id, postUseItem.id, 'add', {
+      id: 'test-editor', username: 'test-editor',
+    })
+    // visits 关联产品「对象存储」
+    storageRepository.putMeta(META_KEY_POST_USE_VISITS, {
+      records: [{
+        id: 'visit-impacted-test-1',
+        customerName: '影响产品测试客户',
+        importMonth: '2026-11',
+        product: '对象存储',
+        visitResult: '已回访',
+        actionIds: [postUseItem.id],
+      }],
+    })
+
+    // —— api_patrol 档造数：恒空集（设计内）——
+    const patrolRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: { content: '巡检关联举措', source: 'api_patrol' },
+    })
+    expect(patrolRes.statusCode).toBe(201)
+
+    // —— 断言①：ticket 档，弹性IP 命中双关联举措、单关联不中、无关联不中 ——
+    const byEip = await app.inject({
+      method: 'GET',
+      url: `/api/actions?impactedProductName=${encodeURIComponent('弹性IP')}`,
+      headers: authHeader('viewer'),
+    })
+    const eipIds = JSON.parse(byEip.body).items.map((item) => item.id)
+    expect(eipIds).toContain(dualItem.id)
+    expect(eipIds).not.toContain(singleItem.id)
+    expect(eipIds).not.toContain(noneItem.id)
+
+    // —— 断言②：post_use 档，traces 与 visits 产品名都命中（一次预聚合双来源）——
+    const byLive = await app.inject({
+      method: 'GET',
+      url: `/api/actions?source=post_use&impactedProductName=${encodeURIComponent('云直播')}`,
+      headers: authHeader('viewer'),
+    })
+    const liveIds = JSON.parse(byLive.body).items.map((item) => item.id)
+    expect(liveIds).toContain(postUseItem.id)
+
+    const byStorage = await app.inject({
+      method: 'GET',
+      url: `/api/actions?source=post_use&impactedProductName=${encodeURIComponent('对象存储')}`,
+      headers: authHeader('viewer'),
+    })
+    const storageIds = JSON.parse(byStorage.body).items.map((item) => item.id)
+    expect(storageIds).toContain(postUseItem.id)
+
+    // post_use 举措不受 ticket 工单产品名影响（档位隔离）
+    const byEipInPostUse = await app.inject({
+      method: 'GET',
+      url: `/api/actions?source=post_use&impactedProductName=${encodeURIComponent('弹性IP')}`,
+      headers: authHeader('viewer'),
+    })
+    expect(JSON.parse(byEipInPostUse.body).items.map((item) => item.id)).not.toContain(postUseItem.id)
+
+    // —— 断言③：api_patrol 档恒空集 ——
+    const patrolList = await app.inject({
+      method: 'GET',
+      url: `/api/actions?source=api_patrol&impactedProductName=${encodeURIComponent('弹性IP')}`,
+      headers: authHeader('viewer'),
+    })
+    expect(JSON.parse(patrolList.body).total).toBe(0)
+
+    // —— 断言④：stats 出口带 impactedProductNames（范围实存选项，三出口同源）——
+    const statsRes = await app.inject({
+      method: 'GET',
+      url: '/api/actions/stats',
+      headers: authHeader('viewer'),
+    })
+    const statsBody = JSON.parse(statsRes.body)
+    expect(statsBody.impactedProductNames).toEqual(
+      expect.arrayContaining(['弹性IP', '共享带宽', '云直播', '对象存储']),
+    )
+
+    // stats 范围联动：post_use 档下的清单不含 ticket 档产品
+    const postUseStats = await app.inject({
+      method: 'GET',
+      url: '/api/actions/stats?source=post_use',
+      headers: authHeader('viewer'),
+    })
+    const postUseNames = JSON.parse(postUseStats.body).impactedProductNames || []
+    expect(postUseNames).toEqual(expect.arrayContaining(['云直播', '对象存储']))
+    expect(postUseNames).not.toContain('弹性IP')
+
+    // 巡检档 stats 清单为空（设计内，选项自然为空）
+    const patrolStats = await app.inject({
+      method: 'GET',
+      url: '/api/actions/stats?source=api_patrol',
+      headers: authHeader('viewer'),
+    })
+    expect(JSON.parse(patrolStats.body).impactedProductNames).toEqual([])
+  })
+
   it('creates and filters api_patrol source items（11-24：schema enum 放行 + 档位过滤）', async () => {
     const createRes = await app.inject({
       method: 'POST',
@@ -799,5 +1038,26 @@ describeActions('actions API (P4-1)', () => {
     expect(row.actions[0].anchorMonth).toBe('2026-07')
     expect(row.actions[0].reduction.beforeMonths.map((m) => m.date)).toEqual(['2026-05'])
     expect(row.actions[0].reduction.afterMonths.map((m) => m.date)).toEqual(['2026-09'])
+  })
+
+  it('rejects productKey out of analysis scope on create（12-14 C5 服务端并集校验）', async () => {
+    // 测试态空 meta → loadManagedProductCatalog 落 builtin 目录（eip/vpc 在并集内）。
+    // 并集外 key 400：防 API 直调绕过前端下拉（正常流程 options 来自并集目录）。
+    // 正向锚定：既有用例（productKey='vpc' 创建 201）已证 builtin 内 key 不被拦。
+    const bogusRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: { content: '并集外 key 校验举措', productKey: 'bogus_out_of_scope' },
+    })
+    expect(bogusRes.statusCode).toBe(400)
+    expect(JSON.parse(bogusRes.body).error).toContain('不在分析范围')
+    // 400 拒绝不应落库（防半写状态）
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/actions',
+      headers: authHeader('viewer'),
+    })
+    expect(JSON.parse(listRes.body).items.some((item) => item.content === '并集外 key 校验举措')).toBe(false)
   })
 })

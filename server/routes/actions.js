@@ -17,6 +17,7 @@ import { actionItemRepository } from '../actionItemRepository.js'
 import { ACTION_ITEM_CONFLICT_CODE } from '../../src/domain/actionItemRevision.js'
 import { loadManagedProductCatalog } from '../../src/storage/productCatalogStore.js'
 import { storageRepository } from '../storageRepository.js'
+import { validateProductKeyInAnalysisScope } from '../productScopeGuard.js'
 import { removeAllPostUseActionLinks } from '../postUseActionService.js'
 
 /**
@@ -106,6 +107,8 @@ export function registerActionRoutes(app) {
     return {
       counts: actionItemRepository.countActionItemsByStatus(q),
       byProduct: actionItemRepository.aggregateActionItemsByProductStatus(q),
+      // 影响产品名范围实存清单（12-15 需求6：复合筛选「影响产品」选项）
+      impactedProductNames: actionItemRepository.listImpactedProductNames(q),
     }
   })
 
@@ -125,6 +128,13 @@ export function registerActionRoutes(app) {
     const body = /** @type {Partial<import('../../src/domain/actionItem.js').ActionItem>} */ (
       request.body || {}
     )
+    // 12-14 C5：建库归属产品须在分析范围并集内（enabled || analysisPostUseRating），
+    // 非法 key 400——与巡检/用后即评建库链同判据（productScopeGuard 单源）。
+    if (body.productKey) {
+      await refreshProductCatalogForProblemView(request.log)
+      const scopeError = validateProductKeyInAnalysisScope(String(body.productKey), '产品')
+      if (scopeError) return reply.code(400).send({ error: scopeError })
+    }
     const validated = validateActionItemCreate(body)
     if (!validated.ok) {
       reply.code(400).send({ error: validated.error })

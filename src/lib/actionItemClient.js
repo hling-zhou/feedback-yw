@@ -13,9 +13,11 @@ import { toActionItemConflictError } from '../domain/actionItemRevision.js'
  * @property {string} [statuses]
  * @property {'ticket' | 'post_use' | 'api_patrol'} [source]
  * @property {string} [ticketId]
+ * @property {string} [impactedProductName]
  * @property {string} [linkedDataSources]
  * @property {string} [problemType]
  * @property {string} [journeyL1]
+ * @property {string} [painPoint]
  * @property {string} [firstProposedFrom]
  * @property {string} [firstProposedTo]
  * @property {string} [insightPeriodId]
@@ -45,9 +47,11 @@ export async function listActionItems(query = {}) {
   if (query.source) params.set('source', query.source)
   if (query.sources?.length) params.set('sources', query.sources.join(','))
   if (query.ticketId) params.set('ticketId', query.ticketId)
+  if (query.impactedProductName) params.set('impactedProductName', query.impactedProductName)
   if (query.linkedDataSources) params.set('linkedDataSources', query.linkedDataSources)
   if (query.problemType) params.set('problemType', query.problemType)
   if (query.journeyL1) params.set('journeyL1', query.journeyL1)
+  if (query.painPoint) params.set('painPoint', query.painPoint)
   if (query.firstProposedFrom) params.set('firstProposedFrom', query.firstProposedFrom)
   if (query.firstProposedTo) params.set('firstProposedTo', query.firstProposedTo)
   if (query.insightPeriodId) params.set('insightPeriodId', query.insightPeriodId)
@@ -71,7 +75,7 @@ export async function listActionItems(query = {}) {
 
 /**
  * @param {ActionItemListQuery} [query]
- * @returns {Promise<{ counts: Record<ActionItemStatus, number>; byProduct: ActionItemProductStatusRow[] }>}
+ * @returns {Promise<{ counts: Record<ActionItemStatus, number>; byProduct: ActionItemProductStatusRow[]; impactedProductNames?: string[] }>}
  */
 export async function getActionItemStats(query = {}) {
   const params = new URLSearchParams()
@@ -81,9 +85,11 @@ export async function getActionItemStats(query = {}) {
   if (query.statuses) params.set('statuses', query.statuses)
   if (query.sources?.length) params.set('sources', query.sources.join(','))
   if (query.ticketId) params.set('ticketId', query.ticketId)
+  if (query.impactedProductName) params.set('impactedProductName', query.impactedProductName)
   if (query.linkedDataSources) params.set('linkedDataSources', query.linkedDataSources)
   if (query.problemType) params.set('problemType', query.problemType)
   if (query.journeyL1) params.set('journeyL1', query.journeyL1)
+  if (query.painPoint) params.set('painPoint', query.painPoint)
   if (query.firstProposedFrom) params.set('firstProposedFrom', query.firstProposedFrom)
   if (query.firstProposedTo) params.set('firstProposedTo', query.firstProposedTo)
   if (query.insightPeriodId) params.set('insightPeriodId', query.insightPeriodId)
