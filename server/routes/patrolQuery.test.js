@@ -416,6 +416,71 @@ describeQuery('patrol query API', () => {
     expect(Number(count.n)).toBe(1)
   })
 
+  // ── ③b-2 createProductKey 改选归属产品（12-14 C3 · V3 需求 1）──
+  it('createProductKey：建库落所选产品；不传回退组产品（向后兼容）；同步分支改选修正既有归属', async () => {
+    // 用 fail-s1 组（product_key='slb'）：builtin 目录并集内 key 有 eip/vpc——
+    // 与组产品 slb 均不同，两步改选（vpc→eip）都有区分度且过 C5 并集校验。
+    const group = db.prepare(`SELECT * FROM api_patrol_failure_groups WHERE first_request_id='fail-s1'`).get()
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    const groupProductKey = String(group.product_key || '')
+    expect(groupProductKey).toBe('slb')
+
+    // ① 传 createProductKey=vpc（≠ 组 slb）→ 建库落所选产品（跨产品挂载）
+    const res1 = await app.inject({
+      method: 'PATCH', url: `/api/patrol/failures/groups/${group.id}`,
+      headers: authHeader(),
+      payload: {
+        action: 'submit',
+        establishedAction: '跨产品归属测试举措',
+        actionSchedule: '2026-12-20',
+        createProductKey: 'vpc',
+      },
+    })
+    expect(res1.statusCode).toBe(200)
+    const after1 = res1.json().group
+    const created = actionItemRepository.getActionItem(String(after1.actionId))
+    expect(created).toBeTruthy()
+    expect(created.productKey).toBe('vpc')
+    // 测试态 managed 目录未种子 → catalogProduct=null → productName 如实回退 key（生产态有目录名）
+    expect(created.productName).toBe('vpc')
+    // 组表产品列不动（组自身归属不变，只换举措归属）
+    const groupRow1 = db.prepare(`SELECT product_key FROM api_patrol_failure_groups WHERE id=?`).get(group.id)
+    expect(String(groupRow1.product_key || '')).toBe(groupProductKey)
+
+    // ② 同步分支改选 eip（≠ 组 slb 也 ≠ ① 的 vpc）→ 既有举措归属修正（态③修正入口）
+    const res2 = await app.inject({
+      method: 'PATCH', url: `/api/patrol/failures/groups/${group.id}`,
+      headers: authHeader(),
+      payload: {
+        action: 'draft',
+        establishedAction: '跨产品归属测试举措（修正版）',
+        actionSchedule: '2026-12-21',
+        createProductKey: 'eip',
+      },
+    })
+    expect(res2.statusCode).toBe(200)
+    const updated = actionItemRepository.getActionItem(String(after1.actionId))
+    expect(updated.content).toBe('跨产品归属测试举措（修正版）')
+    expect(updated.productKey).toBe('eip')
+    expect(updated.productName).toBe('eip')
+  })
+
+  it('createProductKey 并集外 key → 400（C5 服务端并集校验）', async () => {
+    const group = db.prepare(`SELECT * FROM api_patrol_failure_groups WHERE first_request_id='fail-2'`).get()
+    // fail-2 组在前序用例已建举措——用改选路径测 400（并集外 key bogus_off）
+    const res = await app.inject({
+      method: 'PATCH', url: `/api/patrol/failures/groups/${group.id}`,
+      headers: authHeader(),
+      payload: {
+        action: 'draft',
+        establishedAction: '并集外 key 校验举措',
+        createProductKey: 'bogus_off',
+      },
+    })
+    expect(res.statusCode).toBe(400)
+    expect(res.json().error).toContain('不在分析范围')
+  })
+
   // ── ③c 历史 pending 转待处理端点（11-20 15:09 拍板）──
   it('trapped-pending：今日诊断转出的历史待处理组返回；报告日内/无今日诊断/非待处理组排除；清诊断后空', async () => {
     // seed 态：fail-2（业务冲突·待处理·2026-08-11 历史日期）有 success 诊断但 diagnosed_at='t'（非今日）→ 不返回
@@ -550,6 +615,47 @@ describeQuery('patrol query API', () => {
       payload: { action: 'draft', measureFeedback: '查看者不应成功' },
     })
     expect(viewerRes.statusCode).toBe(403)
+  })
+
+  // ── ⑤来源失败组反查（12-15 E2 · 需求5：举措抽屉按 actionId 反查关联组）──
+  it('by-action 反查：多失败组指同一举措全量返回；无命中空数组', async () => {
+    // 种两只同 actionId 组（多组指同一举措是正常形态——E1 带回场景）
+    const ins = db.prepare(`
+      INSERT INTO api_patrol_failure_groups
+        (group_date, product_key, pool_name, api_path, metric_name, user_name,
+         first_request_id, first_request_time, pre_compress_count, suppressed_request_ids,
+         customer_type, product_action_status, action_id, established_action, action_schedule,
+         assignee, created_at, updated_at)
+      VALUES (?, 'eip', '华南-广州3', ?, '绑定', ?, ?, 't', 1, '[]', '', '已处理', ?, ?, ?, null, 't', 't')
+    `)
+    ins.run('2026-08-20', '/e2/a', 'uE2a', 'fwd-a', 'act-e2-001', 'E2 反查举措', '2026-09-01')
+    ins.run('2026-08-21', '/e2/b', 'uE2b', 'fwd-b', 'act-e2-001', 'E2 反查举措', '2026-09-01')
+
+    const res = await app.inject({
+      method: 'GET', url: '/api/patrol/failures/groups/by-action/act-e2-001',
+      headers: authHeader(),
+    })
+    expect(res.statusCode).toBe(200)
+    const rows = res.json().rows
+    expect(rows).toHaveLength(2)
+    expect(rows.map((r) => r.firstRequestId)).toEqual(['fwd-b', 'fwd-a']) // 日期倒序
+    expect(rows[0]).toMatchObject({
+      productKey: 'eip',
+      apiPath: '/e2/b',
+      productActionStatus: '已处理',
+      establishedAction: 'E2 反查举措',
+      actionSchedule: '2026-09-01',
+    })
+    // 响应不带 actionId（调用方已知归属，重复字段无消费面）
+    expect(rows[0]).not.toHaveProperty('actionId')
+
+    // 无命中 → 空数组非 404（抽屉空态按「无关联」渲染）
+    const miss = await app.inject({
+      method: 'GET', url: '/api/patrol/failures/groups/by-action/no-such-action',
+      headers: authHeader(),
+    })
+    expect(miss.statusCode).toBe(200)
+    expect(miss.json().rows).toEqual([])
   })
 })
 

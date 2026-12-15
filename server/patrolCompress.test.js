@@ -177,7 +177,7 @@ describe.skipIf(!sqliteAvailable)('patrol compress', () => {
   })
 
   // ── 带回（§4.1 重推带回）──
-  it('7.1 唯一匹配带回：旧组人工状态全带（状态/经办人/反馈）', async () => {
+  it('7.1 唯一匹配带回：旧组人工状态全带（状态/经办人/反馈 + E1 举措三列）', async () => {
     const { compressPatrolDay } = await import('./patrolCompress.js')
     // 旧组：2026-08-09 一组，人工已处理
     insertRequest('2026-08-09', 'p1', '/api/cb', 'c1', 'userB', '2026-08-09 10:00:00')
@@ -186,7 +186,8 @@ describe.skipIf(!sqliteAvailable)('patrol compress', () => {
       UPDATE api_patrol_failure_groups SET
         product_action_status='已处理', assignee='张三',
         root_cause_confirmed='属实', measure_feedback='已修复 v1.2',
-        feedback_by='ops', feedback_at='2026-08-10 09:00:00'
+        feedback_by='ops', feedback_at='2026-08-10 09:00:00',
+        action_id='act-e1-100', established_action='E1 带回验证举措', action_schedule='2026-09-01'
       WHERE group_date='2026-08-09' AND pool_name='p1' AND api_path='/api/cb'
     `).run()
     // 重推同键数据（同组形态）
@@ -198,6 +199,11 @@ describe.skipIf(!sqliteAvailable)('patrol compress', () => {
       product_action_status: '已处理', assignee: '张三',
       root_cause_confirmed: '属实', measure_feedback: '已修复 v1.2',
       feedback_by: 'ops',
+      // 12-15 E1（修正⑥）：组-举措关联三列随人工状态一并带回——
+      // 重推丢这三列会让需求5 反查链（by-action）静默断裂
+      action_id: 'act-e1-100',
+      established_action: 'E1 带回验证举措',
+      action_schedule: '2026-09-01',
     })
   })
 
@@ -238,6 +244,26 @@ describe.skipIf(!sqliteAvailable)('patrol compress', () => {
     const g = groupsOf('2026-08-11', 'p1', '/api/new', 'userD')
     expect(g).toHaveLength(1)
     expect(g[0]).toMatchObject({ product_action_status: 'pending_diagnosis', assignee: null })
+  })
+
+  it('7.4 E1 举措三列 NULL 形态：未确立组重推带回后 action_id 仍 NULL（不污染为空串）', async () => {
+    // 生产写路径（patrolQuery PATCH）未确立组 action_id=NULL；带回若写空串会污染形态——
+    // E2 反查 WHERE action_id=? 时空串组会与「空条件」误关联，必须 NULL 保 NULL
+    const { compressPatrolDay } = await import('./patrolCompress.js')
+    insertRequest('2026-08-16', 'p1', '/api/nullcb', 'nc1', 'userE', '2026-08-16 10:00:00')
+    compressPatrolDay('2026-08-16', 'p1')
+    // 人工处理但未确立举措（action_id 保持 NULL）
+    db.prepare(`
+      UPDATE api_patrol_failure_groups SET product_action_status='已处理', assignee='王五'
+      WHERE group_date='2026-08-16' AND pool_name='p1' AND api_path='/api/nullcb'
+    `).run()
+    compressPatrolDay('2026-08-16', 'p1', { rebuild: true })
+    const g = groupsOf('2026-08-16', 'p1', '/api/nullcb', 'userE')
+    expect(g).toHaveLength(1)
+    expect(g[0].product_action_status).toBe('已处理') // 人工状态带回
+    expect(g[0].action_id).toBe(null) // NULL 保 NULL，不带成空串
+    expect(g[0].established_action).toBe(null)
+    expect(g[0].action_schedule).toBe(null)
   })
 
   // ---------- 11-26 护栏②：压缩防重建（重复灌库事故红绿） ----------

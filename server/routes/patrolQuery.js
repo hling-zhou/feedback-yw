@@ -398,6 +398,40 @@ export function registerPatrolQueryRoutes(app) {
     return { rows: rows.map((r) => ({ assignee: String(r.assignee), count: Number(r.n) })) }
   })
 
+  // ②'' 来源失败组反查（12-15 E2 · 需求5）：举措详情抽屉按 actionId 查关联失败组。
+  //    WHERE action_id=? 全量返回（多失败组指同一举措是正常形态），无命中返回空数组非 404
+  //    （抽屉分区空态按「无关联」渲染，与 post_use linked 形态对齐）。
+  app.get(
+    '/api/patrol/failures/groups/by-action/:actionId',
+    { preHandler: requirePermission('view') },
+    async (request) => {
+      const actionId = String(
+        (/** @type {{actionId: string}} */ (request.params)).actionId || '',
+      ).trim()
+      if (!actionId) return { rows: [] }
+      const db = getDb()
+      const rows = db.prepare(`
+        SELECT id, group_date AS groupDate, product_key AS productKey, pool_name AS poolName,
+               api_path AS apiPath, metric_name AS metricName, user_name AS userName,
+               first_request_id AS firstRequestId, first_request_time AS firstRequestTime,
+               pre_compress_count AS preCompressCount, customer_type AS customerType,
+               root_cause_l1 AS rootCauseL1, root_cause_l2 AS rootCauseL2,
+               root_cause_l1_manual AS rootCauseL1Manual, root_cause_l2_manual AS rootCauseL2Manual,
+               product_action_status AS productActionStatus, assignee,
+               established_action AS establishedAction, action_schedule AS actionSchedule
+        FROM api_patrol_failure_groups
+        WHERE action_id = ?
+        ORDER BY group_date DESC, first_request_time DESC
+        LIMIT 200
+      `).all(actionId)
+      const PRODUCT_NAMES = productNameMap()
+      for (const r of rows) {
+        /** @type {{ productKey?: string }} */ (r).productName = PRODUCT_NAMES[String(/** @type {{ productKey?: string }} */ (r).productKey || '')] || /** @type {{ productKey?: string }} */ (r).productKey
+      }
+      return { rows }
+    },
+  )
+
   // ③详情
   app.get('/api/patrol/failures/groups/:id', { preHandler: requirePermission('view') }, async (request, reply) => {
     const id = Number((/** @type {{id: string}} */ (request.params)).id)
@@ -442,7 +476,8 @@ export function registerPatrolQueryRoutes(app) {
     const body = /** @type {{action?: string, rootCauseConfirmed?: string, realRootCause?: string,
       measureFeedback?: string, assignee?: string,
       actionId?: string, establishedAction?: string, actionSchedule?: string,
-      rootCauseL1Manual?: string, rootCauseL2Manual?: string}} */ (request.body || {})
+      rootCauseL1Manual?: string, rootCauseL2Manual?: string,
+      createProductKey?: string}} */ (request.body || {})
     const db = getDb()
     const before = db.prepare(`SELECT * FROM api_patrol_failure_groups WHERE id=?`).get(id)
     if (!before) return reply.code(404).send({ error: '组不存在' })
@@ -462,14 +497,31 @@ export function registerPatrolQueryRoutes(app) {
     // 语义边界：establishedAction 非空且无 actionId（请求与组表都空）= 手填新建 → 建库；
     //   已有 actionId 且内容/排期变化 → 同步更新库记录（不换档）；清空 establishedAction 且无 actionId → 不动库。
     // 建库与失败组 UPDATE 同事务（UPDATE 异常时建库回滚，不产生孤儿举措）；目录加载是 async，留在事务外。
+    // 12-14 C3（V3 需求 1）：createProductKey = 抽屉「新增」面板改选的归属产品（优先），
+    //   缺省回退组产品（before.product_key，向后兼容）；归一后与组产品一致时视为未改选。
+    //   C5：改选值须在分析范围并集内（enabled || analysisPostUseRating），非法 key 400。
     const handWrittenAction = String(body.establishedAction || '').trim()
     const priorActionId = String(body.actionId || before.action_id || '').trim()
     let actionIdForGroup = priorActionId
     let catalogProduct = null
+    const createProductKeyRaw = String(body.createProductKey || '').trim()
+    const createProductKey =
+      createProductKeyRaw && createProductKeyRaw !== String(before.product_key || '')
+        ? createProductKeyRaw
+        : ''
+    const effectiveProductKey = createProductKey || String(before.product_key || '')
     if (handWrittenAction && !priorActionId) {
       const { loadPatrolCatalogShared } = await import('../patrolIngestion.js')
       const catalog = await loadPatrolCatalogShared()
-      catalogProduct = catalog.find((p) => p.key === String(before.product_key || '')) || null
+      catalogProduct = catalog.find((p) => p.key === effectiveProductKey) || null
+    }
+    if (createProductKey) {
+      const { refreshProductCatalogForWrite, validateProductKeyInAnalysisScope } = await import(
+        '../productScopeGuard.js'
+      )
+      await refreshProductCatalogForWrite(request.log)
+      const scopeError = validateProductKeyInAnalysisScope(createProductKey, '归属产品')
+      if (scopeError) return reply.code(400).send({ error: scopeError })
     }
     const actor = request.user?.id
       ? { userId: request.user.id, username: request.user.username || request.user.id }
@@ -480,8 +532,9 @@ export function registerPatrolQueryRoutes(app) {
         const scheduleAt = String(body.actionSchedule || '').trim()
         const validated = validateActionItemCreate({
           content: handWrittenAction,
-          productKey: String(before.product_key || ''),
-          productName: catalogProduct?.name || String(before.product_key || ''),
+          // 12-14 C3：createProductKey 改选优先（V3「新增」面板），缺省回退组产品
+          productKey: effectiveProductKey,
+          productName: catalogProduct?.name || effectiveProductKey,
           scheduleAt,
           status: scheduleAt ? 'in_progress' : 'pending_evaluation',
           source: 'api_patrol',
@@ -491,11 +544,21 @@ export function registerPatrolQueryRoutes(app) {
         actionIdForGroup = validated.item.id
       } else if (priorActionId && handWrittenAction) {
         // 已关联库记录：内容/排期变化时同步库（与工单抽屉手填更新同语义，跳过冲突检查——组表文本为唯一编辑入口）
+        // 12-14 C3（态③同构）：改选产品时 patch 增补 productKey/productName（存量挂错产品修正入口）
         const existing = actionItemRepository.getActionItem(priorActionId)
         if (existing) {
+          const productPatch = createProductKey
+            ? {
+                productKey: createProductKey,
+                productName:
+                  catalogProduct?.name ||
+                  createProductKey,
+              }
+            : null
           const merged = mergeActionItemPatch(existing, {
             content: handWrittenAction,
             scheduleAt: String(body.actionSchedule || '').trim() || '',
+            ...productPatch,
           })
           if (!merged.ok) throw new Error(`举措同步失败：${merged.error}`)
           actionItemRepository.putActionItem(merged.item, { actor })

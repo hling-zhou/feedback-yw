@@ -35,6 +35,8 @@ import { buildActionProblemScope } from '../../domain/actionProblemScope.js'
 import { useEffect, useMemo, useState } from 'react'
 import { getObservationIssue } from '../../lib/observationClient.js'
 import { listPostUseActionSources } from '../../lib/postUseActionClient.js'
+import { listFailureGroupsByActionId } from '../../lib/patrolClient.js'
+import PatrolLinkedFailureGroups from './PatrolLinkedFailureGroups.jsx'
 import GeneralizationUpgradeModal, {
   useActionGeneralizations,
 } from '../generalization/GeneralizationUpgradeModal.jsx'
@@ -176,7 +178,30 @@ export default function ActionItemDrawer({
     }
   }, [open, item?.id, item?.source])
 
-  const fieldsDisabled = !canEdit || locked
+  // 来源失败组（12-15 需求5）：API 巡检举措（source='api_patrol'）的关联反馈是
+  // 失败组行（action_id 外键），按 actionId 反查——同源接口与列表 cell 一致
+  // （patrolClient.listFailureGroupsByActionId），传 rows 给纯展示组件。
+  const [patrolFailureGroups, setPatrolFailureGroups] = useState(
+    /** @type {Array<Record<string, unknown>>} */ ([]),
+  )
+  useEffect(() => {
+    let cancelled = false
+    if (!open || item?.source !== 'api_patrol' || !item?.id) {
+      setPatrolFailureGroups([])
+      return undefined
+    }
+    listFailureGroupsByActionId(item.id)
+      .then((res) => {
+        if (cancelled) return
+        setPatrolFailureGroups(res?.rows || [])
+      })
+      .catch(() => {
+        if (!cancelled) setPatrolFailureGroups([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, item?.id, item?.source])
   // 用后即评聚合问题面（11-27 需求）：与分区4/5 共用同一份 postUseSources（同源判定纪律），
   // 签名 = 产品×来源两类（11-27 拍板），月份进趋势轴不进签名（面碎成单月则压降失效）。
   const postUseScope = useMemo(
@@ -185,6 +210,7 @@ export default function ActionItemDrawer({
       : null),
     [item, postUseSources],
   )
+  const fieldsDisabled = !canEdit || locked
   const coreDisabled = !canEdit || coreFieldsLocked
   const journey = item ? resolveJourneyDisplay(item, feedbackByTicketId) : null
   const sources = item?.linkedDataSources || []
@@ -454,9 +480,12 @@ export default function ActionItemDrawer({
             <div className="section-title">
               {/* 数量同源（11-27）：工单数 + 溯源/回访数并列展示——列表「N 条关联」 =
                   traces + visits（PostUseLinkedFeedbackCell），抽屉标题不再单报工单数造矛盾 */}
+              {/* 12-15 需求5：巡检举措关联反馈 = 失败组（E6 hint 同口径），标题如实报组数 */}
               {item.source === 'post_use' && postUseLinkedCount
                 ? `关联反馈（溯源/回访 ${postUseLinkedCount}${linkedTicketCount ? ` · 工单 ${linkedTicketCount}` : ''}）`
-                : `关联反馈（${linkedTicketCount}）`}
+                : item.source === 'api_patrol'
+                  ? `关联反馈（来源失败组 ${patrolFailureGroups.length}）`
+                  : `关联反馈（${linkedTicketCount}）`}
             </div>
             {linkedTicketCount ? (
               <div className="page-card-sm">
@@ -478,6 +507,20 @@ export default function ActionItemDrawer({
                     visits={postUseSources.visits}
                   />
                 </div>
+              </div>
+            ) : null}
+
+            {/* 来源失败组（12-15 需求5）：API 巡检举措的关联反馈分区——
+                firstRequestId 可复制 + 日期/资源池/接口/根因/状态 Tag + 点击跳转
+                失败页（groupId 参数由 E5 消费开组抽屉）。 */}
+            {item.source === 'api_patrol' ? (
+              <div className="page-card-sm">
+                <PatrolLinkedFailureGroups
+                  groups={patrolFailureGroups}
+                  onOpenGroup={(groupId) =>
+                    navigate(`/api-patrol/failures?groupId=${encodeURIComponent(String(groupId))}`)
+                  }
+                />
               </div>
             ) : null}
 

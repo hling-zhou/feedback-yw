@@ -5,7 +5,10 @@ import {
   rankUrgentNegativeJourneys,
 } from './sentimentExperienceAnalytics.js'
 
-const base = {
+/** @typedef {import('./types.js').FeedbackRecord} FeedbackRecord */
+
+// 12-15 typedef 截断修复后漏检变检出：mock 缺 v1 required 字段，cast 对齐（同 establishedActionLibrary.test 先例）
+const base = /** @type {FeedbackRecord} */ ({
   id: '1',
   rawText: 't',
   customerQuote: 't',
@@ -22,7 +25,7 @@ const base = {
   optimizationSuggestion: '',
   status: 'open',
   importedAt: '2026-01-01',
-}
+})
 
 describe('sentimentExperienceAnalytics', () => {
   it('journeyLabelFromRecord formats L1 > L2', () => {

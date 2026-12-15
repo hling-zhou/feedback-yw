@@ -993,6 +993,13 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
   const [establishedActionDetail, setEstablishedActionDetail] = useState('')
   const [actionId, setActionId] = useState('')
   const [linkedFromLibrary, setLinkedFromLibrary] = useState(false)
+  // V3（12-14 C2）：显式确立模式（风险面①——linkedFromLibrary 只看 actionId 无法区分
+  // 库选/手建）。null = 存量无标注，组件按 actionId/内容兜底判定（宁默认手建态）。
+  const [establishedMode, setEstablishedMode] = useState(
+    /** @type {'library' | 'manual' | null} */ (null),
+  )
+  // V3「新增」面板归属产品（null = 未改选，保存时不带 productOverride，落宿主产品）。
+  const [newActionProductKey, setNewActionProductKey] = useState(null)
   const [customerRequest, setCustomerRequest] = useState('')
   const [painPoint, setPainPoint] = useState('')
   const [actionSchedule, setActionSchedule] = useState('')
@@ -1118,6 +1125,15 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
     [],
   )
 
+  // V3「新增」面板归属产品目录名（C2）：改选 key → 目录标准名（保存时实时解析，避免双 state 漂移）。
+  const newActionProductName = useMemo(() => {
+    if (!newActionProductKey?.trim()) return ''
+    return (
+      getCatalogProducts().find((p) => p.key === newActionProductKey.trim())?.name ||
+      newActionProductKey.trim()
+    )
+  }, [newActionProductKey])
+
   const applyFeedbackToForm = useCallback((record) => {
     if (!record) return
     setNote(record.note || '')
@@ -1134,6 +1150,11 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
     setEstablishedActionDetail(getEstablishedActionDetailDisplay(record))
     setActionId(record.actionId?.trim() || '')
     setLinkedFromLibrary(Boolean(record.actionId?.trim()))
+    // V3：优先 record 落库标注（12-15 验收反馈 1b——保存「选择已有」重开须回显 library 态，
+    // 不再兜底误落手建）；存量记录无标注 → null（组件按 actionId/内容兜底判定，宁默认手建态）。
+    const savedMode = record.establishedActionMode
+    setEstablishedMode(savedMode === 'library' || savedMode === 'manual' ? savedMode : null)
+    setNewActionProductKey(null)
     setCustomerRequest(getCustomerRequestDraftDisplay(record))
     setPainPoint(getPainPointDraftDisplay(record))
     setActionSchedule(record.actionSchedule || '')
@@ -1504,7 +1525,12 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
       detail: establishedActionDetail,
       scheduleAt: actionSchedule,
       actionId,
-      linkedFromLibrary })
+      linkedFromLibrary,
+      // V3「新增」面板改选产品（C2）：归属 override——productKey=下拉值、productName=目录名。
+      // 仅 manual 模式且改选过时生效；快照仍取宿主记录（问题证据不随归属变化）。
+      ...(establishedMode === 'manual' && newActionProductKey?.trim()
+        ? { productOverride: { productKey: newActionProductKey.trim(), productName: newActionProductName } }
+        : null) })
     Object.assign(patch, actionPatch)
     const nextActionId = String(actionPatch.actionId ?? actionId ?? '').trim()
     if ('actionId' in actionPatch) {
@@ -2550,6 +2576,8 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                 establishedActionDetail={establishedActionDetail}
                 actionSchedule={actionSchedule}
                 linkedFromLibrary={linkedFromLibrary}
+                establishedMode={establishedMode}
+                selectedProductKey={newActionProductKey || undefined}
                 disabled={saving}
                 onSelect={(item) => {
                   setActionId(item.id)
@@ -2557,6 +2585,9 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                   setEstablishedActionDetail(item.detail || '')
                   setActionSchedule(getActionItemDisplayScheduleAt(item))
                   setLinkedFromLibrary(true)
+                  // V3：库选 = 显式 library 模式（风险面①：显式记录，不再靠 actionId 推断）。
+                  setEstablishedMode('library')
+                  setNewActionProductKey(null)
                 }}
                 onClear={() => {
                   setActionId('')
@@ -2564,10 +2595,19 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                   setEstablishedActionDetail('')
                   setActionSchedule('')
                   setLinkedFromLibrary(false)
+                  setEstablishedMode(null)
+                  setNewActionProductKey(null)
                 }}
                 onContentChange={setEstablishedAction}
                 onDetailChange={setEstablishedActionDetail}
                 onScheduleChange={setActionSchedule}
+                onModeChange={(nextMode) => {
+                  // V3：模式切换/落位通知——显式记录（含存量打开后用户切换的轨迹）。
+                  setEstablishedMode(nextMode)
+                }}
+                onNewActionProductChange={(nextProductKey) => {
+                  setNewActionProductKey(nextProductKey || null)
+                }}
               />
             ) : (
               (getEstablishedActionDisplay(feedback) ||

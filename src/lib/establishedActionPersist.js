@@ -33,6 +33,8 @@ import { normalizeActionSchedule } from '../domain/actionSchedule.js'
  * @property {string} [detail]
  * @property {string} [actionId]
  * @property {boolean} [linkedFromLibrary]
+ * @property {{ productKey?: string; productName?: string }} [productOverride] - V3「新增」面板归属产品（12-14 C2）；
+ *   建库与 update 分支均生效（态③：存量手建举措归属修正入口）。
  */
 
 /**
@@ -109,6 +111,7 @@ export async function persistEstablishedActionForTicket(record, input) {
     content,
     detail: input.detail ?? '',
     scheduleAt,
+    productOverride: input.productOverride,
   })
 
   // Prefer local/form actionId so a retry after partial failure updates instead of creating again.
@@ -149,6 +152,8 @@ export async function persistEstablishedActionForTicket(record, input) {
 
   return {
     ...buildLinkedEstablishedActionRecordPatch(item),
+    // 12-15 验收反馈 1b：手建 upsert 分支落 'manual' 标注（覆盖库选 patch 里的 'library'）。
+    establishedActionMode: 'manual',
   }
 }
 

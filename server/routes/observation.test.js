@@ -633,6 +633,199 @@ describeRoutes('observation routes', () => {
     expect(again.statusCode).toBe(409)
   })
 
+  // ── 升级选产品（12-15 D2 · 需求3）：显式改选落对应档 + 回退 + 并集校验 + 审计 ──
+
+  it('promote with productKey lands action under selected product (12-15 D2)', async () => {
+    // builtin 目录（空 meta 测试态）并集内 key：eip/vpc
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'EIP',
+        productName: '弹性公网IP',
+        title: '改选产品升级用例',
+        summary: '改选产品升级用例',
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: 'D2 改选产品验证举措', productKey: 'vpc' },
+    })
+    expect(res.statusCode, res.body).toBe(200)
+    const { actionItemId } = JSON.parse(res.body)
+
+    const { getDb } = await import('../db.js')
+    const row = getDb()
+      .prepare('SELECT payload FROM action_items WHERE id = ?')
+      .get(actionItemId)
+    const actionPayload = JSON.parse(row.payload)
+    // 落库双通道：key=改选值、name=目录名（vpc → 虚拟私有云）
+    expect(actionPayload.productKey).toBe('vpc')
+    expect(actionPayload.productName).toBe('虚拟私有云')
+    // issue 本体 productKey 不动（拍板：问题保留原归属）
+    const issueRow = getDb()
+      .prepare('SELECT payload FROM observation_issues WHERE id = ?')
+      .get(issue.id)
+    expect(JSON.parse(issueRow.payload).productKey ?? issueRow.productKey).not.toBe('vpc')
+
+    // 回收（防污染后续 stats 用例）
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    expect(actionItemRepository.deleteActionItem(actionItemId)).toBe(true)
+  })
+
+  it('promote without productKey falls back to issue product (向后兼容)', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'EIP',
+        productName: '弹性公网IP',
+        title: '回退产品升级用例',
+        summary: '回退产品升级用例',
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: 'D2 回退口径验证举措' },
+    })
+    expect(res.statusCode, res.body).toBe(200)
+    const { actionItemId } = JSON.parse(res.body)
+
+    const { getDb } = await import('../db.js')
+    const row = getDb()
+      .prepare('SELECT payload FROM action_items WHERE id = ?')
+      .get(actionItemId)
+    const actionPayload = JSON.parse(row.payload)
+    // 回退原产品（大写 EIP 不校验——存量兼容语义）
+    expect(actionPayload.productKey).toBe('EIP')
+    expect(actionPayload.productName).toBe('弹性公网IP')
+
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    expect(actionItemRepository.deleteActionItem(actionItemId)).toBe(true)
+  })
+
+  it('promote with productKey out of analysis scope → 400 (D2 并集校验)', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'EIP',
+        productName: '弹性公网IP',
+        title: '并集外 key 升级用例',
+        summary: '并集外 key 升级用例',
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: 'D2 并集外 key 校验举措', productKey: 'bogus_out_of_scope' },
+    })
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body).error).toContain('不在分析范围')
+    // issue 仍 watching（拒绝不半写）
+    const got = await app.inject({
+      method: 'GET',
+      url: `/api/observation/issues/${issue.id}`,
+      headers: authHeaders(false),
+    })
+    expect(JSON.parse(got.body).issue.status).toBe('watching')
+  })
+
+  it('promote audit log records final productKey (12-15 D2 审计增记)', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'EIP',
+        productName: '弹性公网IP',
+        title: '审计产品用例',
+        summary: '审计产品用例',
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: 'D2 审计验证举措', productKey: 'eip' },
+    })
+    expect(res.statusCode, res.body).toBe(200)
+    const { actionItemId } = JSON.parse(res.body)
+
+    const { getDb } = await import('../db.js')
+    const audit = getDb()
+      .prepare(
+        "SELECT detail_json FROM audit_log WHERE action='observation.issue_promote' AND detail_json LIKE ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(`%"actionItemId":"${actionItemId}"%`)
+    expect(audit).toBeTruthy()
+    const detail = JSON.parse(audit.detail_json)
+    expect(detail.productKey).toBe('eip')
+
+    // 回收
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    expect(actionItemRepository.deleteActionItem(actionItemId)).toBe(true)
+  })
+
+  it('promoted issue keeps stats under original product even when action moved (12-15 D3 边界)', async () => {
+    // D3 边界：升级改选产品（举措落 vpc 档）后，留观 stats 仍按 issue 本体 productKey
+    // 统计（EIP 档 +1 promoted），不随举措归属漂移
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/observation/issues',
+      headers: authHeaders(),
+      payload: {
+        productKey: 'EIP',
+        productName: '弹性公网IP',
+        title: 'D3 统计边界用例',
+        summary: 'D3 统计边界用例',
+      },
+    })
+    const { issue } = JSON.parse(created.body)
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(),
+      payload: { content: 'D3 统计边界验证举措', productKey: 'vpc' },
+    })
+    expect(res.statusCode, res.body).toBe(200)
+    const { actionItemId } = JSON.parse(res.body)
+
+    // 升级前该 EIP issue 在 stats：promoted 计数含它（EIP 档）
+    const stats = await app.inject({
+      method: 'GET',
+      url: '/api/observation/issues/stats',
+      headers: authHeaders(false),
+    })
+    const statsBody = JSON.parse(stats.body)
+    const eipRow = statsBody.byProduct.find((row) => row.productKey === 'EIP')
+    expect(eipRow).toBeTruthy()
+    expect(eipRow.counts.promoted).toBeGreaterThanOrEqual(1)
+    // vpc 档不应出现（issue 本体 EIP，未种任何 vpc issue）
+    expect(statsBody.byProduct.find((row) => row.productKey === 'vpc')).toBeUndefined()
+
+    // 回收
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    expect(actionItemRepository.deleteActionItem(actionItemId)).toBe(true)
+  })
+
   it('lists issues filtered by productKey (2026-12-10 需求)', async () => {
     // 种一个 VPC watching issue（EIP/COS 系前面用例已留）
     const created = await app.inject({

@@ -192,5 +192,8 @@ export const observationPromoteBodySchema = {
       maxItems: 20,
       items: { type: 'string', minLength: 1, maxLength: 64 },
     },
+    // 12-15 D2（需求3）：升级可选产品——显式改选时校验并集（路由内联判据），
+    // 缺省回退 issue.productKey
+    productKey: { type: 'string', minLength: 1, maxLength: 64 },
   },
 }

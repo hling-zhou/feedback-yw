@@ -96,6 +96,10 @@ export default function TicketTodoDrawer({
   const [establishedActionDetail, setEstablishedActionDetail] = useState('')
   const [actionSchedule, setActionSchedule] = useState('')
   const [linkedFromLibrary, setLinkedFromLibrary] = useState(false)
+  // 12-15 验收反馈 1b：record 落库标注驱动 Radio 回显（保存「选择已有」重开不误落「新增」）。
+  const [establishedMode, setEstablishedMode] = useState(
+    /** @type {'library' | 'manual' | null} */ (null),
+  )
   const [processNote, setProcessNote] = useState('')
   const [markProcessed, setMarkProcessed] = useState(true)
   const [observationCreateNew, setObservationCreateNew] = useState(true)
@@ -122,6 +126,9 @@ export default function TicketTodoDrawer({
     setEstablishedActionDetail(getEstablishedActionDetailDisplay(ticket) || '')
     setActionSchedule(String(ticket?.actionSchedule || '').trim())
     setLinkedFromLibrary(Boolean(existingId))
+    // 12-15 验收反馈 1b：优先落库标注；存量无标注 → null（组件兜底宁默认手建态）。
+    const savedMode = ticket?.establishedActionMode
+    setEstablishedMode(savedMode === 'library' || savedMode === 'manual' ? savedMode : null)
   }, [open, row, record])
 
   const title = useMemo(() => {
@@ -351,6 +358,7 @@ export default function TicketTodoDrawer({
                         establishedActionDetail={establishedActionDetail}
                         actionSchedule={actionSchedule}
                         linkedFromLibrary={linkedFromLibrary}
+                        establishedMode={establishedMode}
                         disabled={saving}
                         onSelect={(item) => {
                           setActionId(item.id)

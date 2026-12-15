@@ -70,12 +70,20 @@ export function registerPostUseActionRoutes(app) {
     if (requireEdit(request, reply)) return
     const { ownerType, ownerId } = /** @type {{ ownerType: string; ownerId: string }} */ (request.params)
     if (!validOwnerType(ownerType)) return reply.code(400).send({ error: '关联类型无效' })
-    const body = /** @type {{ actionId?: string; newAction?: { content?: string; detail?: string; scheduleAt?: string } }} */ (request.body || {})
+    const body = /** @type {{ actionId?: string; newAction?: { content?: string; detail?: string; scheduleAt?: string; productKey?: string } }} */ (request.body || {})
     if (Boolean(body.actionId) === Boolean(body.newAction)) {
       return reply.code(400).send({ error: '请选择已有举措或填写新举措' })
     }
     // 仅新建议措路径需要最新目录（库选路径不落库新行）；刷新放在校验后避免无效请求白刷。
     if (body.newAction) await refreshProductCatalogForPostUseAction(request.log)
+    // 12-14 C5：newAction.productKey（V3「新增」面板改选）须在分析范围并集内（enabled ||
+    // analysisPostUseRating），非法 key 400——与巡检/工单建库链同判据（productScopeGuard 单源）。
+    if (body.newAction?.productKey) {
+      const { validateProductKeyInAnalysisScope } = await import('../productScopeGuard.js')
+      const scopeError = validateProductKeyInAnalysisScope(
+        String(body.newAction.productKey), '归属产品')
+      if (scopeError) return reply.code(400).send({ error: scopeError })
+    }
     try {
       const result = addPostUseAction(ownerType, ownerId, body, request.user)
       if (!result) return reply.code(404).send({ error: '记录不存在' })

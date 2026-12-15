@@ -47,6 +47,16 @@ const FILE_EXEMPTIONS = new Set([
   'server/routes/storage.js',
   // :410 visit 摘要经 routes/storage.js 旅程计数路由调用，路由层已刷新（上游契约）
   'server/storageRepository.js',
+  // :23/:155 resolvePostUseProductKeyFromCatalog 与改选产品名解析：唯一调用方
+  // routes/postUseActions.js :78 newAction 写入前 refreshProductCatalogForPostUseAction
+  // 已刷新进程内缓存（上游契约，措辞「路由层在写操作前已…刷新」早于判据正则形态）
+  'server/postUseActionService.js',
+  // :27 resolvePostUseImportProductKey：importMany 唯一调用方 routes/postUseJira.js :136
+  // 路由层导入前 loadManagedProductCatalog 已刷新（上游契约；11-18 写入口径修正伴生）
+  'server/postUseJiraRepository.js',
+  // :410 升级改选产品名解析：同文件 :383 refreshProductCatalogForWrite 先于消费（同文件自刷，
+  // 12-15 D2 引入；自刷正则未覆盖 refreshProductCatalogForWrite 形态）
+  'server/routes/observation.js',
 ])
 
 describe('产品目录缓存消费方覆盖守卫（会诊 #2 / 10-25 事故防线）', () => {

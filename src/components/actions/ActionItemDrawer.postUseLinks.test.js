@@ -26,6 +26,19 @@ describe('ActionItemDrawer post-use linked sources wiring', () => {
     expect(source).toContain("item.source === 'post_use' ? (")
   })
 
+  it('patrol source actions render linked failure groups section (12-15 E4 · 需求5)', () => {
+    // 取数上提：抽屉单次 fetch by-action 反查接口（patrolClient 单源）
+    expect(source).toContain('listFailureGroupsByActionId(item.id)')
+    // 纯展示组件接收 groups + 跳转回调（E5 groupId 参数）
+    expect(source).toMatch(/<PatrolLinkedFailureGroups\s+groups=\{patrolFailureGroups\}/)
+    expect(source).toContain('/api-patrol/failures?groupId=')
+    // 分支守卫：只对 api_patrol 来源渲染（含 fetch 的 source 守卫 + 渲染分支）
+    expect(source).toContain("item?.source !== 'api_patrol'")
+    expect(source).toContain("item.source === 'api_patrol' ? (")
+    // 标题数量同源：巡检举措「关联反馈」报失败组数（与 E6 hint 口径一致）
+    expect(source).toContain('关联反馈（来源失败组 ${patrolFailureGroups.length}）')
+  })
+
   it('builds post-use problem scope from the fetched sources and feeds both section 3 and 5 (11-27 聚合面)', () => {
     // 防回潮守卫：数据 fetch 了但没接进聚合面（本次要修的形态）——分区3 face 与分区5 面板都必须消费 postUseScope
     expect(source).toContain('buildPostUseActionProblemScope(item, postUseSources)')

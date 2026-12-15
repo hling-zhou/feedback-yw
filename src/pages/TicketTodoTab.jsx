@@ -498,9 +498,10 @@ export default function TicketTodoTab() {
 
   const columns = [
     {
-      title: '产品名称',
+      // 12-14 拍板：与产品举措与进展 tab 同步更名（原「产品名称」）
+      title: '产品（落地对象）',
       dataIndex: 'productName',
-      width: 100,
+      width: 130,
       fixed: 'left',
       render: (value) => value || '—',
     },

@@ -9,7 +9,8 @@ import {
 } from '../domain/requirementTicketProgress.js'
 import { listActionItems, getActionItem } from '../lib/actionItemClient.js'
 import ActionItemStatusTag from './tags/ActionItemStatusTag.jsx'
-import { getEnabledProducts, getCatalogProduct } from '../lib/productCatalog.js'
+import { getCatalogProduct } from '../lib/productCatalog.js'
+import { getAnalysisEnabledProducts } from '../lib/productCatalog/analysisScope.js'
 import { getProductByKey } from '../lib/taxonomyLoader.js'
 import { resolveProductKeyToCatalog } from '../lib/productCatalog/resolveProductKeyToCatalog.js'
 
@@ -23,15 +24,17 @@ function filterSelectableActionItems(items) {
 }
 
 /**
- * 产品下拉选项（11-18 归一后口径）：启用产品为主体；归一化后的 productKey 若不在
- * 启用清单（如 disabled 的用后即评产品，或未入目录的自定义产品），补一项保证默认
- * 选中值有对应选项——label 优先目录中文名（getCatalogProduct 含 disabled），再 taxonomy，最后 key。
+ * 产品下拉选项（12-14 C0 并集口径）：分析范围产品（enabled || analysisPostUseRating）
+ * 为主体——shared_bw 这类「仅开用后即评分析」的产品也选得到，与复合筛选器白名单同判据
+ * （「选得到的必然筛得到」）；归一化后的 productKey 若不在并集清单（未入目录的自定义
+ * 产品），补一项保证默认选中值有对应选项——label 优先目录中文名（getCatalogProduct 含
+ * disabled），再 taxonomy，最后 key。
  * @param {string | undefined} currentProductKey
  */
 function buildProductSelectOptions(currentProductKey) {
   /** @type {Map<string, string>} */
   const map = new Map()
-  for (const product of getEnabledProducts()) {
+  for (const product of getAnalysisEnabledProducts()) {
     const key = product.key?.trim()
     if (!key) continue
     map.set(key, product.name?.trim() || key)

@@ -42,6 +42,14 @@ const LINKED_TICKET_HEADERS = [
 const LINKED_REQUIREMENT_TICKET_HEADERS = ['需求工单', '需求工单（可选）', '关联需求工单']
 
 /**
+ * 产品归属列双表头兼容（12-14 拍板#9，11-25 往返纪律）：
+ * 新导出/新模板 = 「产品（落地对象）」；旧导出/旧模板 = 「产品名称」。
+ * 两处消费点（parseActionItemImportRow 解析 + parseActionItemImportWorkbook 空行跳过判定）都必须走本清单，
+ * 漏改后者会静默丢「有产品无内容」行（补强⑧）。
+ */
+const PRODUCT_COLUMN_HEADERS = ['产品（落地对象）', '产品名称']
+
+/**
  * 将模板表头（含 *（必填）/（可选））规范为导入字段名。
  *
  * @param {string} header
@@ -185,7 +193,7 @@ export function parseActionItemImportRow(row, options = {}) {
   const content = cell(row, '举措')
   if (!content) return { ok: false, error: '缺少举措内容' }
 
-  const productName = cell(row, '产品名称')
+  const productName = cellAny(row, PRODUCT_COLUMN_HEADERS)
   const productKeyFromMap = productName ? options.productNameToKey?.get(productName) : undefined
 
   const linkedTicketIds = parseLinkedTicketIdsCell(cellAny(row, LINKED_TICKET_HEADERS))
@@ -298,7 +306,9 @@ export function parseActionItemImportWorkbook(buffer, options = {}) {
     const hint = cell(normalizedRow, '提示')
     if (hint === '无数据') return
     const content = cell(normalizedRow, '举措')
-    const productName = cell(normalizedRow, '产品名称')
+    // 补强⑧（12-14）：空行跳过判定的产品列必须与解析处同一双表头清单——
+    // 只改解析处的话，「产品（落地对象）」新导出文件里有产品无内容的行会被当空行静默跳过
+    const productName = cellAny(normalizedRow, PRODUCT_COLUMN_HEADERS)
     if (!content && !productName) return
 
     const parsed = parseActionItemImportRow(normalizedRow, options)

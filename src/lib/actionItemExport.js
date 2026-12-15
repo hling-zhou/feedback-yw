@@ -19,6 +19,12 @@ import {
   formatActionItemUpdatedByDisplay,
 } from '../domain/actionItemRevision.js'
 import { listActionItems } from './actionItemClient.js'
+import { listPostUseActionSources } from './postUseActionClient.js'
+import {
+  buildImpactedProductsFromPostUseItems,
+  buildImpactedProductsFromRecords,
+  formatImpactedProductsInline,
+} from './impactedProducts.js'
 import {
   formatDerivedRequirementStatusLabel,
   getActionItemDisplayScheduleAt,
@@ -33,7 +39,8 @@ export const ACTION_ITEM_STATS_SHEET_NAME = '分产品统计'
 export const ACTION_ITEM_LIST_SHEET_NAME = '举措清单'
 
 export const ACTION_ITEM_STATS_HEADERS = [
-  '产品名称',
+  // 12-14 拍板#9：行维度即归属产品，与页面列名对齐（原「产品名称」）
+  '产品（落地对象）',
   ...ACTION_ITEM_STATUSES.flatMap((status) => [
     ACTION_ITEM_STATUS_LABELS[status],
     actionItemStatusLinkedFeedbackLabel(status),
@@ -43,12 +50,14 @@ export const ACTION_ITEM_STATS_HEADERS = [
 ]
 
 export const ACTION_ITEM_LIST_HEADERS = [
-  '产品名称',
+  // 12-14 拍板#9：归属列与页面列名对齐；「影响产品」= 关联反馈覆盖产品（只读派生，位置=举措后、关联反馈前，与页面同列序）
+  '产品（落地对象）',
   '问题',
   '问题类型',
   '来源',
   '举措',
   '举措详情',
+  '影响产品',
   '关联反馈(本周期)',
   '需求工单',
   '排期时间',
@@ -89,7 +98,7 @@ export function buildActionItemStatsRows(byProduct) {
   const rows = (byProduct || []).map((row) => {
     /** @type {Record<string, string | number>} */
     const out = {
-      产品名称: row.productName || row.productKey || '未标注产品',
+      '产品（落地对象）': row.productName || row.productKey || '未标注产品',
     }
     for (const status of ACTION_ITEM_STATUSES) {
       out[ACTION_ITEM_STATUS_LABELS[status]] = row.counts?.[status] ?? 0
@@ -103,7 +112,7 @@ export function buildActionItemStatsRows(byProduct) {
   if (!rows.length) {
     return [
       {
-        产品名称: '—',
+        '产品（落地对象）': '—',
         ...Object.fromEntries(
           ACTION_ITEM_STATUSES.flatMap((status) => [
             [ACTION_ITEM_STATUS_LABELS[status], 0],
@@ -132,7 +141,7 @@ export function buildActionItemStatsRows(byProduct) {
   }
 
   /** @type {Record<string, string | number>} */
-  const summary = { 产品名称: '合计' }
+  const summary = { '产品（落地对象）': '合计' }
   for (const status of ACTION_ITEM_STATUSES) {
     summary[ACTION_ITEM_STATUS_LABELS[status]] = totals[status]
     summary[actionItemStatusLinkedFeedbackLabel(status)] = feedbackTotals[status]
@@ -145,20 +154,64 @@ export function buildActionItemStatsRows(byProduct) {
 }
 
 /**
+ * 清单行构造（12-14 需求2 新增「影响产品」列）：
+ * - ticket/observation：linkedInPeriod（修正①同 resolver 口径）→ feedbackByTicketId 双读去重——与页面 cell 同判据；
+ * - post_use：逐条拉 listPostUseActionSources（修正⑤ 用户拍板「逐条拉 + 如实降级」——与页面 cell 零偏差、
+ *   复用修正② actionId 级模块缓存防重复拉）；单条失败该行写 — 并计入 degradedCount（调用方落尾注/提示，禁静默）；
+ * - api_patrol：恒 —（巡检举措不挂工单）。
+ *
  * @param {ActionItem[]} items
  * @param {Set<string> | null | undefined} periodTicketIdSet
  * @param {Map<string, import('./types.js').FeedbackRecord>} [feedbackByTicketId]
  * @param {Map<string, string>} [productNameByKey]
- * @returns {Record<string, string>[]}
+ * @returns {Promise<{ rows: Record<string, string>[]; degradedImpactedCount: number }>}
  */
-export function buildActionItemListRows(items, periodTicketIdSet, feedbackByTicketId, productNameByKey) {
-  return (items || []).map((item) => {
+export async function buildActionItemListRows(items, periodTicketIdSet, feedbackByTicketId, productNameByKey) {
+  let degradedImpactedCount = 0
+
+  const productsByActionId = new Map()
+  await Promise.all(
+    (items || [])
+      .filter((item) => (item.source || 'ticket') === 'post_use')
+      .map(async (item) => {
+        try {
+          const res = await listPostUseActionSources(item.id)
+          productsByActionId.set(
+            item.id,
+            buildImpactedProductsFromPostUseItems([...(res?.traces || []), ...(res?.visits || [])]),
+          )
+        } catch {
+          // 失败行如实降级：写 — + 计数（尾注由调用方展示），禁静默当空值（11-25 教训）
+          productsByActionId.set(item.id, null)
+        }
+      }),
+  )
+
+  const rows = (items || []).map((item) => {
     // 来源列输出档名（11-24 拍板）：与「产品举措与进展」档名一致，导出→导入往返闭环
     const sources = ACTION_ITEM_SOURCE_LABELS[item.source || 'ticket'] || ACTION_ITEM_SOURCE_LABELS.ticket
     const linkedInPeriod = linkedTicketIdsInPeriod(item.linkedTicketIds, periodTicketIdSet)
     const linkedGrouped = formatLinkedTicketIdsGroupedForExport(
       groupLinkedTicketIdsByMonth(linkedInPeriod, feedbackByTicketId),
     )
+
+    // 影响产品（12-14 需求2）：与页面 ImpactedProductsCell 同源单源 impactedProducts.js
+    const source = item.source || 'ticket'
+    let impactedText = '—'
+    if (source === 'post_use') {
+      const products = productsByActionId.get(item.id)
+      if (products === null) {
+        degradedImpactedCount += 1
+        impactedText = '—'
+      } else {
+        impactedText = formatImpactedProductsInline(products)
+      }
+    } else if (source !== 'api_patrol') {
+      const records = linkedInPeriod
+        .map((ticketId) => feedbackByTicketId?.get(ticketId))
+        .filter(Boolean)
+      impactedText = formatImpactedProductsInline(buildImpactedProductsFromRecords(records))
+    }
 
     const requirementLinked = isActionItemInRequirementLinkMode(item)
     const scheduleAt = getActionItemDisplayScheduleAt(item)
@@ -170,12 +223,13 @@ export function buildActionItemListRows(items, periodTicketIdSet, feedbackByTick
       ACTION_ITEM_LIST_HEADERS.map((header) => {
         /** @type {Record<string, string>} */
         const row = {
-          产品名称: resolveActionItemProductDisplayName(item, productNameByKey),
+          '产品（落地对象）': resolveActionItemProductDisplayName(item, productNameByKey),
           问题: item.painPointSnapshot || '',
           问题类型: item.problemTypeSnapshot || '',
           来源: sources,
           举措: item.content || '',
           举措详情: item.detail || '',
+          影响产品: impactedText,
           '关联反馈(本周期)': linkedGrouped,
           需求工单: (item.linkedRequirementTicketIds || []).join('; '),
           排期时间: scheduleAt,
@@ -189,6 +243,8 @@ export function buildActionItemListRows(items, periodTicketIdSet, feedbackByTick
       }),
     )
   })
+
+  return { rows, degradedImpactedCount }
 }
 
 /**
@@ -213,8 +269,9 @@ function triggerDownload(blob, filename) {
  * @param {Map<string, import('./types.js').FeedbackRecord>} [options.feedbackByTicketId]
  * @param {Map<string, string>} [options.productNameByKey]
  * @param {string} [options.filename]
+ * @returns {Promise<{ degradedImpactedCount: number }>} - post_use 影响产品降级行数（修正⑤：失败如实计数，调用方提示禁静默）
  */
-export function downloadActionItemsExcel({
+export async function downloadActionItemsExcel({
   items,
   statsByProduct,
   periodTicketIdSet,
@@ -227,7 +284,7 @@ export function downloadActionItemsExcel({
     : aggregateActionItemsByProductStatus(items, { periodTicketIdSet, productNameByKey })
 
   const statsRows = buildActionItemStatsRows(byProduct)
-  const listRows = buildActionItemListRows(
+  const { rows: listRows, degradedImpactedCount } = await buildActionItemListRows(
     items,
     periodTicketIdSet,
     feedbackByTicketId,
@@ -252,6 +309,7 @@ export function downloadActionItemsExcel({
     blob,
     filename || `举措与进展-${new Date().toISOString().slice(0, 10)}.xlsx`,
   )
+  return { degradedImpactedCount }
 }
 
 /**
@@ -269,15 +327,16 @@ function sheetNameSafe(name) {
  * @param {Set<string> | null | undefined} [options.periodTicketIdSet]
  * @param {Map<string, import('./types.js').FeedbackRecord>} [options.feedbackByTicketId]
  * @param {Map<string, string>} [options.productNameByKey]
- * @returns {XLSX.WorkBook} - 首个 sheet 为跨来源汇总「全部·分产品统计」（总览）；其后每个有数据的档一组「{档名}·分产品统计」「{档名}·举措清单」
+ * @returns {Promise<{ wb: XLSX.WorkBook; degradedImpactedCount: number }>} - wb 首个 sheet 为跨来源汇总「全部·分产品统计」（总览）；其后每个有数据的档一组「{档名}·分产品统计」「{档名}·举措清单」；degradedImpactedCount=post_use 影响产品降级行数
  */
-export function buildActionItemsWorkbookBySource({
+export async function buildActionItemsWorkbookBySource({
   items,
   periodTicketIdSet,
   feedbackByTicketId,
   productNameByKey,
 }) {
   const wb = XLSX.utils.book_new()
+  let degradedImpactedCount = 0
   /** @type {NonNullable<ActionItem['source']>[]} */
   const sourceOrder = ['ticket', 'post_use', 'observation', 'api_patrol']
 
@@ -301,12 +360,13 @@ export function buildActionItemsWorkbookBySource({
       productNameByKey,
     })
     const statsRows = buildActionItemStatsRows(byProduct)
-    const listRows = buildActionItemListRows(
+    const { rows: listRows, degradedImpactedCount: scopedDegraded } = await buildActionItemListRows(
       scoped,
       periodTicketIdSet,
       feedbackByTicketId,
       productNameByKey,
     )
+    degradedImpactedCount += scopedDegraded
 
     const statsSheet = XLSX.utils.json_to_sheet(statsRows, { header: ACTION_ITEM_STATS_HEADERS })
     const listSheet = XLSX.utils.json_to_sheet(
@@ -321,7 +381,7 @@ export function buildActionItemsWorkbookBySource({
     const emptySheet = XLSX.utils.json_to_sheet([{ 提示: '无数据' }])
     XLSX.utils.book_append_sheet(wb, emptySheet, '举措清单')
   }
-  return wb
+  return { wb, degradedImpactedCount }
 }
 
 /**
@@ -334,15 +394,16 @@ export function buildActionItemsWorkbookBySource({
  * @param {Map<string, import('./types.js').FeedbackRecord>} [options.feedbackByTicketId]
  * @param {Map<string, string>} [options.productNameByKey]
  * @param {string} [options.filename]
+ * @returns {Promise<{ exported: number; degradedImpactedCount: number }>}
  */
-export function downloadActionItemsExcelBySource({
+export async function downloadActionItemsExcelBySource({
   items,
   periodTicketIdSet,
   feedbackByTicketId,
   productNameByKey,
   filename,
 }) {
-  const wb = buildActionItemsWorkbookBySource({
+  const { wb, degradedImpactedCount } = await buildActionItemsWorkbookBySource({
     items,
     periodTicketIdSet,
     feedbackByTicketId,
@@ -355,7 +416,7 @@ export function downloadActionItemsExcelBySource({
     }),
     filename || `举措与进展-按来源分表-${new Date().toISOString().slice(0, 10)}.xlsx`,
   )
-  return (items || []).length
+  return { exported: (items || []).length, degradedImpactedCount }
 }
 
 /**
@@ -368,6 +429,7 @@ export function downloadActionItemsExcelBySource({
  * @param {string} [options.scopeLabel]
  * @param {string} [options.periodLabel]
  * @param {boolean} [options.bySource] - true=按来源档分 sheet（忽略 statsByProduct，每档自带统计）
+ * @returns {Promise<{ exported: number; degradedImpactedCount: number }>} - degradedImpactedCount：post_use 影响产品取数失败降级行数（修正⑤：调用方须如实提示，禁静默）
  */
 export async function exportActionItemsWithQuery({
   query,
@@ -392,7 +454,7 @@ export async function exportActionItemsWithQuery({
       filename: `举措与进展-${scopePart}${periodPart}-${datePart}.xlsx`,
     })
   }
-  downloadActionItemsExcel({
+  const { degradedImpactedCount } = await downloadActionItemsExcel({
     items,
     statsByProduct,
     periodTicketIdSet,
@@ -400,5 +462,5 @@ export async function exportActionItemsWithQuery({
     productNameByKey,
     filename: `举措与进展-${scopePart}${periodPart}-${datePart}.xlsx`,
   })
-  return items.length
+  return { exported: items.length, degradedImpactedCount }
 }

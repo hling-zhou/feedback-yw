@@ -385,6 +385,81 @@ describeApi('post-use multiple actions API', () => {
     })
   })
 
+  it('newAction.productKey takes precedence over owner product (12-14 C4 · V3 需求 1)', async () => {
+    // V3「新增」面板改选产品：newAction.productKey 优先（目录名解析），
+    // 缺省回退 owner 产品名（向后兼容）。真实链路：完整路由 POST + 落库读回。
+    // 身份全库唯一（11 规则 §11）：独立 itemKey/产品名。
+    const { postUseJiraRepository } = await import('../postUseJiraRepository.js')
+    const { storageRepository } = await import('../storageRepository.js')
+    // 注入目录（云专线 dc + 自定义 vpc）保证 productKey→name 解析可命中
+    storageRepository.putMeta('product_catalog_managed_v1', {
+      version: 1, updatedAt: 't', products: [
+        { key: 'dc', name: '云专线', enabled: true, specs: [] },
+        { key: 'vpc', name: '虚拟私有云', enabled: true, specs: [] },
+      ], deletedKeys: [], disabledAnalysisKeys: [],
+    })
+
+    const ownerTrace = postUseJiraRepository.archiveMany([{
+      itemKey: 'q:ACTION-C4-OVERRIDE:云专线:2026-10', importMonth: '2026-10',
+      productName: '云专线', customerName: 'C4客户', customerCode: 'ACTION-C4-OVERRIDE',
+    }])[0]
+
+    // ① 带 productKey=vpc（≠ owner 云专线）→ 落库 vpc + 目录名「虚拟私有云」
+    const created = await app.inject({
+      method: 'POST', url: `/api/post-use-actions/trace/${ownerTrace.id}`, headers: editorHeaders(),
+      payload: { newAction: { content: 'C4 改选产品验证举措', productKey: 'vpc' } },
+    })
+    expect(created.statusCode, created.body).toBe(200)
+    const createdId = created.json().action.id
+    expect(created.json().action.productKey).toBe('vpc')
+    expect(created.json().action.productName).toBe('虚拟私有云')
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    const item = actionItemRepository.getActionItem(createdId)
+    expect(item?.productKey).toBe('vpc')
+    expect(item?.productName).toBe('虚拟私有云')
+
+    // ② 不带 productKey → 回退 owner 产品名解析（云专线 → dc，11-18 口径回归）
+    const fallback = await app.inject({
+      method: 'POST', url: `/api/post-use-actions/trace/${ownerTrace.id}`, headers: editorHeaders(),
+      payload: { newAction: { content: 'C4 回退口径验证举措' } },
+    })
+    expect(fallback.statusCode, fallback.body).toBe(200)
+    const fallbackId = fallback.json().action.id
+    expect(fallback.json().action.productKey).toBe('dc')
+    expect(fallback.json().action.productName).toBe('云专线')
+
+    // 清理（构造型身份唯一纪律）
+    for (const actionId of [createdId, fallbackId]) {
+      await app.inject({
+        method: 'DELETE', url: `/api/post-use-actions/trace/${ownerTrace.id}/${actionId}`,
+        headers: editorHeaders(),
+      })
+    }
+    const { getDb } = await import('../db.js')
+    for (const actionId of [createdId, fallbackId]) {
+      getDb().prepare('DELETE FROM action_items WHERE id = ?').run(actionId)
+    }
+    getDb().prepare('DELETE FROM post_use_jira_items WHERE id = ?').run(ownerTrace.id)
+  })
+
+  it('newAction.productKey out of analysis scope → 400 (12-14 C5 服务端并集校验)', async () => {
+    // 并集外/目录外 key：防 API 直调绕过前端下拉（正常流程 options 来自并集目录）。
+    const { postUseJiraRepository } = await import('../postUseJiraRepository.js')
+    const scopeTrace = postUseJiraRepository.archiveMany([{
+      itemKey: 'q:ACTION-C5-SCOPE:云专线:2026-10', importMonth: '2026-10',
+      productName: '云专线', customerName: 'C5客户', customerCode: 'ACTION-C5-SCOPE',
+    }])[0]
+    const res = await app.inject({
+      method: 'POST', url: `/api/post-use-actions/trace/${scopeTrace.id}`, headers: editorHeaders(),
+      payload: { newAction: { content: 'C5 并集外 key 校验举措', productKey: 'bogus_out_of_scope' } },
+    })
+    expect(res.statusCode).toBe(400)
+    expect(res.json().error).toContain('不在分析范围')
+    // 清理（无库写入，只删 trace 行）
+    const { getDb } = await import('../db.js')
+    getDb().prepare('DELETE FROM post_use_jira_items WHERE id = ?').run(scopeTrace.id)
+  })
+
   it('library link backfills empty painPointSnapshot even when legacy links exist (11-27 fill-if-empty 二次修复)', async () => {
     // 选库路径 fill-if-empty 补齐（二次修复）：存量举措带旧关联（修复前建的，
     // 问题为空）从举措库选它关联新溯源记录时也必须补齐——首版"无任何关联才补"

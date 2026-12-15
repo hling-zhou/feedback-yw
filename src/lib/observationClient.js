@@ -218,7 +218,7 @@ export async function searchObservationRecords(params) {
  * 升级为正式举措（F2 改版，2026-12-10）：表单填写举措内容等字段（对齐新建举措），
  * 服务端创建 action_items(source=observation) 并把 issue 转 promoted。
  * @param {string} issueId
- * @param {{ content: string, detail?: string, status?: string, scheduleAt?: string, linkedRequirementTicketIds?: string[] }} [payload]
+ * @param {{ content: string, detail?: string, status?: string, scheduleAt?: string, linkedRequirementTicketIds?: string[], productKey?: string }} [payload]
  * @returns {Promise<{ ok: boolean, actionItemId: string }>}
  */
 export async function promoteObservationIssue(issueId, payload) {

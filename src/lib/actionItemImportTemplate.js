@@ -1,9 +1,9 @@
 import * as XLSX from 'xlsx'
 import { ACTION_ITEM_LIST_SHEET_NAME } from './actionItemExport.js'
 
-/** 导入模板表头（必填项用 * 标记） */
+/** 导入模板表头（必填项用 * 标记）；产品列 12-14 拍板#9 与页面/导出对齐（旧「产品名称（可选）」仍可导入） */
 export const ACTION_ITEM_IMPORT_TEMPLATE_HEADERS = [
-  '产品名称（可选）',
+  '产品（落地对象）（可选）',
   '问题（可选）',
   '问题类型（可选）',
   '来源（可选）',

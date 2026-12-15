@@ -7,18 +7,21 @@ import {
   normalizeTicketTodoLinkedTicketIds,
 } from '../domain/ticketTodo.js'
 import TicketTodoStatusTag from './tags/TicketTodoStatusTag.jsx'
-import { getEnabledProducts } from '../lib/productCatalog.js'
+import { getAnalysisEnabledProducts } from '../lib/productCatalog/analysisScope.js'
 import { getProductByKey } from '../lib/taxonomyLoader.js'
 
 /** @typedef {import('../domain/ticketTodo.js').TicketTodoRow} TicketTodoRow */
 
 /**
+ * 产品下拉选项（12-14 C0 并集口径）：分析范围产品（enabled || analysisPostUseRating）
+ * 为主体——与 ActionItemSelect / 复合筛选器白名单同判据；当前 key 不在并集时补一项
+ * （label 优先 taxonomy 名称，兜底 key 本身）。
  * @param {string | undefined} currentProductKey
  */
 function buildProductSelectOptions(currentProductKey) {
   /** @type {Map<string, string>} */
   const map = new Map()
-  for (const product of getEnabledProducts()) {
+  for (const product of getAnalysisEnabledProducts()) {
     const key = product.key?.trim()
     if (!key) continue
     map.set(key, product.name?.trim() || key)

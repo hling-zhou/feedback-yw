@@ -48,7 +48,7 @@ export function buildActionItemSnapshotsFromRecord(record) {
 
 /**
  * @param {FeedbackRecord} record
- * @param {{ content: string; detail?: string; scheduleAt?: string }} input
+ * @param {{ content: string; detail?: string; scheduleAt?: string; productOverride?: { productKey?: string; productName?: string } }} input
  * @returns {Partial<ActionItem>}
  */
 export function buildManualEstablishedActionUpsertPayload(record, input) {
@@ -57,6 +57,14 @@ export function buildManualEstablishedActionUpsertPayload(record, input) {
   const scheduleAt = normalizeActionSchedule(input.scheduleAt)
   return {
     ...buildActionItemProductFields(record),
+    // V3（12-14 C2）：「新增」面板改选产品时 override 归属（需求 1 核心）；
+    // 快照仍取宿主记录（buildActionItemSnapshotsFromRecord），问题证据不随归属变化。
+    ...(input.productOverride?.productKey?.trim()
+      ? {
+          productKey: input.productOverride.productKey.trim(),
+          productName: String(input.productOverride.productName || input.productOverride.productKey).trim(),
+        }
+      : null),
     content,
     detail,
     scheduleAt,
@@ -67,6 +75,8 @@ export function buildManualEstablishedActionUpsertPayload(record, input) {
 
 /**
  * 选库后写入工单的 patch（R4：文本副本 + actionId；排期来自库）。
+ * 12-15 验收反馈 1b：随 patch 落 establishedActionMode='library' 标注——重开抽屉时
+ * Radio 回显「选择已有」而非兜底误落「新增」。
  *
  * @param {ActionItem} actionItem
  */
@@ -75,6 +85,7 @@ export function buildLinkedEstablishedActionRecordPatch(actionItem) {
     ...buildEstablishedActionFullSavePatch(actionItem.content, actionItem.detail),
     actionId: actionItem.id,
     actionSchedule: normalizeActionSchedule(getActionItemDisplayScheduleAt(actionItem)),
+    establishedActionMode: 'library',
   }
 }
 
@@ -150,6 +161,7 @@ export function buildSnapshotPatchOnTicketLink(item, record) {
 
 /**
  * 清空确立举措与库关联（不删除 ActionItem）。
+ * 12-15 验收反馈 1b：模式标注一并清空（无确立结果时无模式语义）。
  */
 export function buildClearEstablishedActionRecordPatch() {
   return {
@@ -158,6 +170,7 @@ export function buildClearEstablishedActionRecordPatch() {
     establishedActionDetail: '',
     actionId: '',
     actionSchedule: '',
+    establishedActionMode: '',
   }
 }
 

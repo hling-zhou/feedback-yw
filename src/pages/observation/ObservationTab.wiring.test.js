@@ -124,6 +124,23 @@ describe('ObservationTab structure', () => {
     expect(tab).toContain("status: requirementLinkEnabled ? 'pending_evaluation' : values.status")
   })
 
+  it('promote modal selects product with union scope options (12-15 D1 · 需求3)', () => {
+    // 产品只读文本 → Select（并集口径单源 buildNewActionProductOptions），
+    // 默认值=当前问题归属产品，原产品 secondary 旁注提示归档差异
+    const tab = read('ObservationTab.jsx')
+    expect(tab).toContain(
+      "import { buildNewActionProductOptions } from '../../components/actions/EstablishedActionFields.jsx'",
+    )
+    expect(tab).toContain('name="productKey"')
+    expect(tab).toContain('promoteProductOptions')
+    expect(tab).toContain('productKey: issue?.productKey || undefined')
+    expect(tab).toContain('原问题归属：')
+    // 提交链带 productKey（服务端优先、缺省回退）
+    expect(tab).toContain('productKey: values.productKey?.trim() || undefined')
+    // 旧只读形态禁回潮（产品只读文本已替换为 Select）
+    expect(tab).not.toContain("{promoteIssue?.productName || '—'}")
+  })
+
   it('both lists expose product filter wired to query (2026-12-10 需求)', () => {
     // 列表：筛选器 + reload/导出组参
     const tab = read('ObservationTab.jsx')

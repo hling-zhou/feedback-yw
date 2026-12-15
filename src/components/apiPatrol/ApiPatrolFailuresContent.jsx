@@ -66,6 +66,8 @@ export default function ApiPatrolFailures() {
   const { can, user } = useAuth()
   const [searchParams] = useSearchParams()
   const rootCauseFromUrl = searchParams.get('rootCauseL1') || ''
+  // 12-15 E5（需求5）：举措详情抽屉跳转参数——按 groupId 直开组抽屉（初始化消费一次）
+  const groupIdFromUrl = searchParams.get('groupId') || ''
   // 11-20 拍板：处理反馈门控从 manageTags 收敛到 editRecord（对齐反馈库抽屉 canEdit 口径）——
   // admin/editor/partial_editor 可编辑；viewer 也能看到分区三，只读展示已填反馈（不再整区隐藏）。
   const readOnly = !can('editRecord')
@@ -210,6 +212,17 @@ export default function ApiPatrolFailures() {
       setDrawerLoading(false)
     }
   }, [message])
+
+  // 12-15 E5（需求5）：举措抽屉「查看失败组」跳转——groupId 参数初始化消费一次：
+  // 切 groups tab + 直开组抽屉。ref 防重复消费（StrictMode 双执行/参数残留重入）。
+  const consumedGroupIdRef = useRef('')
+  useEffect(() => {
+    if (!groupIdFromUrl || consumedGroupIdRef.current === groupIdFromUrl) return
+    consumedGroupIdRef.current = groupIdFromUrl
+    setActiveTab('groups')
+    const id = Number(groupIdFromUrl)
+    if (Number.isInteger(id)) void openDrawer(id)
+  }, [groupIdFromUrl, openDrawer])
 
   const submitFeedback = useCallback(async (groupId, payload, isSubmit) => {
     try {
@@ -728,6 +741,8 @@ function FailureGroupDrawer({ groupId, data, loading, readOnly, onClose, onSubmi
         actionId: /** @type {{actionId?: string}} */ (group).actionId || '',
         establishedAction: /** @type {{establishedAction?: string}} */ (group).establishedAction || '',
         actionSchedule: /** @type {{actionSchedule?: string}} */ (group).actionSchedule || '',
+        // 12-14 C3：V3「新增」面板归属产品改选值（组件受控回调写入；组打开时重置为空=未改选）
+        createProductKey: '',
         rootCauseL1Manual: /** @type {{rootCauseL1Manual?: string}} */ (group).rootCauseL1Manual || undefined,
         rootCauseL2Manual: /** @type {{rootCauseL2Manual?: string}} */ (group).rootCauseL2Manual || '',
       })
@@ -739,7 +754,9 @@ function FailureGroupDrawer({ groupId, data, loading, readOnly, onClose, onSubmi
     const values = await form.validateFields()
     setSubmitting(true)
     try {
-      await onSubmit(groupId, values, confirmSubmit)
+      // 12-14 C3：createProductKey 无注册 Form.Item（组件受控回调写入 form store），
+      // validateFields 只返回注册字段——显式补读防丢（V3「新增」面板归属改选值直通 PATCH）。
+      await onSubmit(groupId, { ...values, createProductKey: form.getFieldValue('createProductKey') || '' }, confirmSubmit)
       form.resetFields()
       setConfirmOpen(false)
     } finally {
@@ -967,7 +984,7 @@ function FailureGroupDrawer({ groupId, data, loading, readOnly, onClose, onSubmi
                   {/* 确立举措（11-18 拍板）：与投诉咨询单抽屉同语义——库选/手填 + 排期可空；不强制必填。
                       Form.Item noStyle shouldUpdate 桥接——组件读 props 需 form 值变化触发重渲染 */}
                   <Form.Item noStyle shouldUpdate={(a, b) =>
-                    a.actionId !== b.actionId || a.establishedAction !== b.establishedAction || a.actionSchedule !== b.actionSchedule}>
+                    a.actionId !== b.actionId || a.establishedAction !== b.establishedAction || a.actionSchedule !== b.actionSchedule || a.createProductKey !== b.createProductKey}>
                     {() => (
                       <EstablishedActionFields
                         productKey={group ? String(/** @type {{productKey?: string}} */ (group).productKey || '') : ''}
@@ -975,6 +992,7 @@ function FailureGroupDrawer({ groupId, data, loading, readOnly, onClose, onSubmi
                         actionId={form.getFieldValue('actionId') || ''}
                         establishedAction={form.getFieldValue('establishedAction') || ''}
                         actionSchedule={form.getFieldValue('actionSchedule') || ''}
+                        selectedProductKey={form.getFieldValue('createProductKey') || undefined}
                         disabled={submitting}
                         onSelect={(item) => form.setFieldsValue({
                           actionId: item.id,
@@ -982,9 +1000,10 @@ function FailureGroupDrawer({ groupId, data, loading, readOnly, onClose, onSubmi
                           // ActionItem 领域类型与组件回调类型的历史错位同 ActionItemSelect 基线——局部断言
                           actionSchedule: getActionItemDisplayScheduleAt(/** @type {any} */ (item)),
                         })}
-                        onClear={() => form.setFieldsValue({ actionId: '', establishedAction: '', actionSchedule: '' })}
+                        onClear={() => form.setFieldsValue({ actionId: '', establishedAction: '', actionSchedule: '', createProductKey: '' })}
                         onContentChange={(v) => form.setFieldsValue({ establishedAction: v })}
                         onScheduleChange={(v) => form.setFieldsValue({ actionSchedule: v })}
+                        onNewActionProductChange={(productKey) => form.setFieldsValue({ createProductKey: productKey || '' })}
                       />
                     )}
                   </Form.Item>

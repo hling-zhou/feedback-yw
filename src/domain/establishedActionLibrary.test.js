@@ -12,7 +12,8 @@ import {
 } from './establishedActionLibrary.js'
 
 describe('establishedActionLibrary', () => {
-  const record = {
+  // 测试构造字段只是 FeedbackRecord 的子集（快照函数只读这些），cast 免逐用例补全字段
+  const record = /** @type {import('../lib/types.js').FeedbackRecord} */ ({
     id: 'r1',
     ticketId: 'T-100',
     dataSourceType: 'complaint_ticket',
@@ -22,7 +23,7 @@ describe('establishedActionLibrary', () => {
     journeyL1: '使用',
     painPoint: '连接失败',
     problemSummary: '连接失败',
-  }
+  })
 
   it('buildManualEstablishedActionUpsertPayload includes snapshots and status', () => {
     const payload = buildManualEstablishedActionUpsertPayload(record, {
@@ -63,6 +64,8 @@ describe('establishedActionLibrary', () => {
       establishedActionDetail: '补充说明',
       actionId: 'act-1',
       actionSchedule: '2026-10-01',
+      // 12-15 验收反馈 1b：库选 patch 落 'library' 标注（Radio 回显不误落「新增」）
+      establishedActionMode: 'library',
     })
   })
 
@@ -109,6 +112,8 @@ describe('establishedActionLibrary', () => {
       establishedActionDetail: '',
       actionId: '',
       actionSchedule: '',
+      // 12-15 验收反馈 1b：无确立结果时模式标注一并清空
+      establishedActionMode: '',
     })
   })
 
@@ -222,5 +227,51 @@ describe('establishedActionLibrary', () => {
       updatedAt: '',
     }
     expect(buildSnapshotPatchForEmptyFields(item, record)?.painPointSnapshot).toBeUndefined()
+  })
+
+  // V3（12-14 C2）：「新增」面板 productOverride——归属可改、快照仍取宿主记录。
+  describe('productOverride（V3 需求 1）', () => {
+    it('override 落库：productKey/productName 用下拉值，快照不随归属变化', () => {
+      const payload = buildManualEstablishedActionUpsertPayload(record, {
+        content: '跨产品举措',
+        scheduleAt: '2026-09-01',
+        productOverride: { productKey: 'eip', productName: '弹性公网IP' },
+      })
+      expect(payload.productKey).toBe('eip')
+      expect(payload.productName).toBe('弹性公网IP')
+      // 快照仍取宿主记录（vpc 工单的证据），不随归属变
+      expect(payload.painPointSnapshot).toBe('连接失败')
+      expect(payload.problemTypeSnapshot).toBe('故障')
+      expect(payload.journeyL1Snapshot).toBe('使用')
+    })
+
+    it('不传 override 维持宿主产品（向后兼容）', () => {
+      const payload = buildManualEstablishedActionUpsertPayload(record, {
+        content: '常规举措',
+        scheduleAt: '',
+      })
+      expect(payload.productKey).toBe('vpc')
+      expect(payload.productName).toBe('虚拟私有云')
+    })
+
+    it('override productKey 空串 = 无效不生效（不覆盖宿主产品）', () => {
+      const payload = buildManualEstablishedActionUpsertPayload(record, {
+        content: '空 override',
+        scheduleAt: '',
+        productOverride: { productKey: '  ', productName: '' },
+      })
+      expect(payload.productKey).toBe('vpc')
+      expect(payload.productName).toBe('虚拟私有云')
+    })
+
+    it('override productName 缺省回退 key 本身', () => {
+      const payload = buildManualEstablishedActionUpsertPayload(record, {
+        content: '只有 key 的 override',
+        scheduleAt: '',
+        productOverride: { productKey: 'shared_bw' },
+      })
+      expect(payload.productKey).toBe('shared_bw')
+      expect(payload.productName).toBe('shared_bw')
+    })
   })
 })

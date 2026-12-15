@@ -345,3 +345,107 @@ describe('导入 upsert 判定键（11-25 拍板：NFKC 全半角 + 小写折叠
     expect(hit?.id).toBe('f1')
   })
 })
+
+describe('产品列双表头兼容（12-14 拍板#9，11-25 往返纪律）', () => {
+  it('新表头「产品（落地对象）」与旧表头「产品名称」均可读（cellAny 双表头）', () => {
+    const newName = parseActionItemImportRow(
+      { 举措: '新表头行', '产品（落地对象）': 'VPC' },
+      { firstProposedAt: '2026-12-14' },
+    )
+    expect(newName.ok).toBe(true)
+    if (newName.ok) expect(newName.item.productName).toBe('VPC')
+
+    const oldName = parseActionItemImportRow(
+      { 举措: '旧表头行', 产品名称: 'EIP' },
+      { firstProposedAt: '2026-12-14' },
+    )
+    expect(oldName.ok).toBe(true)
+    if (oldName.ok) expect(oldName.item.productName).toBe('EIP')
+  })
+
+  it('新模板表头「产品（落地对象）（可选）」归一链全链实测：剥（可选）→ 完整保留（补强⑧锁行为）', () => {
+    // 归一剥「（可选）」尾缀后必须完整保留「产品（落地对象）」，不得丢括号后缀成裸「产品」
+    expect(normalizeActionItemImportHeader('产品（落地对象）（可选）')).toBe('产品（落地对象）')
+    // 模板表头整体走 normalize+parse 全链：模板空行填内容后可导入
+    const row = normalizeActionItemImportRow({
+      ...Object.fromEntries(ACTION_ITEM_IMPORT_TEMPLATE_HEADERS.map((h) => [h, ''])),
+      举措: '模板全链行',
+    })
+    row['产品（落地对象）'] = 'VPC'
+    const parsed = parseActionItemImportRow(row, { firstProposedAt: '2026-12-14' })
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) expect(parsed.item.productName).toBe('VPC')
+  })
+
+  it('新导出文件「有产品无内容」行不被误判空行（补强⑧：两处消费点同步双表头）', () => {
+    // 空行跳过判定处也走 cellAny 双表头——新表头只填产品不填举措的行须进入解析（报「缺少举措内容」错）而非静默跳过
+    const wb = XLSX.utils.book_new()
+    const sheet = XLSX.utils.json_to_sheet([
+      { 举措: '正常行', '产品（落地对象）': 'VPC' },
+      { 举措: '', '产品（落地对象）': 'EIP' }, // 有产品无内容
+    ])
+    XLSX.utils.book_append_sheet(wb, sheet, '举措清单')
+    const buffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' })
+    const result = parseActionItemImportWorkbook(buffer, { firstProposedAt: '2026-12-14' })
+    expect(result.rows).toHaveLength(1)
+    // 第二行不被静默跳过，而是进 errors（Excel 第 3 行：缺少举措内容）
+    expect(result.errors).toEqual([{ row: 3, error: '缺少举措内容' }])
+  })
+
+  it('新导出含「影响产品」列：导入语义=只读派生，parser 不消费该列', () => {
+    const parsed = parseActionItemImportRow(
+      { 举措: '派生列不消费', '产品（落地对象）': 'VPC', 影响产品: '云主机, 云硬盘' },
+      { firstProposedAt: '2026-12-14' },
+    )
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) {
+      // 影响产品是关联反馈的推导值，不得进 item 任何字段
+      expect(JSON.stringify(parsed.item)).not.toContain('云硬盘')
+    }
+  })
+})
+
+describe('导出→导入往返守卫（12-14 需求2，11-25 纪律：join 率 100%）', () => {
+  it('导出行再 parse：内容+产品 upsert 键命中既有举措，不重复新建（join 率 100%）', async () => {
+    const { buildActionItemListRows } = await import('./actionItemExport.js')
+    const items = [
+      {
+        id: 'rt-1',
+        productKey: 'vpc',
+        productName: 'VPC',
+        content: '优化控制台',
+        status: 'in_progress',
+        scheduleAt: '2026-08-01',
+        firstProposedAt: '2026-05-01',
+        painPointSnapshot: '找不到入口',
+        linkedTicketIds: ['T-001'],
+        source: 'ticket',
+      },
+    ]
+    const feedbackByTicketId = new Map([
+      ['T-001', { ticketId: 'T-001', product: 'VPC' }],
+    ])
+    const { rows } = await buildActionItemListRows(items, null, feedbackByTicketId)
+
+    // 往返：导出行 → normalize → parse
+    const normalized = normalizeActionItemImportRow(rows[0])
+    const parsed = parseActionItemImportRow(normalized, {
+      productNameToKey: new Map([['VPC', 'vpc']]),
+      firstProposedAt: '2026-05-01',
+    })
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+
+    // 1. 产品落库一致（新表头读回 → productName → productKey 归一）
+    expect(parsed.item.productName).toBe('VPC')
+    expect(parsed.item.productKey).toBe('vpc')
+
+    // 2. 内容 + 产品 upsert 键命中既有举措（join 率 100%，不重复新建）
+    const { index, keyOf } = buildActionItemUpsertIndex(items)
+    const hit = index.get(keyOf(parsed.item))
+    expect(hit?.id).toBe('rt-1')
+
+    // 3. 关联反馈列可读回（前缀剥除既有链路），join 上既有工单
+    expect(parsed.item.linkedTicketIds).toEqual(['T-001'])
+  })
+})

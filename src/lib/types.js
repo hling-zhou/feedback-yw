@@ -14,12 +14,12 @@
  * @property {string} [schemaVersion] v2：数据模式版本
  * @property {string} [source]
  * @property {string} rawText
- * @property {string} customerQuote
  * @property {string} [quoteExtractionVersion] - 客户原话抽取规则指纹（见 quoteExtraction.js）
  * @property {string} [responseText]
  * @property {string} [handlingText] - 处理意见（打标主文本）
  * @property {string} [createdAt]
  * @property {string} [product] - 目标产品（由产品规格解析）
+ * @property {string} [productName] - 导入原始产品名列（用后即评规格粒度；投诉/咨询恒空。11-07 双读回退：读记录产品名一律 product || productName）
  * @property {string} [productSpec] - 工单中的产品规格（原「具体投诉产品」列）
  * @property {string} [productKey]
  * @property {string} [version]
@@ -50,14 +50,15 @@
  * @property {string} [optimizationService] - 服务/流程改进
  * @property {'rule' | 'llm' | 'manual' | 'import'} [painPointSource] - 需求痛点来源
  * @property {'rule' | 'llm' | 'manual' | 'import'} [optimizationSource] - 单条优化建议来源（不含人工复核）
- * @property {string} [manualReviewRootCause] - @deprecated 人工复核根因，停止写入
- * @property {string} [manualReviewSolution] - @deprecated 人工复核优化方案，停止写入
- * @property {string} [manualReviewAction] - @deprecated 人工复核举措，停止写入
+ * @property {string} [manualReviewRootCause] - 已废弃（2026 前人工复核根因，停止写入）
+ * @property {string} [manualReviewSolution] - 已废弃（人工复核优化方案，停止写入）
+ * @property {string} [manualReviewAction] - 已废弃（人工复核举措，停止写入）
  * @property {string} [manualReviewOptimization] - 人工复核后的优化建议；过渡字段，见 establishedAction
  * @property {string} [establishedAction] - 确立举措文本副本（展示/导出/聚类）
  * @property {string} [establishedActionDetail] - 确立举措详情副本（可选）
  * @property {string} [actionId] - 关联举措库 ID（R4）
  * @property {string} [actionSchedule] - 排期（可空，空=待评估）
+ * @property {'library' | 'manual' | ''} [establishedActionMode] - 确立方式标注（12-15 验收反馈 1b：保存时随关联动作落库；''/缺省=存量无标注，组件兜底判定宁默认手建态）
  * @property {string} [rootCauseReview] - 根因排查（人工复核；仅用户编辑保存后写入。导入列「问题原因」若为终判树不预填、不视为复核）
  * @property {string} [productGroupOptimization] - 产品组优化建议（不参与聚类）
  * @property {string} [designerOptimization] - 设计师优化建议（不参与聚类）

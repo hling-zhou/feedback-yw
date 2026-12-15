@@ -12,7 +12,7 @@ export function isAnalysisEnabledProduct(product) {
 }
 
 /**
- * @param {CatalogProduct[] | null | undefined} products
+ * @param {CatalogProduct[] | null | undefined} [products] - 缺省时取进程内目录全量
  * @returns {CatalogProduct[]}
  */
 export function getAnalysisEnabledProducts(products) {

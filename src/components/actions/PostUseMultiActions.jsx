@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
-import { Button, DatePicker, Input, Popconfirm, Radio, Space, Typography, message } from 'antd'
+import { useEffect, useMemo, useState } from 'react'
+import { Button, DatePicker, Input, Popconfirm, Radio, Select, Space, Typography, message } from 'antd'
 import dayjs from 'dayjs'
 import ActionItemSelect from '../ActionItemSelect.jsx'
 import ActionItemStatusTag from '../tags/ActionItemStatusTag.jsx'
 import FieldLabel from '../FieldLabel.jsx'
+import { buildNewActionProductOptions } from './EstablishedActionFields.jsx'
 import { getActionItemDisplayScheduleAt, getActionItemDisplayStatus } from '../../domain/requirementTicketProgress.js'
 import {
   ESTABLISHED_ACTION_DETAIL_MAX_LENGTH,
@@ -29,6 +30,9 @@ export default function PostUseMultiActions({ ownerType, ownerId, productKey, op
   const [content, setContent] = useState('')
   const [detail, setDetail] = useState('')
   const [scheduleAt, setScheduleAt] = useState('')
+  // 12-14 C4（V3 风险面⑤）：新建分支归属产品（null = 未改选，落库不带 productOverride 回退
+  // owner 产品名）；两分支共用产品状态，切 Radio 不重置——用户已选产品不丢。
+  const [newProductKey, setNewProductKey] = useState('')
   const [expandedIds, setExpandedIds] = useState(() => new Set())
 
   useEffect(() => {
@@ -56,6 +60,7 @@ export default function PostUseMultiActions({ ownerType, ownerId, productKey, op
     setContent('')
     setDetail('')
     setScheduleAt('')
+    setNewProductKey('')
   }
 
   const handleAdd = async () => {
@@ -68,7 +73,13 @@ export default function PostUseMultiActions({ ownerType, ownerId, productKey, op
     try {
       const result = await addPostUseAction(ownerType, ownerId, mode === 'library'
         ? { actionId: selected.id }
-        : { newAction: { content: content.trim(), detail: detail.trim(), scheduleAt } })
+        : { newAction: {
+            content: content.trim(),
+            detail: detail.trim(),
+            scheduleAt,
+            // 12-14 C4：改选产品时显式带 key（服务端 newAction.productKey 优先）；空 = 回退 owner 产品
+            productKey: newProductKey.trim() || undefined,
+          } })
       onOwnerSaved?.(result.item)
       setItems((previous) => previous.some((item) => item.id === result.action.id)
         ? previous : [...previous, result.action])
@@ -105,6 +116,8 @@ export default function PostUseMultiActions({ ownerType, ownerId, productKey, op
       return next
     })
   }
+
+  const productOptions = useMemo(() => buildNewActionProductOptions(productKey), [productKey])
 
   return (
     <section aria-label="确立举措">
@@ -189,6 +202,18 @@ export default function PostUseMultiActions({ ownerType, ownerId, productKey, op
               />
             ) : (
               <div className="space-y-3">
+                <div>
+                  <FieldLabel required>归属产品</FieldLabel>
+                  {/* 12-14 C4：默认当前产品（productKey），可改选；与「从举措库选择」分支共用
+                      选中态由 ActionItemSelect 内部持有，此处仅新增分支的归属下拉。 */}
+                  <Select
+                    placeholder="选择归属产品"
+                    className="w-full"
+                    value={newProductKey || undefined}
+                    options={productOptions}
+                    onChange={(next) => setNewProductKey(String(next || '').trim())}
+                  />
+                </div>
                 <div>
                   <FieldLabel required>举措内容</FieldLabel>
                   <Input.TextArea

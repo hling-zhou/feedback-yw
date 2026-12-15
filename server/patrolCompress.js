@@ -50,12 +50,14 @@ export function compressPatrolDay(date, pool, options = {}) {
 
   // 1. 备份旧组（rebuild 带回用）
   /** @type {Array<{ productKey: string, apiPath: string, userName: string, status: string, assignee: string | null,
-  *   confirmed: string | null, feedback: string | null, feedbackBy: string | null, feedbackAt: string | null }>} */
+  *   confirmed: string | null, feedback: string | null, feedbackBy: string | null, feedbackAt: string | null,
+  *   actionId: string | null, establishedAction: string | null, actionSchedule: string | null }>} */
   const oldGroups = []
   if (options.rebuild) {
     const rows = db.prepare(`
       SELECT product_key, api_path, user_name, product_action_status, assignee,
-             root_cause_confirmed, measure_feedback, feedback_by, feedback_at
+             root_cause_confirmed, measure_feedback, feedback_by, feedback_at,
+             action_id, established_action, action_schedule
       FROM api_patrol_failure_groups WHERE group_date=? AND pool_name=?
     `).all(date, pool)
     for (const r of rows) {
@@ -69,6 +71,11 @@ export function compressPatrolDay(date, pool, options = {}) {
         feedback: /** @type {{measure_feedback: string | null}} */ (r).measure_feedback,
         feedbackBy: /** @type {{feedback_by: string | null}} */ (r).feedback_by,
         feedbackAt: /** @type {{feedback_at: string | null}} */ (r).feedback_at,
+        // 12-15 E1（修正⑥）：组-举措关联三列一并备份带回——重推丢人工状态时
+        // action_id/established_action/action_schedule 同灭失，需求5 反查链会断
+        actionId: /** @type {{action_id: string | null}} */ (r).action_id,
+        establishedAction: /** @type {{established_action: string | null}} */ (r).established_action,
+        actionSchedule: /** @type {{action_schedule: string | null}} */ (r).action_schedule,
       })
     }
   }
@@ -178,7 +185,8 @@ export function compressPatrolDay(date, pool, options = {}) {
     const update = db.prepare(`
       UPDATE api_patrol_failure_groups SET
         product_action_status=?, assignee=?, root_cause_confirmed=?,
-        measure_feedback=?, feedback_by=?, feedback_at=?, updated_at=?
+        measure_feedback=?, feedback_by=?, feedback_at=?,
+        action_id=?, established_action=?, action_schedule=?, updated_at=?
       WHERE group_date=? AND pool_name=? AND api_path=? AND user_name=?
     `)
     for (const old of oldGroups) {
@@ -188,7 +196,10 @@ export function compressPatrolDay(date, pool, options = {}) {
       if (matches.length === 1) {
         const g = matches[0]
         update.run(
-          old.status, old.assignee, old.confirmed, old.feedback, old.feedbackBy, old.feedbackAt, now,
+          old.status, old.assignee, old.confirmed, old.feedback, old.feedbackBy, old.feedbackAt,
+          // 三列原值透传：null（未确立）保 null——生产语义未确立组 action_id 为 NULL，
+          // 空串会污染形态（E2 反查 WHERE action_id=? 时空串≠NULL 会误命中）
+          old.actionId, old.establishedAction, old.actionSchedule, now,
           date, pool, g.apiPath, g.userName,
         )
       } else if (matches.length > 1) {

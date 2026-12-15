@@ -134,7 +134,7 @@ function getRawActionItemRow(actionId) {
 /**
  * @param {'trace'|'visit'} ownerType
  * @param {string} ownerId
- * @param {{ actionId?: string; newAction?: { content?: string; detail?: string; scheduleAt?: string } }} input
+ * @param {{ actionId?: string; newAction?: { content?: string; detail?: string; scheduleAt?: string; productKey?: string } }} input
  * @param {{ id: string; username: string; displayName?: string }} actor
  */
 export function addPostUseAction(ownerType, ownerId, input, actor) {
@@ -143,13 +143,23 @@ export function addPostUseAction(ownerType, ownerId, input, actor) {
     if (!owner) return null
     let action
     if (input.newAction) {
-      const productName = String(owner.product || owner.productName || '').trim()
-      // 11-18 写入口径修正：productKey 通道走目录 key（ productName 保持中文名），
+      // 12-14 C4（V3 需求 1）：newAction.productKey 优先（「新增」面板改选的归属产品），
+      // 缺省回退 resolvePostUseProductKeyFromCatalog（owner 产品名）向后兼容；
+      // 改选时 productName 用目录标准名（getCatalogProducts 同源解析）。
+      const overrideProductKey = String(input.newAction.productKey ?? '').trim()
+      const ownerProductName = String(owner.product || owner.productName || '').trim()
+      const resolvedProductKey = overrideProductKey || resolvePostUseProductKeyFromCatalog(ownerProductName)
+      // 改选产品名走目录标准名：同 addPostUseAction 路由层刷新契约（routes/postUseActions.js
+      // refreshProductCatalogForPostUseAction，newAction 写入前已刷新进程内缓存）。
+      const overrideProductName = overrideProductKey
+        ? (getCatalogProducts().find((p) => p.key === overrideProductKey)?.name?.trim() || overrideProductKey)
+        : ownerProductName
+      // 11-18 写入口径修正：productKey 通道走目录 key（productName 保持中文名），
       // 历史行为是把中文名塞进 product_key——与 /api/actions 按目录 key 的查询口径错位。
       // 问题快照（11-27）：客户反馈作为问题带过来（用户拍板；空反馈保持空，不造占位文案）。
       const validated = validateActionItemCreate({
-        productKey: resolvePostUseProductKeyFromCatalog(productName),
-        productName,
+        productKey: resolvedProductKey,
+        productName: overrideProductName,
         source: 'post_use',
         content: input.newAction.content,
         detail: input.newAction.detail,

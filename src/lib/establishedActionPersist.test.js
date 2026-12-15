@@ -72,6 +72,8 @@ describe('establishedActionPersist', () => {
     expect(patch.actionId).toBe('act-lib')
     expect(patch.establishedAction).toBe('库内举措文本')
     expect(patch.actionSchedule).toBe('2026-08-15')
+    // 12-15 验收反馈 1b：库选落 'library' 标注（Radio 回显不误落「新增」）
+    expect(patch.establishedActionMode).toBe('library')
     expect(updateActionItem).toHaveBeenCalledWith(
       'act-lib',
       expect.objectContaining({
@@ -112,6 +114,8 @@ describe('establishedActionPersist', () => {
     )
     expect(patch.actionId).toBe('act-new')
     expect(patch.establishedAction).toBe('新举措')
+    // 12-15 验收反馈 1b：手建 upsert 落 'manual' 标注
+    expect(patch.establishedActionMode).toBe('manual')
   })
 
   it('manual input updates existing actionId when present', async () => {
@@ -155,6 +159,8 @@ describe('establishedActionPersist', () => {
       { skipConflictCheck: true },
     )
     expect(patch.actionId).toBe('act-old')
+    // 12-15 验收反馈 1b：手建更新分支同样落 'manual' 标注
+    expect(patch.establishedActionMode).toBe('manual')
   })
 
   it('manual retry uses form actionId when record.actionId is still empty', async () => {

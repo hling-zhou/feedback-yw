@@ -108,4 +108,14 @@ describe('FeedbackDrawer layout', () => {
     expect(src).toContain('TICKET_TODO_MANUAL_RESOLUTION_SELECT_OPTIONS')
     expect(src).toContain('TICKET_TODO_RESOLUTION_SELECT_OPTIONS')
   })
+
+  it('12-15 验收反馈 1b：抽屉重开按 record 落库标注回显确立方式（不误落「新增」）', () => {
+    // 初始化链读 record.establishedActionMode（library/manual 透传，缺省回 null 兜底判定）
+    expect(src).toContain('const savedMode = record.establishedActionMode')
+    expect(src).toContain("savedMode === 'library' || savedMode === 'manual' ? savedMode : null")
+    // 保存链 manual 分支条件保持（establishedMode==='manual' 才带 productOverride）
+    expect(src).toContain("establishedMode === 'manual' && newActionProductKey?.trim()")
+    // 旧形态禁回潮：重开不再恒置 null（兜底误落「新增」的根因形态）
+    expect(src).not.toContain('setEstablishedMode(null)\n    setNewActionProductKey')
+  })
 })

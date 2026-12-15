@@ -1,6 +1,7 @@
 import { requirePermission } from '../middleware.js'
 import { observationRepository } from '../observationRepository.js'
 import { logAuditFromRequest } from '../audit.js'
+import { getCatalogProducts } from '../../src/lib/productCatalogLoader.js'
 import {
   observationIssueCreateBodySchema,
   observationIssueIdParamsSchema,
@@ -354,7 +355,7 @@ export function registerObservationRoutes(app) {
     },
     async (request, reply) => {
       const { id } = /** @type {{ id: string }} */ (request.params)
-      const body = /** @type {{ content?: string, detail?: string, status?: string, scheduleAt?: string, linkedRequirementTicketIds?: string[] }} */ (
+      const body = /** @type {{ content?: string, detail?: string, status?: string, scheduleAt?: string, linkedRequirementTicketIds?: string[], productKey?: string }} */ (
         request.body || {}
       )
       const { observationRepository } = await import('../observationRepository.js')
@@ -370,6 +371,21 @@ export function registerObservationRoutes(app) {
       if (issue.status !== 'watching') {
         reply.code(409)
         return { error: '该留观问题已升级或已关闭，不能重复升级' }
+      }
+      // 12-15 D2（需求3）：升级可选产品——显式传 productKey 时校验并集（enabled ||
+      // analysisPostUseRating，productScopeGuard 单源三链同判据），非法 key 400；
+      // 缺省回退 issue.productKey（存量兼容，不校验——issue 产品可能是历史形态如大写 key）。
+      const { refreshProductCatalogForWrite, validateProductKeyInAnalysisScope } = await import(
+        '../productScopeGuard.js'
+      )
+      const promoteProductKeyRaw = String(body.productKey || '').trim()
+      if (promoteProductKeyRaw) {
+        await refreshProductCatalogForWrite(request.log)
+        const scopeError = validateProductKeyInAnalysisScope(promoteProductKeyRaw)
+        if (scopeError) {
+          reply.code(400)
+          return { error: scopeError }
+        }
       }
       const confirmed = observationRepository.listLinksByIssue(id).filter((l) => l.linkStatus === 'confirmed')
       /** @type {string[]} */
@@ -388,6 +404,12 @@ export function registerObservationRoutes(app) {
         && body.linkedRequirementTicketIds.length > 0
       // 字段映射（2026-12-10 拍板）：问题标题 → 问题列（painPointSnapshot）；
       // 举措内容（必填）由表单填写 → content；详情不预填、可留空。
+      // 12-15 D2：改选产品时 productKey 用传入值 + 目录名解析（缺省回退 issue 原产品）。
+      const promoteProductKey = promoteProductKeyRaw || String(issue.productKey || '')
+      const promoteProductName = promoteProductKeyRaw
+        ? (getCatalogProducts().find((p) => p.key === promoteProductKeyRaw)?.name?.trim()
+            || promoteProductKeyRaw)
+        : String(issue.productName || '')
       const validated = validateActionItemCreate({
         id: actionItemId,
         content: body.content,
@@ -397,8 +419,8 @@ export function registerObservationRoutes(app) {
         linkedRequirementTicketIds: body.linkedRequirementTicketIds ?? [],
         firstProposedAt,
         source: 'observation',
-        productKey: issue.productKey,
-        productName: issue.productName,
+        productKey: promoteProductKey,
+        productName: promoteProductName,
       })
       if (!validated.ok) {
         reply.code(400)
@@ -437,6 +459,8 @@ export function registerObservationRoutes(app) {
         issueId: id,
         actionItemId,
         evidenceCount: confirmed.length,
+        // 12-15 D2：升级选产品审计——最终落库产品 key（显式改选或回退原产品）
+        productKey: promoteProductKey,
       })
       return { ok: true, actionItemId }
     },

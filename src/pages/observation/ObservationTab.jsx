@@ -51,6 +51,7 @@ import {
 import ActionItemRequirementLinkFields, {
   normalizeRequirementTicketIdsFromForm,
 } from '../../components/actions/ActionItemRequirementLinkFields.jsx'
+import { buildNewActionProductOptions } from '../../components/actions/EstablishedActionFields.jsx'
 import {
   ACTION_FORM_MODAL_CLASS_NAMES,
   ACTION_FORM_MODAL_STYLES,
@@ -188,6 +189,8 @@ export default function ObservationTab({ onOpenRecord }) {
     setPromoteIssue(issue)
     promoteForm.resetFields()
     promoteForm.setFieldsValue({
+      // 12-15 D1：升级选产品（需求3）——默认当前问题归属产品，可改选并集内其他产品
+      productKey: issue?.productKey || undefined,
       content: '',
       detail: '',
       status: 'pending_evaluation',
@@ -211,6 +214,8 @@ export default function ObservationTab({ onOpenRecord }) {
     setPromoteSaving(true)
     try {
       const res = await promoteObservationIssue(promoteIssue.id, {
+        // 12-15 D1：改选产品时显式传 key（服务端 productKey 优先，缺省回退 issue.productKey）
+        productKey: values.productKey?.trim() || undefined,
         content: values.content.trim(),
         detail: values.detail?.trim() || '',
         status: requirementLinkEnabled ? 'pending_evaluation' : values.status ?? 'pending_evaluation',
@@ -252,6 +257,13 @@ export default function ObservationTab({ onOpenRecord }) {
       ? settings.observationPromotionThreshold
       : DEFAULT_OBSERVATION_PROMOTION_THRESHOLD
   const [messageApi, contextHolder] = message.useMessage()
+
+  // 12-15 D1：升级 Modal 产品下拉（并集口径单源复用 buildNewActionProductOptions——
+  // 当前问题 productKey 归一补项，未入目录的自定义产品也能显示）
+  const promoteProductOptions = useMemo(
+    () => buildNewActionProductOptions(promoteIssue?.productKey),
+    [promoteIssue?.productKey],
+  )
 
   const [issues, setIssues] = useState(/** @type {(ObservationIssue & { ticketCount: number, ratingCount: number })[]} */ ([]))
   const [total, setTotal] = useState(0)
@@ -889,8 +901,24 @@ export default function ObservationTab({ onOpenRecord }) {
           已确认的 {promoteIssue?.occurrenceCount ?? 0} 条证据全部带入；本问题转为「已升级」。
         </Typography.Paragraph>
         <Form form={promoteForm} layout="vertical">
-          <Form.Item label="产品">
-            <Typography.Text>{promoteIssue?.productName || '—'}</Typography.Text>
+          <Form.Item
+            name="productKey"
+            label="产品"
+            rules={[{ required: true, message: '请选择产品' }]}
+            extra={
+              promoteIssue?.productName
+                ? `原问题归属：${promoteIssue.productName}（升级后举措按所选产品归档，问题本体保留原产品）`
+                : undefined
+            }
+          >
+            {/* 12-15 D1：升级可选产品（需求3）——options 同 C0 并集口径单源复用 */}
+            <Select
+              showSearch
+              allowClear={false}
+              optionFilterProp="label"
+              placeholder="请选择产品"
+              options={promoteProductOptions}
+            />
           </Form.Item>
           <Form.Item label="问题（自动写入举措问题列，升级后可在举措详情维护）">
             <Typography.Text>{promoteIssue?.title || '—'}</Typography.Text>
