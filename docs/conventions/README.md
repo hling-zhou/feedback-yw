@@ -21,7 +21,7 @@
 | [05-设计拍板与已知坑.md](05-设计拍板与已知坑.md) | 已拍板设计、已知坑与先例（含 **2.5 中继/契约链类**——三列对拍/静默兜底可观测/定向修复过推送链）、**待拍板清单** | 动数据模型/键粒度/UI 结构/中继契约链路前 |
 | [06-环境启动与部署.md](06-环境启动与部署.md) | dev:clean、端口、部署缓存三件套、MCP/Mail、推送通道（12-05：先探测后选路 + push fatal 必 API 查 ref + 六坑配方含 quotepath 静默脏树） | 起服务、发版、排障、**推送前** |
 | [07-权限码语义判据.md](07-权限码语义判据.md) | 16 权限码客体身份判据表、editRecord vs manageTags 分界、同构动作一致性三步选码 | 写任何 can()/requirePermission() 门控前 |
-| [防缺陷触发规则.md](防缺陷触发规则.md) | 27 条"做 X 时必答 Y"触发规则 + 排查约定（11-06 起持续补充；15-18 为 11-23 复盘新增：平移核心算法/计数统计对象/API 判别字段透传/定位类 bug 全量扫描；19-23 为 11-23 深夜复盘新增：server 文件模块加载/LLM 解析器单源/API 响应形态前端两层消费方/真实数据形态驱动/修复完成判定；24-25 为 11-25 万投比 tab 复盘新增：组件替换必盘点能力 props/hooks 零消费当被吞信号排查；26-27 为 11-27 需求池反馈闭环复盘新增：自由文本端点必答服务端校验/设计键形态实现 checklist 对照） | 写删除/计数/共享层/来源标注/构造测试前置/组件替换重构前 |
+| [防缺陷触发规则.md](防缺陷触发规则.md) | 29 条"做 X 时必答 Y"触发规则 + 排查约定（11-06 起持续补充；15-18 为 11-23 复盘新增：平移核心算法/计数统计对象/API 判别字段透传/定位类 bug 全量扫描；19-23 为 11-23 深夜复盘新增：server 文件模块加载/LLM 解析器单源/API 响应形态前端两层消费方/真实数据形态驱动/修复完成判定；24-25 为 11-25 万投比 tab 复盘新增：组件替换必盘点能力 props/hooks 零消费当被吞信号排查；26-27 为 11-27 需求池反馈闭环复盘新增：自由文本端点必答服务端校验/设计键形态实现 checklist 对照；28 为 12-06 空报告复盘新增：语义指派集禁二次否决；29 为 12-15 拍板「追到底」新增：JSDoc 行内禁嵌第二 tag） | 写删除/计数/共享层/来源标注/构造测试前置/组件替换重构/JSDoc 类型标注前 |
 | [页面UI规范.md](页面UI规范.md) | 三级间距/卡片/标题/表单标签体系 + 守卫清单（11-07 复盘产物） | 写任何 UI 前必读 |
 
 ## 机器守卫与审计脚本索引
@@ -48,6 +48,7 @@
 | 竞对保障提醒邮件触发器接线守卫 | `server/dirtyReportTriggerWiringGuard.test.js`（12-08） | setDirtyReportTrigger 注入器零生产调用断线回潮（「注入器全仓 grep 只有定义+测试调用 = 断线实锤」，与 12-05 llmTransportOrderGuard 同型）：index.js 必须 import 双函数 + 生产代码非注释行存在接线调用 setDirtyReportTrigger(maybeSendDirtyReportAfterIngestion) + 接线先于 startDirtyDataEmailScheduler（防启动竞态丢首帧）；红绿自证（红证发现纯正则会匹配注释接线，已改非注释行扫描） |
 | records 索引迁移守卫 | `server/recordsIndexMigrationGuard.test.js`（12-11） | 深分页修复复合索引 idx_records_source_month(data_source_type, import_month DESC, id ASC) 被删/列序方向被改回潮（单类型分页 TEMP B-TREE 全窗排序复活，查询计划断言）；灌库脚本残留的 partial 重复索引 idx_records_tenant_src_ticket 清理逻辑丢失（存量库启动迁移路径）；full 唯一索引误删（重复工单号约束存活 + NULL 多行不冲突行为面）；新库从零初始化含补列→索引顺序硬约束（12-07 先例同型）；红绿自证（DROP 注释→存量用例红；CREATE 注释→2 用例红） |
 | commit 消息闸门守卫 | `scripts/commitMsgGate.test.mjs` + `.git/hooks/commit-msg`（12-12） | commit 消息四类失误形态：纯【】开头（whats-new 收录死路）/Conventional 零【】标签/body 超 8 行或单行超 72 码点/feat/fix 收录断言未实测（collectFn 注入断言 null 即拦）；豁免通道（Changelog: skip/hidden trailer、docs 等天然不收录 type）；hook 侧 commit-msg 薄壳真机自证（纯【】拦/混排过/逃生门生效）；红绿自证（断言级红 1 failed ↔ 恢复 12/12） |
+| JSDoc 行内块级 tag 截断守卫 | `src/lib/jsdocDeprecatedInlineGuard.test.js`（12-15） | `@property` 描述段内嵌块级 tag（`@deprecated` 等）回潮——违规写法（块级 tag 须顶行）触发 TS 静默截断：该行后同 typedef 全部属性注册被吞且不报错、typecheck 对这些字段失明（types.js :53-55 先例，根修后全仓净消 449 条历史错误）；历史 blob 红证注入 + 描述段块级 tag 全域扫描（压行多主 tag 实测不截断、51 处存量不拦），回潮即红 |
 
 守卫清单以本 README 为登记表——**新增守卫时在本表登记一行**（名称 / 文件 / 拦截什么）。
 Vitest 守卫随 `npm test` 在 CI 运行；审计脚本需按需显式执行，未接入 CI 的脚本不应视为自动拦截。
