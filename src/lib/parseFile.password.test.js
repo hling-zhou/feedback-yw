@@ -125,6 +125,11 @@ describe('parseFile password branches', () => {
     })
   })
 
+  // agile 加解密各含一次密钥派生（数万轮迭代，算法刻意设计）：单条用例本机实测 8–15s，
+  // 远超 vitest 默认 5s。仅对这两条重计算用例显式放宽，不调全局 testTimeout——
+  // 以免掩盖其他测试的真实性能回归（12-16 修 CI 时补）。
+  const AGILE_KDF_TIMEOUT_MS = 60_000
+
   it('decrypts agile-encrypted xlsx using 名称#密码.xlsx', async () => {
     const { encryptWorkbook } = await import('ooxml-encryption')
     const encrypted = await encryptWorkbook(new Uint8Array(buildWorkbookArrayBuffer()), 'abc123')
@@ -134,7 +139,7 @@ describe('parseFile password branches', () => {
     const { parseUploadFile } = await import('./parseFile.js')
     const result = await parseUploadFile(file)
     expect(result.rows).toEqual([{ 工单展示流水号: '20260001', 处理意见: '已处理' }])
-  })
+  }, AGILE_KDF_TIMEOUT_MS)
 
   it('decrypts agile-encrypted xlsx when crypto.subtle is unavailable', async () => {
     const { encryptWorkbook } = await import('ooxml-encryption')
@@ -156,5 +161,5 @@ describe('parseFile password branches', () => {
       if (descriptor) Object.defineProperty(cryptoObj, 'subtle', descriptor)
       else delete cryptoObj.subtle
     }
-  })
+  }, AGILE_KDF_TIMEOUT_MS)
 })

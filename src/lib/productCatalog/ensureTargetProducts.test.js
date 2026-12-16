@@ -146,12 +146,14 @@ describe('ensureTargetProductsInCatalog', () => {
         specs: [],
       },
     ]
-    // vpn not in disabledAnalysisKeys → seed forces focusTracked true
+    // vpn 不在 disabledAnalysisKeys → 回归种子口径：种子 vpn.focusTracked 本就是 false
+    // （用后即评 16 款默认不重点关注，见 postUseRatingProducts.js），
+    // 故「重新启用」= 等于种子值，而非强制 true。原断言与种子值相反（12-16 修 CI 时更正）。
     const result = ensureTargetProductsInCatalog(catalog, {
       disabledAnalysisKeys: [],
     })
     const vpn = result.products.find((p) => p.key === 'vpn')
     expect(vpn.analysisPostUseRating).toBe(true)
-    expect(vpn.focusTracked).toBe(true)
+    expect(vpn.focusTracked).toBe(false)
   })
 })

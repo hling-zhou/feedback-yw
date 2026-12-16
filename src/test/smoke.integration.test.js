@@ -3,6 +3,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import {
+  MAX_ROWS,
   normalizeImportMonth,
   validateImportFile,
   validateRowCount,
@@ -36,7 +37,9 @@ describe('smoke P0 integration', () => {
   it('IMP-04/05: file and row limits', () => {
     const bad = validateImportFile({ name: 'a.exe', size: 100 })
     expect(bad.ok).toBe(false)
-    const big = validateRowCount(6000)
+    // 上限引用单源常量（8edcb64 由 6000 提至 10000），不硬编码数字
+    expect(validateRowCount(MAX_ROWS).ok).toBe(true)
+    const big = validateRowCount(MAX_ROWS + 1)
     expect(big.ok).toBe(false)
   })
 

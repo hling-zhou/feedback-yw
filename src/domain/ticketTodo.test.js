@@ -369,7 +369,8 @@ describe('ticketTodo', () => {
         ],
       },
     ])
-    expect(normalizeTicketTodoAssignees(items[0])).toEqual([{ userId: 'u1', username: '张三' }])
+    // 规范化后固定带 displayName（10-24 账号中文名功能；未提供时为空串）
+    expect(normalizeTicketTodoAssignees(items[0])).toEqual([{ userId: 'u1', username: '张三', displayName: '' }])
     expect(getOpenTicketTodoSummary({ ticketTodo: { items } })).toBe('张三：跟进；张三、李四：多人')
     expect(hasOpenTicketTodosAssignedTo({ ticketTodo: { items } }, 'u2')).toBe(true)
   })
@@ -426,7 +427,7 @@ describe('ticketTodo', () => {
       { userId: 'u1', username: '甲' },
     )
     expect(patch.ticketTodo?.items[0].linkedTicketIds).toEqual(['C-1'])
-    expect(patch.ticketTodo?.items[0].assignees).toEqual([{ userId: 'u1', username: '甲' }])
+    expect(patch.ticketTodo?.items[0].assignees).toEqual([{ userId: 'u1', username: '甲', displayName: '' }])
     expect(patch.ticketTodo?.items[0].assigneeUserId).toBe('u1')
   })
 })

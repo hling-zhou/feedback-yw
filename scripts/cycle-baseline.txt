@@ -11,5 +11,14 @@
 # 更新纪律：
 #   - 数字只许变小（拆了环边）——顺手更新本文件并提交；
 #   - 数字变大 = 显式决策：改此文件 + commit message 说明加环理由，评审必答。
+#
+# ── 变更记录 ──────────────────────────────────────────────────────────────
+# 11-08 cca68ef 初值 50（会诊 E）。
+# 12-16 50 → 53（用户拍板接受；修 CI 时对齐现值，与「产品举措与进展」迭代同源，共 3 条边）：
+#   ① server/actionItemRepository.js ↔ postUseJiraRepository.js 互引（2 条）
+#      ——750f1a0（12-15）影响产品筛选与来源失败组反查：举措反查 Jira 轨迹、Jira 回写举措。
+#   ② src/domain/actionItemStatusRules.js → actionItem.js（1 条）
+#      ——97028d3（11-26）completedAt 实际完成时间全链 + 压降图状态区分。
+#   拆环属独立重构，不与修 CI 混做；后续仍受「只降不升」约束。
 
-CYCLE_SCC_INTERNAL_EDGES=50
+CYCLE_SCC_INTERNAL_EDGES=53

@@ -24,24 +24,35 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const EIP_CSV_HEADER = 'id,appId,requestId,requestMapping,userId,userName,bizCategory,bizTarget,bizNo,result,executionTimeMillis,createTime,diagnoseResult'
 const ELB_CSV_HEADER = 'id,requestId,userId,resourceType,resourceOperation,startTime,endTime,resultStatus,errorMessage,dailyReport,realtimeReport,userName,executionTimeMillis,diagnoseResult'
 
+/**
+ * 样例数据日 = 昨天（本地日期）。禁用固定日期：脚本 §10.6 会清理 30 天窗口外的数据，
+ * 固定日期 2026-11-09 在 12-09 之后落入窗口外——脚本收尾时把刚写入的压缩组清掉，
+ * 全链用例的「持久库压缩组 = 1」断言随时间自然腐烂（12-16 修 CI 时定位）。
+ * 用本地日期拼串，不用 toISOString（UTC 与本地差一天，每晚红 8 小时）。
+ */
+const pad2 = (n) => String(n).padStart(2, '0')
+const dataDateObj = new Date(Date.now() - 24 * 3600 * 1000)
+const DATA_DATE = `${dataDateObj.getFullYear()}-${pad2(dataDateObj.getMonth() + 1)}-${pad2(dataDateObj.getDate())}`
+const DATA_DATE_CN = `${Number(DATA_DATE.slice(5, 7))}月${Number(DATA_DATE.slice(8, 10))}日`
+
 /** 构造巡检邮件 MIME（复用 Plan B 测试同款形态）。 */
 async function buildMime() {
   const eipCsv = [EIP_CSV_HEADER,
-    '1,,req-pc-a,/acl/v3/floatingip/bind,u1,cmic_sim,绑定,IP,b1,0,100,2026-11-09 10:00:00,',
-    '2,,req-pc-b,/acl/v3/floatingip/bind,u1,cmic_sim,绑定,IP,b2,0,200,2026-11-09 10:30:00,',
-    '3,,req-pc-c,/acl/v3/floatingip/bind,u2,realuser,绑定,IP,b3,1,300,2026-11-09 11:00:00,',
+    `1,,req-pc-a,/acl/v3/floatingip/bind,u1,cmic_sim,绑定,IP,b1,0,100,${DATA_DATE} 10:00:00,`,
+    `2,,req-pc-b,/acl/v3/floatingip/bind,u1,cmic_sim,绑定,IP,b2,0,200,${DATA_DATE} 10:30:00,`,
+    `3,,req-pc-c,/acl/v3/floatingip/bind,u2,realuser,绑定,IP,b3,1,300,${DATA_DATE} 11:00:00,`,
   ].join('\n')
   const zip = new JSZip()
-  zip.file('华南-广州3_2026-11-09.csv', eipCsv)
+  zip.file(`华南-广州3_${DATA_DATE}.csv`, eipCsv)
   const zipB64 = await zip.generateAsync({ type: 'base64' })
-  const html = `<html><body><p>数据日期：2026-11-09</p><h3>📦 产品：弹性公网IP</h3>
+  const html = `<html><body><p>数据日期：${DATA_DATE}</p><h3>📦 产品：弹性公网IP</h3>
     <table><tr><th>资源池</th><th>指标名称</th><th>接口名称</th><th>业务类型</th><th>成功率</th><th>正常比例</th><th>时长均值</th></tr>
     <tr><td>华南-广州3</td><td>绑定</td><td>/acl/v3/floatingip/bind</td><td>绑定</td><td>66.67%</td><td>-</td><td>-</td></tr></table></body></html>`
   const boundary = '----plan-c-test'
   return [
     'From: service@cmecloud.cn',
     'To: zhouhuiling@cmss.chinamobile.com',
-    'Subject: 【API巡检报告】【11月9日】发现 1 款产品，共 1 条接口异常记录',
+    `Subject: 【API巡检报告】【${DATA_DATE_CN}】发现 1 款产品，共 1 条接口异常记录`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/mixed; boundary="${boundary}"`,
     '',
@@ -51,8 +62,8 @@ async function buildMime() {
     '',
     Buffer.from(html, 'utf-8').toString('base64'),
     '--' + boundary,
-    'Content-Type: application/zip; name="EIP_VPC_2026-11-09.zip"',
-    'Content-Disposition: attachment; filename="EIP_VPC_2026-11-09.zip"',
+    `Content-Type: application/zip; name="EIP_VPC_${DATA_DATE}.zip"`,
+    `Content-Disposition: attachment; filename="EIP_VPC_${DATA_DATE}.zip"`,
     'Content-Transfer-Encoding: base64',
     '',
     zipB64,
@@ -143,7 +154,7 @@ describe('Plan C 本机脚本全链', () => {
     // 收包目标验证：三段完整 + groups 含诊断
     expect(receivedPackages.length).toBe(1)
     const pkg = receivedPackages[0].body
-    expect(pkg.date).toBe('2026-11-09')
+    expect(pkg.date).toBe(DATA_DATE)
     expect(pkg.stats).toHaveLength(1)
     expect(pkg.stats[0].rows).toHaveLength(1)
     expect(pkg.requests).toHaveLength(1)
@@ -165,7 +176,7 @@ describe('Plan C 本机脚本全链', () => {
     const { getDb, closeDb } = await import('../server/db.js')
     getDb()
     const db = getDb()
-    expect(db.prepare("SELECT COUNT(*) c FROM api_patrol_failure_groups WHERE group_date='2026-11-09'").get().c).toBe(1)
+    expect(db.prepare('SELECT COUNT(*) c FROM api_patrol_failure_groups WHERE group_date=?').get(DATA_DATE).c).toBe(1)
     expect(db.prepare("SELECT COUNT(*) c FROM api_patrol_diagnoses WHERE status='success'").get().c).toBe(1)
     closeDb()
     mcp.close()
@@ -193,20 +204,20 @@ describe('Plan C 本机脚本全链', () => {
     // 构造混合池邮件：华南-广州3 同池 EIP_VPC（REST 形态 / 前缀）+ ELB（大写形态）两个附件——复现 11-09 真实形态。
     // 现状 bug：buildPackage 按池级 some() 判定，混合池整池打 elb 包 → eip 行形态错乱（部署端 api_path 空串）。
     const eipCsv = [EIP_CSV_HEADER,
-      '11,,req-mix-eip,/acl/v3/floatingip/unbind/{ipId},u1,cmic_sim,解绑,IP,b1,0,100,2026-11-09 10:00:00,',
+      `11,,req-mix-eip,/acl/v3/floatingip/unbind/{ipId},u1,cmic_sim,解绑,IP,b1,0,100,${DATA_DATE} 10:00:00,`,
     ].join('\n')
     const elbCsv = [ELB_CSV_HEADER,
-      '12,req-mix-elb,u2,LISTENER,UPDATE,2026-11-09 10:05:00,,SUCCESS,,,realuser,50,',
+      `12,req-mix-elb,u2,LISTENER,UPDATE,${DATA_DATE} 10:05:00,,SUCCESS,,,realuser,50,`,
     ].join('\n')
     const zipEip = new JSZip()
-    zipEip.file('华南-广州3_2026-11-09.csv', eipCsv)
+    zipEip.file(`华南-广州3_${DATA_DATE}.csv`, eipCsv)
     const zipElb = new JSZip()
     zipElb.file('ELB_华南-广州3.csv', elbCsv)
     const [eipB64, elbB64] = await Promise.all([
       zipEip.generateAsync({ type: 'base64' }),
       zipElb.generateAsync({ type: 'base64' }),
     ])
-    const html = `<html><body><p>数据日期：2026-11-09</p>
+    const html = `<html><body><p>数据日期：${DATA_DATE}</p>
       <h3>📦 产品：弹性公网IP</h3>
       <table><tr><th>资源池</th><th>指标名称</th><th>接口名称</th><th>业务类型</th><th>成功率</th><th>正常比例</th><th>时长均值</th></tr>
       <tr><td>华南-广州3</td><td>解绑</td><td>/acl/v3/floatingip/unbind/{ipId}</td><td>解绑</td><td>0%</td><td>-</td><td>-</td></tr></table>
@@ -217,7 +228,7 @@ describe('Plan C 本机脚本全链', () => {
     const mixedMime = [
       'From: service@cmecloud.cn',
       'To: zhouhuiling@cmss.chinamobile.com',
-      'Subject: 【API巡检报告】【11月9日】发现 2 款产品，共 2 条接口异常记录',
+      `Subject: 【API巡检报告】【${DATA_DATE_CN}】发现 2 款产品，共 2 条接口异常记录`,
       'MIME-Version: 1.0',
       `Content-Type: multipart/mixed; boundary="${boundary}"`,
       '',
@@ -227,14 +238,14 @@ describe('Plan C 本机脚本全链', () => {
       '',
       Buffer.from(html, 'utf-8').toString('base64'),
       '--' + boundary,
-      'Content-Type: application/zip; name="EIP_VPC_2026-11-09.zip"',
-      'Content-Disposition: attachment; filename="EIP_VPC_2026-11-09.zip"',
+      `Content-Type: application/zip; name="EIP_VPC_${DATA_DATE}.zip"`,
+      `Content-Disposition: attachment; filename="EIP_VPC_${DATA_DATE}.zip"`,
       'Content-Transfer-Encoding: base64',
       '',
       eipB64,
       '--' + boundary,
-      'Content-Type: application/zip; name="ELB_2026-11-09.zip"',
-      'Content-Disposition: attachment; filename="ELB_2026-11-09.zip"',
+      `Content-Type: application/zip; name="ELB_${DATA_DATE}.zip"`,
+      `Content-Disposition: attachment; filename="ELB_${DATA_DATE}.zip"`,
       'Content-Transfer-Encoding: base64',
       '',
       elbB64,
@@ -287,20 +298,20 @@ describe('Plan C 本机脚本全链', () => {
     // 构造 5003 行 eip 邮件（超 5000 上限 3 行）——期望切片 2 条：5000 + 3，行集不相交、无损。
     const rows = [EIP_CSV_HEADER]
     for (let i = 1; i <= 5003; i++) {
-      rows.push(`${i},,req-ovf-${i},/acl/v3/floatingip/bind,u1,cmic_sim,绑定,IP,b${i},0,100,2026-11-09 10:00:00,`)
+      rows.push(`${i},,req-ovf-${i},/acl/v3/floatingip/bind,u1,cmic_sim,绑定,IP,b${i},0,100,${DATA_DATE} 10:00:00,`)
     }
     const eipCsv = rows.join('\n')
     const zip = new JSZip()
-    zip.file('华南-广州3_2026-11-09.csv', eipCsv)
+    zip.file(`华南-广州3_${DATA_DATE}.csv`, eipCsv)
     const zipB64 = await zip.generateAsync({ type: 'base64' })
-    const html = `<html><body><p>数据日期：2026-11-09</p><h3>📦 产品：弹性公网IP</h3>
+    const html = `<html><body><p>数据日期：${DATA_DATE}</p><h3>📦 产品：弹性公网IP</h3>
       <table><tr><th>资源池</th><th>指标名称</th><th>接口名称</th><th>业务类型</th><th>成功率</th></tr>
       <tr><td>华南-广州3</td><td>绑定</td><td>/acl/v3/floatingip/bind</td><td>绑定</td><td>0%</td></tr></table></body></html>`
     const boundary = '----plan-c-overflow'
     const overflowMime = [
       'From: service@cmecloud.cn',
       'To: zhouhuiling@cmss.chinamobile.com',
-      'Subject: 【API巡检报告】【11月9日】发现 1 款产品，共 5003 条接口异常记录',
+      `Subject: 【API巡检报告】【${DATA_DATE_CN}】发现 1 款产品，共 5003 条接口异常记录`,
       'MIME-Version: 1.0',
       `Content-Type: multipart/mixed; boundary="${boundary}"`,
       '',
@@ -310,8 +321,8 @@ describe('Plan C 本机脚本全链', () => {
       '',
       Buffer.from(html, 'utf-8').toString('base64'),
       '--' + boundary,
-      'Content-Type: application/zip; name="EIP_VPC_2026-11-09.zip"',
-      'Content-Disposition: attachment; filename="EIP_VPC_2026-11-09.zip"',
+      `Content-Type: application/zip; name="EIP_VPC_${DATA_DATE}.zip"`,
+      `Content-Disposition: attachment; filename="EIP_VPC_${DATA_DATE}.zip"`,
       'Content-Transfer-Encoding: base64',
       '',
       zipB64,
@@ -328,12 +339,15 @@ describe('Plan C 本机脚本全链', () => {
       `PLAN_C_LOCAL_DB=${freshDb()}`,
     ].join('\n'))
     const dumpPath = path.join(tmpDir, 'pkg-overflow.json')
+    // 680KB 样例超 Linux 单环境变量 128KB 上限（CI spawn E2BIG）→ 走文件钩子
+    const overflowMimePath = path.join(tmpDir, 'overflow.mime')
+    fs.writeFileSync(overflowMimePath, overflowMime)
     const { stdout } = await exec('node', [path.join(REPO, 'scripts', 'plan-c-daily.mjs'), '--dry-run'], {
       cwd: REPO,
       env: {
         ...process.env,
         PLAN_C_ENV_FILE: envFile,
-        PLAN_C_IMAP_RAW_MIME: overflowMime,
+        PLAN_C_IMAP_RAW_MIME_FILE: overflowMimePath,
         PLAN_C_DUMP_PACKAGE: dumpPath,
       },
       timeout: 120_000,

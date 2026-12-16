@@ -131,8 +131,12 @@ async function main() {
     // IMAP 授权码注入（§10.6：env 单源）——每次跑批刷新 meta config（防旧值残留；Plan B 的"留空保留"是 UI 语义，脚本侧 env 是真源）
     const { readEmailIngestionConfig, saveEmailIngestionConfig } = ingestion
     saveEmailIngestionConfig({ ...readEmailIngestionConfig(), imapAuthCode: IMAP_AUTH_CODE })
-    // 测试钩子：PLAN_C_IMAP_RAW_MIME 注入邮件源（跳过真实 IMAP 连接；'__EMPTY__' = 模拟无邮件）
-    const rawMimeHook = process.env.PLAN_C_IMAP_RAW_MIME
+    // 测试钩子：PLAN_C_IMAP_RAW_MIME 注入邮件源（跳过真实 IMAP 连接；'__EMPTY__' = 模拟无邮件）。
+    // 大样例（如超限切片 5003 行 ≈ 680KB）超 Linux 单环境变量 128KB 上限会 spawn E2BIG，
+    // 改用 PLAN_C_IMAP_RAW_MIME_FILE 从文件读（二者同性质，仅测试用；生产不设置则走真实 IMAP）。
+    const rawMimeHook = process.env.PLAN_C_IMAP_RAW_MIME_FILE
+      ? fs.readFileSync(process.env.PLAN_C_IMAP_RAW_MIME_FILE, 'utf8')
+      : process.env.PLAN_C_IMAP_RAW_MIME
     if (rawMimeHook) {
       const msgs = rawMimeHook === '__EMPTY__' ? [] : [{ raw: rawMimeHook, receivedAt: new Date() }]
       ingestion.setImapClientFactory(() => ({

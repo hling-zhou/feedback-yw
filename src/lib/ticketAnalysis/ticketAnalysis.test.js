@@ -66,7 +66,12 @@ describe('analyzeTicket (P0 rules)', () => {
     expect(result.journeyL1).toBe('无法识别')
     expect(result.customerRequest).toMatch(/专线不通/)
     expect(result.customerRequest).not.toMatch(/客服组/)
-    expect(result.optimizationService).toMatch(/催办|空转/)
+    // journey 无法识别 → 打标闸门判 manual_review → M3：跳过 optimization 提取
+    // （journey 未验证不可信，优化字段整体清空；29b2373 引入，原断言期望有值已过时）
+    expect(result.tagStatus).toBe('manual_review')
+    expect(result.optimizationService).toBe('')
+    expect(result.optimizationProduct).toBe('')
+    expect(result.optimizationSuggestion).toBe('')
     expect(result.urgencyLevel).toBe('none')
   })
 

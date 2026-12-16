@@ -5,6 +5,7 @@ import {
   syncCatalogProductsToTaxonomy,
   taxonomySnapshotContentEqual,
 } from './productCenterSync.js'
+import { VPC_USER_JOURNEY } from './journeys/vpcJourney.js'
 
 describe('productCenterSync', () => {
   it('ensureTaxonomyProduct adds product with empty journeys', () => {
@@ -82,8 +83,11 @@ describe('productCenterSync', () => {
     const next = syncCatalogProductsToTaxonomy(snapshot, catalog)
     expect(next.products.ecs).toBeDefined()
     expect(next.products.eip).toBeDefined()
+    // ecs 非内置旅程产品：新建模板旅程为空，待用户配置
     expect(next.products.ecs.journeys).toEqual([])
-    expect(next.products.eip.journeys).toEqual([])
+    // eip 是内置旅程产品：sync 末尾 migrateBuiltinJourneysInSnapshot 注入内置环节
+    // （该断言自初始提交 aac4169 起即与实现不符，12-16 修 CI 时对齐）
+    expect(next.products.eip.journeys.length).toBeGreaterThan(0)
   })
 
   it('syncCatalogProductsToTaxonomy updates existing template metadata', () => {
@@ -138,7 +142,11 @@ describe('productCenterSync', () => {
       (n, j) => n + (j.children?.length || 0),
       0,
     )
-    expect(l2).toBe(27)
+    // L2 节点数对齐内置 VPC 旅程单源（eb7d4d4 新增 provision-permission 后为 28），
+    // 引用真源而非硬编码数字，旅程调整时本用例不过时
+    const expectedL2 = VPC_USER_JOURNEY.reduce((n, j) => n + (j.children?.length || 0), 0)
+    expect(expectedL2).toBeGreaterThan(0)
+    expect(l2).toBe(expectedL2)
   })
 
   it('countCatalogRefsToTaxonomyKey', () => {

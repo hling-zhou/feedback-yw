@@ -23,7 +23,7 @@ describe('PatrolDailyReportPanel 渲染', () => {
     expect(html).toContain('日报发信通道')
     expect(html).toContain('每日发送时刻')
     expect(html).toContain('无异常也发平静简报')
-    expect(html).toContain('排除仿真/测试流量')
+    expect(html).toContain('剔除豁免白名单命中') // 11-25 口径升级：剥离对象改为豁免白名单命中组
     expect(html).toContain('每产品明细上限')
     expect(html).toContain('保存日报配置')
     expect(html).toContain('立即发送（测试/补发）')

@@ -135,7 +135,7 @@ describe('manualTagFields P2-5 customerRequest/painPoint', () => {
     expect(kept.painPointSource).toBe('manual')
   })
 
-  it('reprocessFeedbackRecord preserves manual customerRequest on default retag', () => {
+  it('reprocessFeedbackRecord preserves manual customerRequest on default retag', async () => {
     const fb = {
       ...base,
       product: '虚拟私有云',
@@ -146,7 +146,9 @@ describe('manualTagFields P2-5 customerRequest/painPoint', () => {
       painPointSource: 'rule',
       manualTagFields: ['customerRequest'],
     }
-    const out = reprocessFeedbackRecord(fb, { useRegex: true })
+    // reprocessFeedbackRecord 自 29b2373 起为 async——漏 await 时 out 是 Promise，
+    // expect(promise).not.toBeNull() 恒真（假通过），后续字段断言才暴露
+    const out = await reprocessFeedbackRecord(fb, { useRegex: true })
     expect(out).not.toBeNull()
     expect(out.customerRequest).toBe('人工复核：外网端口不通请加急')
     expect(out.customerRequestSource).toBe('manual')

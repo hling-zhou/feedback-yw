@@ -144,11 +144,13 @@ describe('JSDoc 行内嵌块级 tag 守卫（12-12 考古 / 12-15 拍板追到�
   })
 
   it('历史 bug 形态注入（types.js 截断三行原文）→ 红', () => {
-    const blob = execFileSync('git', ['show', 'HEAD:src/lib/types.js'], {
+    // 历史 bug 样本固定取修复提交 5ca2282（12-15）的父版本——修复后 HEAD 已无违规写法，
+    // 读 HEAD 会得到 0 命中（12-16 修 CI 时更正；固定 SHA 红证与 deadHookBindingGuard c5e92f3 同例）
+    const blob = execFileSync('git', ['show', '5ca2282^:src/lib/types.js'], {
       cwd: ROOT,
       encoding: 'utf-8',
     })
-    const hits = findInlineDeprecatedTags(blob, 'src/lib/types.js(HEAD)')
+    const hits = findInlineDeprecatedTags(blob, 'src/lib/types.js(5ca2282^)')
     expect(hits).toHaveLength(3)
     expect(hits[0].text).toContain('manualReviewRootCause')
     expect(hits.every((h) => h.text.includes('@deprecated'))).toBe(true)

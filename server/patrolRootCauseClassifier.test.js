@@ -18,6 +18,9 @@ const SAMPLE_DIR = path.join(__dirname, '..', 'data', 'API 巡检', '原始数�
 
 /** 样例全量失败行（final_conclusion 提取后）→ L1/L2 分类 */
 function loadSampleFailures() {
+  // 注意：describe.skipIf 的回调仍会被 vitest 执行（用于收集用例结构），所以防御必须放在
+  // 加载函数自身——仅靠 skipIf 拦不住这里的 readdirSync 抛错（12-16 无样例实测抓到）。
+  if (!fs.existsSync(SAMPLE_DIR)) return []
   /** @type {Array<{text: string, error: string, isElb: boolean}>} */
   const rows = []
   const eipFiles = fs.readdirSync(path.join(SAMPLE_DIR, '明细', '弹性公网IP_虚拟私有云'))
@@ -41,7 +44,11 @@ function loadSampleFailures() {
   return rows
 }
 
-describe('rootCauseClassifier 黄金对拍（设计 §6.3 ±0）', () => {
+// 样例目录不入库（真实推送数据，仅本地存在）：缺失时整组跳过而非报错——CI 无样例属预期，
+// 不是回归；本地有样例时照常完整运行。端到端 patrolE2E.test.js 同款处理。
+const sampleAvailable = fs.existsSync(SAMPLE_DIR)
+
+describe.skipIf(!sampleAvailable)('rootCauseClassifier 黄金对拍（设计 §6.3 ±0）', () => {
   const rules = API_PATROL_ROOT_CAUSE_RULES_SEED
   const failures = loadSampleFailures()
 

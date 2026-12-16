@@ -32,6 +32,9 @@ try {
 }
 
 const SAMPLE_DIR = path.join(process.cwd(), 'data', 'API 巡检', '原始数据样例')
+// 样例目录不入库（真实推送数据，仅本地存在）：缺失时整组跳过而非报错——CI 无样例属预期，
+// 不是回归；本地有样例时照常完整运行。黄金对拍 patrolRootCauseClassifier.test.js 同款处理。
+const sampleAvailable = fs.existsSync(path.join(SAMPLE_DIR, '明细'))
 
 /** 期望黄金值（设计文档 §6.3 + 样例全量实测） */
 const GOLDEN = {
@@ -62,7 +65,7 @@ const GOLDEN = {
   pendingGroups: 204,
 }
 
-describe.skipIf(!sqliteAvailable)('API 巡检端到端（样例全量走真实链路）', () => {
+describe.skipIf(!sqliteAvailable || !sampleAvailable)('API 巡检端到端（样例全量走真实链路）', () => {
   /** @type {import('fastify').FastifyInstance} */
   let app
   let adminToken = ''

@@ -79,6 +79,9 @@ describe('resolveCorsOrigins', () => {
   })
 
   it('uses dev defaults when unset and not production', () => {
+    // 显式清除：CI 工作流设了 CORS_ORIGINS（ci.yml），本用例验证的是「未设置」分支，
+    // 不能依赖运行环境恰好干净（12-16 修 CI 时补）
+    delete process.env[ENV_KEY]
     // 对齐 config.js DEFAULT_DEV_CORS_ORIGINS（5173 为 Vite 备用端口，一并放行）
     expect(resolveCorsOrigins()).toEqual([
       'http://127.0.0.1:5173',
@@ -97,6 +100,7 @@ describe('resolveCorsOrigins', () => {
   })
 
   it('requires CORS_ORIGINS in production', () => {
+    delete process.env[ENV_KEY]   // 同上：不依赖环境干净或用例执行顺序
     process.env[NODE_ENV_KEY] = 'production'
     expect(() => resolveCorsOrigins()).toThrow(/生产环境须设置 CORS_ORIGINS/)
   })

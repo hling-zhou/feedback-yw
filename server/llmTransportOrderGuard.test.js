@@ -20,7 +20,11 @@ import { describe, expect, it } from 'vitest'
  * setLlmTransport(null, null) 不参与比较。
  */
 
-const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), '..')
+// 守卫口径是 server/ 域（见文件头）。此前为 join(..., '..')——指向仓库根，导致递归扫描
+// node_modules（约 1.9 万文件，单跑 10.5s 超 vitest 默认 5s 超时），且范围与口径不符。
+// 12-16 修 CI 时对齐 catalogCacheCoverageGuard / teamSyncGuard 的 ROOT 写法。
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const SERVER_DIR = join(ROOT, 'server')
 
 /** @returns {string[]} */
 function listServerJsFiles(dir) {
