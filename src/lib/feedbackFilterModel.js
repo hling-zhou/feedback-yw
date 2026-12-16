@@ -50,6 +50,7 @@ import {
  * @property {string} ratingScore
  * @property {string} channel
  * @property {string} commentKeyword
+ * @property {string} customProblemCategoryKeyword - 问题分类（自定义）关键字；空格/逗号分词任一命中（工单侧）
  * @property {'' | 'attention' | 'all'} postUseQuickScope
  * @property {'' | 'linked' | 'suggested' | 'none'} [generalization] G4-1 举一反三三态（已关联/被建议/均无；缺省=未启用）
  */
@@ -81,6 +82,7 @@ export const FEEDBACK_FILTER_KEYS = /** @type {FeedbackFilterKey[]} */ ([
   'ratingScore',
   'channel',
   'commentKeyword',
+  'customProblemCategoryKeyword',
   'postUseQuickScope',
   'generalization',
 ])
@@ -106,6 +108,7 @@ export const FEEDBACK_FILTER_GROUPS = [
     label: '打标维度',
     keys: [
       'problemType',
+      'customProblemCategoryKeyword',
       'problemCauseSource',
       'complaintCauseL1',
       'journeyL1',
@@ -176,6 +179,7 @@ export const FEEDBACK_TICKET_COMPOSITE_KEYS = /** @type {FeedbackFilterKey[]} */
   'discussionStatus',
   'myReview',
   'problemCauseSource',
+  'customProblemCategoryKeyword',
 ])
 
 /** 省代表回访 Tab 复合筛选（2026-11-05：myReview 随个人标记体系下线移除） */
@@ -210,6 +214,7 @@ export const FEEDBACK_FILTER_LABELS = {
   ratingScore: '评分',
   channel: '渠道',
   commentKeyword: '原文',
+  customProblemCategoryKeyword: '问题分类（自定义）',
   postUseQuickScope: '重点关注',
   generalization: '举一反三',
 }
@@ -241,6 +246,7 @@ export function createEmptyFeedbackFilters() {
     ratingScore: '',
     channel: '',
     commentKeyword: '',
+    customProblemCategoryKeyword: '',
     postUseQuickScope: 'attention',
     generalization: '',
   }
@@ -286,6 +292,7 @@ export function isFeedbackFilterActive(values, key) {
     case 'ratingScore':
     case 'channel':
     case 'commentKeyword':
+    case 'customProblemCategoryKeyword':
     case 'problemCauseSource':
       return Boolean(String(values[key] ?? '').trim())
     default:
@@ -303,6 +310,7 @@ export function listActiveFeedbackFilterChipKeys(values) {
   if (isFeedbackFilterActive(values, 'customerNames')) keys.push('customerNames')
   if (isFeedbackFilterActive(values, 'handlingKeyword')) keys.push('handlingKeyword')
   if (isFeedbackFilterActive(values, 'commentKeyword')) keys.push('commentKeyword')
+  if (isFeedbackFilterActive(values, 'customProblemCategoryKeyword')) keys.push('customProblemCategoryKeyword')
   if (isFeedbackFilterActive(values, 'ticketDateFrom')) keys.push('ticketDateFrom')
   if (values.dataSource) keys.push('dataSource')
   if (values.problemType) keys.push('problemType')
@@ -364,6 +372,10 @@ export function formatFeedbackFilterChipLabel(key, values) {
     }
     case 'commentKeyword': {
       const keyword = String(values.commentKeyword ?? '').trim()
+      return keyword.length > 24 ? `${keyword.slice(0, 24)}…` : keyword
+    }
+    case 'customProblemCategoryKeyword': {
+      const keyword = String(values.customProblemCategoryKeyword ?? '').trim()
       return keyword.length > 24 ? `${keyword.slice(0, 24)}…` : keyword
     }
     case 'ticketDateFrom': {
@@ -552,6 +564,7 @@ export function feedbackFiltersToUrlPatch(filters) {
     ratingScore: filters.ratingScore,
     channel: filters.channel,
     commentKeyword: filters.commentKeyword,
+    customProblemCategoryKeyword: filters.customProblemCategoryKeyword,
     myReview: filters.myReview,
     todoStatus: filters.todoStatus,
     listeningReviewed: filters.listeningReviewed,

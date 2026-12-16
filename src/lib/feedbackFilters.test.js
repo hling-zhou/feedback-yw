@@ -10,6 +10,7 @@ import {
   isFollowUpEnrichableRecord,
   LISTENING_REVIEWED_FILTER_OPTIONS,
   matchesCustomerNamesFilter,
+  matchesCustomProblemCategoryFilter,
   matchesDiscussionStatusFeedbackFilter,
   matchesFollowUpFilters,
   matchesOptionalTextFilter,
@@ -151,6 +152,29 @@ describe('feedbackFilters', () => {
     expect(next.get('commentKeyword')).toBe('卡顿')
   })
 
+  it('customProblemCategoryKeyword round-trips through parse / patch / buildFeedbacksUrl', () => {
+    const raw = '带宽, 创建失败'
+    const parsed = parseFeedbackSearchParams(
+      new URLSearchParams(`customProblemCategoryKeyword=${encodeURIComponent(raw)}`),
+    )
+    expect(parsed.customProblemCategoryKeyword).toBe(raw)
+
+    const patched = patchFeedbackSearchParams(new URLSearchParams('product=VPC'), {
+      customProblemCategoryKeyword: raw,
+    })
+    expect(patched.get('customProblemCategoryKeyword')).toBe(raw)
+    // 清空：空值必须从 URL 删除，不能残留空参数
+    const cleared = patchFeedbackSearchParams(patched, { customProblemCategoryKeyword: '' })
+    expect(cleared.has('customProblemCategoryKeyword')).toBe(false)
+    expect(cleared.get('product')).toBe('VPC')
+
+    // 序列化形态以 URLSearchParams 为准（空格编码为 +，与 encodeURIComponent 的 %20 解析等价）
+    const expectedQuery = new URLSearchParams({ customProblemCategoryKeyword: raw }).toString()
+    expect(buildFeedbacksUrl({ customProblemCategoryKeyword: raw })).toBe(`/feedbacks?${expectedQuery}`)
+    expect(new URLSearchParams(expectedQuery).get('customProblemCategoryKeyword')).toBe(raw)
+    expect(buildFeedbacksUrl({ customProblemCategoryKeyword: '  ' })).toBe('/feedbacks')
+  })
+
   it('matchesHandlingKeywordFilter does case-insensitive substring match on handlingText', () => {
     const record = { handlingText: '已协助客户调整 SecurityGroup 并复测通过' }
     expect(matchesHandlingKeywordFilter(record, '')).toBe(true)
@@ -188,6 +212,62 @@ describe('feedbackFilters', () => {
     }
     expect(matchesHandlingKeywordFilter(recordMixed, '正文')).toBe(true)
     expect(matchesHandlingKeywordFilter(recordMixed, '回退值')).toBe(true)
+  })
+
+  it('matchesCustomProblemCategoryFilter: 空关键字恒真，空字段不命中', () => {
+    expect(matchesCustomProblemCategoryFilter({ customProblemCategory: '开通失败' }, '')).toBe(true)
+    expect(matchesCustomProblemCategoryFilter({ customProblemCategory: '开通失败' }, '   ')).toBe(true)
+    // 只输入分隔符也算未启用
+    expect(matchesCustomProblemCategoryFilter({ customProblemCategory: '开通失败' }, ' , ')).toBe(true)
+    expect(matchesCustomProblemCategoryFilter({ customProblemCategory: '开通失败' }, null)).toBe(true)
+    // 字段为空/缺省/仅空白：带关键字时不命中
+    expect(matchesCustomProblemCategoryFilter({ customProblemCategory: '' }, '开通')).toBe(false)
+    expect(matchesCustomProblemCategoryFilter({}, '开通')).toBe(false)
+    expect(matchesCustomProblemCategoryFilter(null, '开通')).toBe(false)
+    expect(matchesCustomProblemCategoryFilter({ customProblemCategory: '   ' }, '开通')).toBe(false)
+  })
+
+  it('matchesCustomProblemCategoryFilter: 子串 + 大小写不敏感', () => {
+    const record = { customProblemCategory: 'ECS 创建失败 SecurityGroup' }
+    expect(matchesCustomProblemCategoryFilter(record, '创建失败')).toBe(true)
+    expect(matchesCustomProblemCategoryFilter(record, 'ecs')).toBe(true)
+    expect(matchesCustomProblemCategoryFilter(record, 'securitygroup')).toBe(true)
+    expect(matchesCustomProblemCategoryFilter(record, '删除')).toBe(false)
+  })
+
+  it('matchesCustomProblemCategoryFilter: 空格/逗号/顿号分词，任一命中即匹配（12-16 拍板）', () => {
+    const failed = { customProblemCategory: '实例创建失败' }
+    const slow = { customProblemCategory: '带宽限速' }
+    const other = { customProblemCategory: '工单流转异常' }
+    // 半角逗号
+    expect(matchesCustomProblemCategoryFilter(failed, '带宽, 创建失败')).toBe(true)
+    expect(matchesCustomProblemCategoryFilter(slow, '带宽, 创建失败')).toBe(true)
+    expect(matchesCustomProblemCategoryFilter(other, '带宽, 创建失败')).toBe(false)
+    // 全角逗号
+    expect(matchesCustomProblemCategoryFilter(failed, '带宽，创建失败')).toBe(true)
+    // 空格分隔
+    expect(matchesCustomProblemCategoryFilter(failed, '带宽 限速')).toBe(false)
+    expect(matchesCustomProblemCategoryFilter(failed, '带宽 创建失败')).toBe(true)
+    // 顿号
+    expect(matchesCustomProblemCategoryFilter(slow, '创建失败、限速')).toBe(true)
+    // 多余空白与空分词不干扰
+    expect(matchesCustomProblemCategoryFilter(failed, '  带宽 ,,  创建失败  ')).toBe(true)
+  })
+
+  it('matchesCustomProblemCategoryFilter: 咨询/用后即评工单无该字段，带关键字时不命中（仅投诉有值）', () => {
+    // 列表投影下发的非投诉记录：字段缺省
+    expect(
+      matchesCustomProblemCategoryFilter(
+        { dataSourceType: 'consultation_ticket', rawText: '客户咨询开通失败怎么办' },
+        '开通失败',
+      ),
+    ).toBe(false)
+    expect(
+      matchesCustomProblemCategoryFilter(
+        { dataSourceType: 'post_use_rating', comment: '开通失败' },
+        '开通失败',
+      ),
+    ).toBe(false)
   })
 
   it('matchesListeningReviewedFilter by yes/no', () => {

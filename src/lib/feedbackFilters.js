@@ -249,6 +249,36 @@ export function matchesHandlingKeywordFilter(record, keyword = '') {
 }
 
 /**
+ * 按「问题分类（自定义）」做关键字模糊匹配（大小写不敏感子串）。
+ * 关键字按空格/逗号/顿号分词，任一词命中即匹配（12-16 拍板「空格/逗号分隔 = 任一命中」）。
+ * 字段仅投诉工单手填（咨询/用后即评恒空），所以带关键字时非投诉工单自然不命中。
+ * 关键字全为空白（如只输入了逗号）视为未启用该条件。
+ *
+ * @param {FeedbackRecord | null | undefined} record
+ * @param {string} [keyword]
+ */
+export function matchesCustomProblemCategoryFilter(record, keyword = '') {
+  const words = splitCustomProblemCategoryKeyword(keyword)
+  if (!words.length) return true
+  const haystack = String(record?.customProblemCategory ?? '').trim().toLowerCase()
+  if (!haystack) return false
+  return words.some((word) => haystack.includes(word))
+}
+
+/**
+ * 「问题分类（自定义）」关键字分词：空格、中英文逗号、顿号均为分隔符，空白项丢弃。
+ *
+ * @param {string} keyword
+ * @returns {string[]}
+ */
+export function splitCustomProblemCategoryKeyword(keyword) {
+  return String(keyword ?? '')
+    .split(/[\s,，、]+/)
+    .map((word) => word.trim())
+    .filter(Boolean)
+}
+
+/**
  * 按客户名称做关键字模糊匹配（大小写不敏感子串）。
  * customerName 为空时回退到 sourceColumns['集团名称']。
  *
@@ -401,6 +431,7 @@ export function parseFeedbackSearchParams(searchParams) {
     ratingScore: searchParams.get('ratingScore')?.trim() || '',
     channel: searchParams.get('channel')?.trim() || '',
     commentKeyword: searchParams.get('commentKeyword')?.trim() || '',
+    customProblemCategoryKeyword: searchParams.get('customProblemCategoryKeyword')?.trim() || '',
     problemCauseSource: parseProblemCauseSourceParam(searchParams.get('problemCauseSource')),
     postUseQuickScope: parsePostUseQuickScopeParam(searchParams.get('postUseQuickScope')),
     generalization:
@@ -440,6 +471,7 @@ export function patchFeedbackSearchParams(base, patch) {
     'ratingScore',
     'channel',
     'commentKeyword',
+    'customProblemCategoryKeyword',
     'problemCauseSource',
     'postUseQuickScope',
     'generalization',
@@ -523,6 +555,7 @@ export function patchFeedbackFollowUpSearchParams(base, patch) {
  *   ratingScore?: string
  *   channel?: string
  *   commentKeyword?: string
+ *   customProblemCategoryKeyword?: string
  * }} [params]
  */
 export function buildFeedbacksUrl(params = {}) {
@@ -554,6 +587,7 @@ export function buildFeedbacksUrl(params = {}) {
     'ratingScore',
     'channel',
     'commentKeyword',
+    'customProblemCategoryKeyword',
     'problemCauseSource',
   ]
   for (const key of stringFields) {

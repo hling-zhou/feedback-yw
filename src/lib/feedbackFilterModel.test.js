@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   countActiveFeedbackFilters,
   createEmptyFeedbackFilters,
+  FEEDBACK_CUSTOMER_VISIT_COMPOSITE_KEYS,
   FEEDBACK_FILTER_CHIP_VALUE_MAX_LEN,
   FEEDBACK_FILTER_LABELS,
   FEEDBACK_POST_USE_COMPOSITE_KEYS,
@@ -11,6 +12,7 @@ import {
   isFeedbackFilterActive,
   listActiveFeedbackFilterChipKeys,
   restrictFeedbackFiltersToKeys,
+  feedbackFiltersToUrlPatch,
   truncateFeedbackFilterChipValue,
 } from './feedbackFilterModel.js'
 import { EMPTY_FILTER_TOKEN } from './feedbackFilters.js'
@@ -59,6 +61,39 @@ describe('feedbackFilterModel', () => {
     expect(FEEDBACK_TICKET_COMPOSITE_KEYS).toContain('problemCauseSource')
     expect(FEEDBACK_FILTER_LABELS.problemCauseSource).toBe('问题原因')
     expect(createEmptyFeedbackFilters().problemCauseSource).toBe('')
+  })
+
+  it('customProblemCategoryKeyword: 工单 lane 可见、用后即评/回访 lane 不可见、仅投诉有值（12-16 拍板）', () => {
+    const values = {
+      ...createEmptyFeedbackFilters(),
+      customProblemCategoryKeyword: '带宽, 创建失败',
+    }
+    // 登记：空值 / 标签 / 活跃判定 / chip 列表
+    expect(createEmptyFeedbackFilters().customProblemCategoryKeyword).toBe('')
+    expect(FEEDBACK_FILTER_LABELS.customProblemCategoryKeyword).toBe('问题分类（自定义）')
+    expect(isFeedbackFilterActive(values, 'customProblemCategoryKeyword')).toBe(true)
+    expect(isFeedbackFilterActive(createEmptyFeedbackFilters(), 'customProblemCategoryKeyword')).toBe(false)
+    expect(listActiveFeedbackFilterChipKeys(values)).toEqual(['customProblemCategoryKeyword'])
+    // chip 文案原样显示用户输入；超 24 字截断
+    expect(formatFeedbackFilterChipLabel('customProblemCategoryKeyword', values)).toBe('带宽, 创建失败')
+    expect(
+      formatFeedbackFilterChipLabel('customProblemCategoryKeyword', {
+        ...values,
+        customProblemCategoryKeyword: 'a'.repeat(25),
+      }),
+    ).toBe(`${'a'.repeat(24)}…`)
+
+    // lane 归属：工单 lane（投诉+咨询）可见
+    expect(FEEDBACK_TICKET_COMPOSITE_KEYS).toContain('customProblemCategoryKeyword')
+    // 用后即评 lane 与省代表回访 lane 不出现
+    expect(FEEDBACK_POST_USE_COMPOSITE_KEYS).not.toContain('customProblemCategoryKeyword')
+    expect(FEEDBACK_CUSTOMER_VISIT_COMPOSITE_KEYS).not.toContain('customProblemCategoryKeyword')
+    // 切到用后即评 lane 时该条件被丢弃，不留悬空 chip
+    const restricted = restrictFeedbackFiltersToKeys(values, FEEDBACK_POST_USE_COMPOSITE_KEYS)
+    expect(restricted.customProblemCategoryKeyword).toBe('')
+
+    // URL 补丁携带该键
+    expect(feedbackFiltersToUrlPatch(values).customProblemCategoryKeyword).toBe('带宽, 创建失败')
   })
 
   it('formats post-use rating, channel and comment chips', () => {

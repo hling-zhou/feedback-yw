@@ -43,6 +43,7 @@ export const FEEDBACK_FILTER_EDITOR_KIND = {
   ratingScore: 'enum',
   channel: 'enum',
   commentKeyword: 'text',
+  customProblemCategoryKeyword: 'text',
   postUseQuickScope: 'enum',
   generalization: 'enum',
 }
@@ -93,6 +94,8 @@ export function buildFilterPatchFromDraft(filterKey, draft) {
       return { handlingKeyword: String(draft ?? '').trim() }
     case 'commentKeyword':
       return { commentKeyword: String(draft ?? '').trim() }
+    case 'customProblemCategoryKeyword':
+      return { customProblemCategoryKeyword: String(draft ?? '').trim() }
     case 'ticketDateFrom': {
       const range = /** @type {[import('dayjs').Dayjs | null, import('dayjs').Dayjs | null] | null} */ (
         draft

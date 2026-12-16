@@ -79,6 +79,7 @@ import ComplaintCauseReviewAdminModal from '../components/ComplaintCauseReviewAd
 import { getEstablishedActionDisplay } from '../domain/establishedAction.js'
 import {
   matchesCustomerNamesFilter,
+  matchesCustomProblemCategoryFilter,
   matchesDiscussionStatusFeedbackFilter,
   matchesFollowUpFilters,
   matchesHandlingKeywordFilter,
@@ -1017,6 +1018,10 @@ export default function Feedbacks() {
       if (!matchesDiscussionStatusFeedbackFilter(fb, filters.discussionStatus)) return false
       if (!matchesHandlingKeywordFilter(fb, filters.handlingKeyword)) return false
       if (!matchesCommentKeywordFilter(fb, filters.commentKeyword)) return false
+      if (
+        !matchesCustomProblemCategoryFilter(fb, filters.customProblemCategoryKeyword)
+      )
+        return false
       if (!matchesPostUseRatingFilter(fb, filters.ratingScore)) return false
       if (!matchesPostUseChannelFilter(fb, filters.channel)) return false
       if (!matchesCustomerNamesFilter(fb, filters.customerNames)) return false
