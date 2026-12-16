@@ -36,7 +36,16 @@ export function extractAssetFingerprint(htmlText) {
 
 /**
  * 读取当前页面 DOM 实际引用的资产指纹（本轮 bundle 的"当前版本"）。
- * 取 document.querySelectorAll('script[src], link[href]') 中 /assets/ 路径。
+ * 取 document.querySelectorAll 中 /assets/ 路径，口径与 extractAssetFingerprint
+ * 对齐（入口 HTML 静态声明的三类标签）：
+ * - script[src]（入口脚本）
+ * - link[rel="stylesheet"][href]（样式）
+ * - link[rel="modulepreload"][href]（依赖预加载；b21d2a8 构建分割后引入）
+ *
+ * 调用时机契约：必须在首屏渲染后、任何懒加载发生前读取（调用方挂载时读一次
+ * 并固定，后续轮询不再重读 DOM）。Vite 懒加载助手会在运行时向 head 追加
+ * modulepreload link，若在其后读取会把入口 HTML 未声明的资产算进"当前版本"，
+ * 造成两侧指纹永不相等（横幅刷新后不消失，12-16 部署端实证）。
  * @param {Document} [doc]
  * @returns {string | null} dev 形态（无指纹资产引用）返回 null
  */
@@ -53,7 +62,7 @@ export function getCurrentAssetFingerprint(doc = document) {
     baseOrigin = null
   }
   doc
-    .querySelectorAll('script[src], link[rel="stylesheet"][href]')
+    .querySelectorAll('script[src], link[rel="stylesheet"][href], link[rel="modulepreload"][href]')
     .forEach((el) => {
       // script 元素只有 .src，link 元素只有 .href（另一侧 undefined）；
       // 防御性取值兼容 node 测试环境的鸭子类型 document（无 HTMLLinkElement 构造器）。

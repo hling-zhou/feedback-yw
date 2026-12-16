@@ -27,6 +27,27 @@ const PROD_HTML = `<!doctype html>
   </body>
 </html>`
 
+/**
+ * 真实 dist/index.html 实况形态（b21d2a8 构建分割后，12-16）：
+ * 三组 vendor 依赖以 modulepreload 静态声明。样本锚定真实产物，防止测试与实现
+ * 共享"随手编"的旧形态心智模型（本次回归正是因为样本停留在单 chunk 时代）。
+ */
+const PROD_HTML_SPLIT = `<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <script type="module" crossorigin src="/assets/index-5fI6w9gB.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-react-aCFARiOA.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-antd-BIMeye7Q.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-charts-CPgV6aff.js">
+    <link rel="stylesheet" crossorigin href="/assets/vendor-antd-BDNOyzxu.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-BxuASdo4.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>`
+
 const PROD_HTML_V2 = `<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -74,6 +95,14 @@ describe('extractAssetFingerprint', () => {
     </head></html>`
     expect(extractAssetFingerprint(html)).toBe('/assets/index-AAA11111.js')
   })
+
+  it('构建分割产物（b21d2a8 形态）：modulepreload 的 vendor 依赖计入指纹', () => {
+    const fp = extractAssetFingerprint(PROD_HTML_SPLIT)
+    // 6 个资产全部计入（1 入口脚本 + 3 vendor 预加载 + 2 样式）
+    expect(fp.split('|')).toHaveLength(6)
+    expect(fp).toContain('/assets/vendor-react-aCFARiOA.js')
+    expect(fp).toContain('/assets/vendor-charts-CPgV6aff.js')
+  })
 })
 
 describe('isVersionOutdated', () => {
@@ -115,19 +144,12 @@ describe('buildCacheBustingUrl', () => {
 
 describe('getCurrentAssetFingerprint（DOM 读取）', () => {
   it('从 DOM 的 script/link 资产引用提取指纹（JSDOM document）', () => {
-    const doc = /** @type {unknown} */ ({
-      baseURI: 'http://localhost:5175/',
-      querySelectorAll: (sel) => {
-        // 模拟真实 DOM：script[src] 与 link[rel=stylesheet][href]
-        if (sel === 'script[src], link[rel="stylesheet"][href]') {
-          return [
-            { src: 'http://localhost:5175/assets/index-DNr4N5jY.js', href: '' },
-            { href: 'http://localhost:5175/assets/index-QN62NotS.css', src: '' },
-          ]
-        }
-        return []
-      },
-    })
+    // 按 DOM 语义响应选择器（script[src] / link[rel=stylesheet]），不按选择器字符串精确匹配——
+    // 后者会把实现细节耦合进测试，选择器口径演进时用例会以"返回空"的方式假红。
+    const doc = makeDoc([
+      { tag: 'script', url: 'http://localhost:5175/assets/index-DNr4N5jY.js' },
+      { tag: 'link', rel: 'stylesheet', url: 'http://localhost:5175/assets/index-QN62NotS.css' },
+    ])
     // jsdom 环境下 HTMLLinkElement 构造器不可用，这里只验证分支容错：
     // 传一个"鸭子类型" document，靠 instanceof 失败后的 el.src 取值路径
     const fp = getCurrentAssetFingerprint(/** @type {Document} */ (doc))
@@ -150,5 +172,51 @@ describe('getCurrentAssetFingerprint（DOM 读取）', () => {
       ],
     })
     expect(getCurrentAssetFingerprint(/** @type {Document} */ (doc))).toBeNull()
+  })
+
+  /**
+   * 构造一个按【真实 DOM 语义】响应选择器的鸭子类型 document：
+   * 只有匹配选择器口径的节点才返回（不再按选择器字符串精确相等匹配）。
+   * @param {Array<{tag: 'script' | 'link', rel?: string, url: string}>} nodes
+   */
+  function makeDoc(nodes) {
+    return /** @type {unknown} */ ({
+      baseURI: 'http://localhost:5175/',
+      querySelectorAll: (sel) =>
+        nodes
+          .filter((n) => {
+            if (n.tag === 'script') return sel.includes('script[src]')
+            if (n.rel === 'stylesheet') return sel.includes('link[rel="stylesheet"]')
+            if (n.rel === 'modulepreload') return sel.includes('link[rel="modulepreload"]')
+            return false
+          })
+          .map((n) => (n.tag === 'script' ? { src: n.url, href: '' } : { href: n.url, src: '' })),
+    })
+  }
+
+  it('12-16 回归：DOM 含 modulepreload（构建分割产物）→ 与 HTML 侧指纹一致', () => {
+    // 页面 DOM = 入口 HTML 静态声明的全部节点（真实产物形态）
+    const doc = makeDoc([
+      { tag: 'script', url: 'http://localhost:5175/assets/index-5fI6w9gB.js' },
+      { tag: 'link', rel: 'modulepreload', url: 'http://localhost:5175/assets/vendor-react-aCFARiOA.js' },
+      { tag: 'link', rel: 'modulepreload', url: 'http://localhost:5175/assets/vendor-antd-BIMeye7Q.js' },
+      { tag: 'link', rel: 'modulepreload', url: 'http://localhost:5175/assets/vendor-charts-CPgV6aff.js' },
+      { tag: 'link', rel: 'stylesheet', url: 'http://localhost:5175/assets/vendor-antd-BDNOyzxu.css' },
+      { tag: 'link', rel: 'stylesheet', url: 'http://localhost:5175/assets/index-BxuASdo4.css' },
+    ])
+    const domSide = getCurrentAssetFingerprint(/** @type {Document} */ (doc))
+    const htmlSide = extractAssetFingerprint(PROD_HTML_SPLIT)
+    // 核心断言：同版本下两侧指纹必须相等 → isVersionOutdated 为 false → 横幅不出现
+    expect(domSide).toBe(htmlSide)
+    expect(isVersionOutdated(domSide, htmlSide)).toBe(false)
+  })
+
+  it('DOM 仅有 script + stylesheet（无 modulepreload，单 chunk 时代形态）→ 指纹只含这两类', () => {
+    const doc = makeDoc([
+      { tag: 'script', url: 'http://localhost:5175/assets/index-5fI6w9gB.js' },
+      { tag: 'link', rel: 'stylesheet', url: 'http://localhost:5175/assets/index-BxuASdo4.css' },
+    ])
+    const domSide = getCurrentAssetFingerprint(/** @type {Document} */ (doc))
+    expect(domSide).toBe('/assets/index-5fI6w9gB.js|/assets/index-BxuASdo4.css')
   })
 })

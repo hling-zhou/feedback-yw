@@ -23,6 +23,26 @@ const PROD_HTML_LATEST = `<!doctype html>
   </head>
 </html>`
 
+/**
+ * 构建分割产物实况（b21d2a8，12-16）：三组 vendor 以 modulepreload 静态声明。
+ * 样本锚定真实 dist/index.html 形态——12-16 回归（刷新后横幅不消失）正是因为
+ * 测试样本停留在单 chunk 时代，两侧指纹采集口径分裂未被拦截。
+ */
+const PROD_HTML_SPLIT_SAME = `<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <script type="module" crossorigin src="/assets/index-5fI6w9gB.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-react-aCFARiOA.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-antd-BIMeye7Q.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-charts-CPgV6aff.js">
+    <link rel="stylesheet" crossorigin href="/assets/vendor-antd-BDNOyzxu.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-BxuASdo4.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>`
+
 const fetchMock = vi.fn()
 
 vi.stubGlobal('fetch', fetchMock)
@@ -33,12 +53,18 @@ const { default: VersionRefreshBanner } = await import('./VersionRefreshBanner.j
 
 /**
  * 在 jsdom document 中注入页面资产引用（模拟当前 bundle 的 DOM 实况）。
+ * url 以 `preload:` 前缀标记 modulepreload link（构建分割产物的 vendor 依赖）。
  * @param {string[]} assetUrls
  */
 function injectPageAssets(assetUrls) {
   for (const url of assetUrls) {
-    const el = document.createElement(url.endsWith('.css') ? 'link' : 'script')
-    if (url.endsWith('.css')) {
+    const isPreload = url.startsWith('preload:')
+    const realUrl = isPreload ? url.slice('preload:'.length) : url
+    const el = document.createElement(isPreload || url.endsWith('.css') ? 'link' : 'script')
+    if (isPreload) {
+      el.setAttribute('rel', 'modulepreload')
+      el.setAttribute('href', realUrl)
+    } else if (url.endsWith('.css')) {
       el.setAttribute('rel', 'stylesheet')
       el.setAttribute('href', url)
     } else {
@@ -138,5 +164,41 @@ describe('VersionRefreshBanner（长开标签页版本探针）', () => {
     const html = await renderBanner()
     await flushProbeRound()
     expect(html).toBe('')
+  })
+
+  it('12-16 回归：构建分割产物（DOM 含 modulepreload）+ 服务端同版本 → 横幅不出现', async () => {
+    // 页面 DOM 与服务端 index.html 是同一份新形态产物（用户点「立即刷新」后的真实状态）
+    injectPageAssets([
+      '/assets/index-5fI6w9gB.js',
+      'preload:/assets/vendor-react-aCFARiOA.js',
+      'preload:/assets/vendor-antd-BIMeye7Q.js',
+      'preload:/assets/vendor-charts-CPgV6aff.js',
+      '/assets/vendor-antd-BDNOyzxu.css',
+      '/assets/index-BxuASdo4.css',
+    ])
+    fetchMock.mockResolvedValue({
+      ok: true,
+      text: async () => PROD_HTML_SPLIT_SAME,
+    })
+    const html = await renderBanner()
+    await flushProbeRound()
+    // 修复前：两侧采集口径分裂（HTML 侧 6 资产 / DOM 侧 3 资产）→ 恒判过期 → 刷新后横幅仍在
+    expect(html).toBe('')
+    expect(html).not.toContain('新版本已发布')
+  })
+
+  it('构建分割产物 + 服务端已发新版本（入口脚本 hash 变化）→ 横幅仍能正确提示', async () => {
+    injectPageAssets([
+      '/assets/index-OLDHASH0.js',
+      'preload:/assets/vendor-react-aCFARiOA.js',
+      '/assets/index-BxuASdo4.css',
+    ])
+    fetchMock.mockResolvedValue({
+      ok: true,
+      text: async () => PROD_HTML_SPLIT_SAME,
+    })
+    const html = await renderBanner()
+    await flushProbeRound()
+    expect(html).toContain('新版本已发布')
   })
 })
