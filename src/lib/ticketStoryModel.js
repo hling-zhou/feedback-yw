@@ -669,7 +669,6 @@ export function buildTicketStoryModel(input) {
     baselineYear = new Date().getFullYear(),
     selectedProduct = '',
     periodEndMonth = '',
-    driversEmptyState = null,
   } = input
   const complaint = sourceType === 'complaint_ticket'
   const normalizedPeriod = period ? normalizeInsightPeriod(period) : null
@@ -772,7 +771,6 @@ export function buildTicketStoryModel(input) {
     }, new Map()).entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) : [],
     clusters: actionRows.filter((row) => row.isFormalCluster || row.isHighRiskSingleton || row.isOverviewFusedCluster),
     fallbackReferences: actionRows.filter((row) => row.isFallbackReference),
-    emptyState: driversEmptyState,
     opportunities: complaint ? [] : [...records.reduce((map, record) => {
       const category = consultationOpportunity(record)
       map.set(category, (map.get(category) || 0) + 1)

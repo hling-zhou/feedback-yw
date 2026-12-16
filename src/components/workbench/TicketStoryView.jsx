@@ -196,21 +196,6 @@ function themeEvidenceAnchor(themeId) {
   return `ticket-evidence-theme-${String(themeId || '').replace(/[^a-zA-Z0-9_-]+/g, '-')}`
 }
 
-function DriverEmptyState({ state, fallbackOnly = false }) {
-  const title = state?.title || (fallbackOnly ? '当前范围未形成正式 V2 聚类' : '当前范围暂无可展示结果')
-  const description = state?.description || (fallbackOnly
-    ? '当前范围仅命中小样本参考项，暂未形成正式痛点聚类。'
-    : '当前范围未形成正式痛点聚类或小样本参考项。')
-  const type = state?.alertType || 'info'
-
-  return (
-    <div className="space-y-4 py-4">
-      <Alert showIcon type={type} title={title} description={description} />
-      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无正式痛点聚类结果" />
-    </div>
-  )
-}
-
 export default function TicketStoryView({
   model,
   snapshot,
@@ -230,7 +215,6 @@ export default function TicketStoryView({
     || (complaint ? 'complaint' : 'consultation')
   const formalClusters = drivers.clusters || []
   const fallbackReferences = drivers.fallbackReferences || []
-  const driversEmptyState = drivers.emptyState || null
   const impactSummary = impactAndEvidence.summary || null
   const impactThemeLinks = impactAndEvidence.themeLinks || []
   const previousPeriodLabel = trendsAndChanges.previousPeriodLabel || '上月'

@@ -8,68 +8,11 @@ import { listProducts, filterProductsByCatalog } from '../../lib/productTaxonomy
 import { getEnabledProducts, isManagedCatalogLoaded } from '../../lib/productCatalogLoader.js'
 import { filterRecordsByImportMonths, resolveTrendMonthWindow } from '../../lib/workbenchTrendWindow.js'
 import { prepareOverviewConclusionsForDisplay } from '../../snapshots/rehydrateOverviewRecommendations.js'
-import { OVERVIEW_RECOMMENDATIONS_EMPTY_NOTE } from '../../snapshots/rehydrateOverviewRecommendations.js'
 import { buildTicketStoryModel } from '../../lib/ticketStoryModel.js'
 import { applyTicketWorkbenchAggregate } from '../../lib/workbenchStoredAggregates.js'
 import { createActionItem, listActionItems } from '../../lib/actionItemClient.js'
 import { isCustomerExperienceComplaint } from '../../domain/complaintCause.js'
 import TicketStoryView from './TicketStoryView.jsx'
-
-function resolveDriversEmptyState({
-  sourceLabel,
-  conclusions,
-  recommendationsPendingRefresh,
-  product,
-  allRecommendations,
-  filteredRecommendations,
-}) {
-  if ((filteredRecommendations || []).length > 0) return null
-
-  if (recommendationsPendingRefresh) {
-    return {
-      kind: 'pending_refresh',
-      alertType: 'warning',
-      title: '当前快照待刷新',
-      description: '当前快照未包含可展示的 V2 痛点聚类结果，请先点击「生成 / 刷新洞察」后再查看。',
-    }
-  }
-
-  if (conclusions?.insufficientData) {
-    return {
-      kind: 'insufficient_data',
-      alertType: 'info',
-      title: '当前范围样本不足',
-      description:
-        conclusions.dataCoverageNotes?.[0] ||
-        `${sourceLabel}当前范围样本不足，暂不生成典型问题。`,
-    }
-  }
-
-  if (product && (allRecommendations || []).length > 0) {
-    return {
-      kind: 'product_empty',
-      alertType: 'info',
-      title: '当前产品暂无结果',
-      description: `已切换到「${product}」，但该产品在当前周期未形成正式痛点聚类或小样本参考项，可切回“全部产品”查看整体结果。`,
-    }
-  }
-
-  if (conclusions?.dataCoverageNotes?.includes(OVERVIEW_RECOMMENDATIONS_EMPTY_NOTE)) {
-    return {
-      kind: 'no_top10',
-      alertType: 'info',
-      title: '本期未形成痛点聚类 Top 10',
-      description: OVERVIEW_RECOMMENDATIONS_EMPTY_NOTE,
-    }
-  }
-
-  return {
-    kind: 'no_top10',
-    alertType: 'info',
-    title: '当前范围暂无可展示结果',
-    description: '当前范围未形成可展示的正式痛点聚类或小样本参考项。',
-  }
-}
 
 export default function TicketDashboardView({
   snapshot,
@@ -131,7 +74,7 @@ export default function TicketDashboardView({
     else setProductLocal(value || '')
   }, [controlled, onProductChange])
 
-  const { conclusions, recommendationsPendingRefresh } = useMemo(
+  const { conclusions } = useMemo(
     () => prepareOverviewConclusionsForDisplay(snapshot?.aggregates?.planningConclusions),
     [snapshot?.aggregates?.planningConclusions],
   )
@@ -147,25 +90,6 @@ export default function TicketDashboardView({
   const recommendations = useMemo(
     () => sourceRecommendations.filter((item) => !product || item.scope?.product === product),
     [sourceRecommendations, product],
-  )
-  const driversEmptyState = useMemo(
-    () =>
-      resolveDriversEmptyState({
-        sourceLabel,
-        conclusions,
-        recommendationsPendingRefresh,
-        product,
-        allRecommendations: sourceRecommendations,
-        filteredRecommendations: recommendations,
-      }),
-    [
-      sourceLabel,
-      conclusions,
-      recommendationsPendingRefresh,
-      product,
-      sourceRecommendations,
-      recommendations,
-    ],
   )
   const model = useMemo(() => buildTicketStoryModel({
     sourceType,
@@ -184,8 +108,7 @@ export default function TicketDashboardView({
     baselineYear: trendWindow.baselineYear,
     selectedProduct: product,
     periodEndMonth: String(currentPeriod?.endDate || '').slice(0, 7),
-    driversEmptyState,
-  }), [sourceType, sourceLabel, currentPeriod, records, trendRecords, comparisonRecords, trendWindow.months, trendWindow.baselineYear, snapshot, recommendations, actions, orderVolumes, wanTouTargets, product, driversEmptyState, productCatalogMeta])
+  }), [sourceType, sourceLabel, currentPeriod, records, trendRecords, comparisonRecords, trendWindow.months, trendWindow.baselineYear, snapshot, recommendations, actions, orderVolumes, wanTouTargets, product, productCatalogMeta])
   const storedModel = useMemo(
     () => applyTicketWorkbenchAggregate(model, snapshot?.aggregates?.workbench, product, orderVolumes, wanTouTargets, trendWindow.baselineYear),
     [model, snapshot?.aggregates?.workbench, product, orderVolumes, wanTouTargets, trendWindow.baselineYear, productCatalogMeta],

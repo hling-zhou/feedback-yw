@@ -88,7 +88,6 @@ function buildModel() {
       journeyStages: [],
       journeyChangeHighlights: [],
       complaintCauses: [{ name: '产品能力', count: 2 }],
-      emptyState: null,
       clusters: [
         {
           id: 'cluster-1',
@@ -253,33 +252,9 @@ describe('TicketStoryView render', () => {
     expect(html).not.toContain('客户体验类投诉工单量及万投比')
   })
 
-  it('renders formal cluster and fallback reference sections with distinct columns', () => {
-    const html = renderToStaticMarkup(
-      <TicketStoryView model={buildModel()} creatingInsightId="" />,
-    )
-    expect(html).toContain('正式痛点聚类（V2）')
-    expect(html).toContain('小样本参考项')
-    expect(html).toContain('广度分')
-    expect(html).toContain('P90情绪')
-    expect(html).toContain('推断型')
-    expect(html).toContain('参考主题')
-    expect(html).toContain('用户旅程')
-    expect(html).toContain('用户旅程按单产品生命周期查看，请选择一个产品。')
-    expect(html).not.toContain('一级环节热力')
-    expect(html).not.toContain('全部反馈')
-    expect(html).not.toContain('请求场景 → 用户旅程 → 问题类型')
-    expect(html).not.toContain('title="问题变化"')
-    expect(html).toContain('规模')
-    expect(html).toContain('体验质量')
-    expect(html).toContain('风险与闭环')
-    expect(html).toContain('产品总览')
-    expect(html).toContain('环比 +1')
-    expect(html).not.toContain('投诉原因（终判）')
-    expect(html).toContain('客户体验类投诉工单量及万投比')
-    expect(html).toContain('选择具体产品后查看问题分类分布')
-    expect(html).toContain('combo:1:bars')
-    expect(html).toContain('下载数据表')
-  })
+  // 注：原「正式痛点聚类（V2）表格 / 空态提示」三条用例已随 58dfdce（09-12 行动建议模块重构，
+  // V2 痛点聚类表格整体替换为 ActionRecsPanel）移除——被测区块不复存在；新面板行为由
+  // OverviewTab.layout.test.js 覆盖。
 
   it('prevents long fixed-left ticket ids from overflowing adjacent evidence columns', () => {
     const html = renderToStaticMarkup(
@@ -309,44 +284,6 @@ describe('TicketStoryView render', () => {
     expect(html).toContain('安全组未放行')
     expect(html).not.toContain('云能问题 / 产品原因 / 计算部原因')
     expect(html).not.toContain('解决方案')
-  })
-
-  it('renders refresh-empty state when V2 recommendations are pending refresh', () => {
-    const model = buildModel()
-    model.drivers.clusters = []
-    model.drivers.fallbackReferences = []
-    model.drivers.emptyState = {
-      kind: 'pending_refresh',
-      alertType: 'warning',
-      title: '当前快照待刷新',
-      description: '当前快照未包含可展示的 V2 痛点聚类结果，请先点击「生成 / 刷新洞察」后再查看。',
-    }
-
-    const html = renderToStaticMarkup(
-      <TicketStoryView model={model} creatingInsightId="" />,
-    )
-
-    expect(html).toContain('当前快照待刷新')
-    expect(html).toContain('暂无正式痛点聚类结果')
-  })
-
-  it('renders product-empty state when current product has no matching recommendations', () => {
-    const model = buildModel()
-    model.drivers.clusters = []
-    model.drivers.fallbackReferences = []
-    model.drivers.emptyState = {
-      kind: 'product_empty',
-      alertType: 'info',
-      title: '当前产品暂无结果',
-      description: '已切换到「专有网络 VPC」，但该产品在当前周期未形成正式痛点聚类或小样本参考项，可切回“全部产品”查看整体结果。',
-    }
-
-    const html = renderToStaticMarkup(
-      <TicketStoryView model={model} creatingInsightId="" />,
-    )
-
-    expect(html).toContain('当前产品暂无结果')
-    expect(html).toContain('专有网络 VPC')
   })
 
   it('renders product journey map in lifecycle order when a product is selected', () => {
