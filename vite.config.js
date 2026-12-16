@@ -30,6 +30,26 @@ export default defineConfig({
   build: {
     rollupOptions: {
       external: ['crypto', 'module', 'fs', 'path', 'os', 'child_process', 'better-sqlite3'],
+      output: {
+        // 三组 vendor 分割（12-15 拍板）：单 4.8MB chunk → 依赖指纹化分组，业务发布不重下依赖。
+        // 分组依据 = sourcemap 实测模块分布（antd 系 ~1000 / 图表系 ~140+lodash191 / react 生态）。
+        // 故意不设兜底全量认领：ooxml-encryption/@noble 是 parseFile.js 动态 import 懒加载链，
+        // 认领会把它们并进 eager chunk 造成首屏回退；未匹配的小包（papaparse/xlsx/jszip 等）留 index。
+        manualChunks(id) {
+          if (!id.includes('/node_modules/')) return undefined
+          const pkg = id.slice(id.indexOf('/node_modules/') + '/node_modules/'.length)
+          if (/^(antd\/|@ant-design\/|@rc-component\/|dayjs\/|@babel\/runtime|stylis|@emotion\/)/.test(pkg)) {
+            return 'vendor-antd'
+          }
+          if (/^(recharts|recharts-scale|d3-|lodash\/|react-smooth|decimal\.js-light|fast-equals|eventemitter3|internmap|tiny-invariant|prop-types)/.test(pkg)) {
+            return 'vendor-charts'
+          }
+          if (/^(react\/|react-dom\/|react-router|scheduler\/|react-is)/.test(pkg)) {
+            return 'vendor-react'
+          }
+          return undefined
+        },
+      },
     },
   },
   server: {
