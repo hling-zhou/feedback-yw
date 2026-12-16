@@ -83,13 +83,6 @@ const UNDERLAY_KEYS = UNDERLAYS.map((u) => u.key)
 const UNDERLAY_LABELS = Object.fromEntries(UNDERLAYS.map((u) => [u.key, u.label]))
 const UNDERLAY_AZ = { neutron_bell: 'neutron_az_bell', neutron_ruijie: 'neutron_az_ruijie', neutron_tianchi: 'neutron_az_tianchi' }
 
-const DEFAULT_TYPE_PRODUCT_MAP = {
-  安全组: '虚拟私有云', 网络: '虚拟私有云', 路由器: '虚拟私有云', port: '虚拟私有云', 子网: '虚拟私有云',
-  对等连接: '虚拟私有云', az_connections: '虚拟私有云',
-  共享带宽: '弹性公网IP', QOS: '弹性公网IP', QOS_POLICY: '弹性公网IP', 独立带宽: '弹性公网IP', fip_dummy: '弹性公网IP',
-  专线: '云组网',
-}
-
 /** 产品 tab 顺序（映射驱动 + 其他兜底）。 */
 const PRODUCT_TABS = ['虚拟私有云', '弹性公网IP', '云组网', '其他']
 
@@ -344,7 +337,6 @@ export default function CompetitorDirtyDataContent() {
   const [total, setTotal] = useState(0)
   const [stats, setStats] = useState(null)
   const [latestPushedAt, setLatestPushedAt] = useState('')
-  const [typeProductMap, setTypeProductMap] = useState(DEFAULT_TYPE_PRODUCT_MAP)
 
   // 筛选态
   const urlQuery = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null
@@ -417,13 +409,6 @@ export default function CompetitorDirtyDataContent() {
 
   useEffect(() => { loadList() }, [loadList])
   useEffect(() => { loadStats() }, [loadStats])
-
-  // 刷新映射（tab 按最新配置驱动）
-  useEffect(() => {
-    apiFetch('/api/dirty-data/type-product-map')
-      .then((map) => { if (map && typeof map === 'object' && Object.keys(map).length > 0) setTypeProductMap(map) })
-      .catch(() => {})
-  }, [])
 
   const refreshAll = () => { loadList(); loadStats() }
 
