@@ -226,38 +226,29 @@ export function saveDirtyTypeProductMap(map) {
 }
 
 /**
- * 产品名规范化键（12-17）：查重与空白判定用，不是存储值——存储保留用户原样写法。
- * 规则 = 去首尾空白 + 转小写（中文名不受影响；防「弹性公网IP / 弹性公网ip」裂成两个 tab）。
- * 前端查重必须与此同规则（页面弹窗保存前预检），单一真源在本函数。
- * @param {unknown} name
+ * 产品映射可选产品（12-17 拍板）：固定三项，归入产品是单选——每个资源类型只归一个产品，不接受自由输入。
+ * 服务端校验真源；前端下拉选项（CompetitorDirtyDataContent 的 PRODUCT_OPTIONS）与此同集合。
  */
-export function dirtyProductNameKey(name) {
-  return String(name ?? '').trim().toLowerCase()
-}
+export const DIRTY_PRODUCT_OPTIONS = /** @type {const} */ (['虚拟私有云', '弹性公网IP', '云组网'])
 
 /**
  * 映射表写入前校验（防缺陷规则 26：接受自由文本的端点，服务端必须有校验）。
  * 返回违规说明数组；空数组 = 通过。不修改入参。
- *  - 产品名去空白后不得为空；
- *  - 产品名规范化后不得重复（仅大小写/首尾空白不同的两个名字会被判为同一产品）。
+ *  - 每个资源类型必须归入一个产品（去空白后不得为空）；
+ *  - 产品只能是 DIRTY_PRODUCT_OPTIONS 三项之一。多个资源类型映射到同一产品是正常形态（多对一）。
  * @param {Record<string, string>} map
  * @returns {string[]}
  */
 export function validateDirtyTypeProductMap(map) {
   const errors = []
-  const seen = new Map()
   for (const [type, product] of Object.entries(map)) {
     const trimmed = String(product ?? '').trim()
     if (!trimmed) {
-      errors.push(`资源类型「${type}」的产品名不能为空`)
+      errors.push(`资源类型「${type}」还没有选择产品`)
       continue
     }
-    const key = dirtyProductNameKey(trimmed)
-    const first = seen.get(key)
-    if (first === undefined) {
-      seen.set(key, type)
-    } else if (first !== type) {
-      errors.push(`产品名重复：「${type}」与「${first}」的产品名「${trimmed}」与「${map[first]}」只差大小写或首尾空白，请统一写法`)
+    if (!DIRTY_PRODUCT_OPTIONS.includes(trimmed)) {
+      errors.push(`资源类型「${type}」的产品「${trimmed}」不在可选范围内（可选：${DIRTY_PRODUCT_OPTIONS.join('、')}）`)
     }
   }
   return errors

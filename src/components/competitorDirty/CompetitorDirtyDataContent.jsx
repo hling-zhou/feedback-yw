@@ -124,9 +124,14 @@ export function buildProductTabs(typeProductMap) {
   return [...ordered, '其他']
 }
 
-/** 产品名查重键——必须与服务端 dirtyProductNameKey 同规则（去首尾空白 + 转小写）。 */
-function productNameKey(name) {
-  return String(name ?? '').trim().toLowerCase()
+/**
+ * 产品映射可选产品（12-17 拍板）：固定三项下拉，不可自由输入——归入产品是单选，每个资源类型只归一个产品。
+ * 选项与 tab 默认顺序共用一份；「其他」是未映射兜底页签，不在可选范围内。
+ */
+const PRODUCT_OPTIONS = DEFAULT_PRODUCT_ORDER.map((name) => ({ value: name, label: name }))
+/** 产品名是否在固定可选范围内（与服务端 validateDirtyTypeProductMap 同规则）。 */
+function isProductOption(name) {
+  return DEFAULT_PRODUCT_ORDER.includes(String(name ?? '').trim())
 }
 
 /**
@@ -762,10 +767,10 @@ export default function CompetitorDirtyDataContent() {
   }
 
   const doSaveMap = async () => {
-    // 前端预检（与服务端 validateDirtyTypeProductMap 同规则；服务端仍会兜底再校验一次）
+    // 前端预检（与服务端 validateDirtyTypeProductMap 同规则；服务端仍会兜底再校验一次）：
+    // 每个资源类型必须归入一个产品，且产品只能是固定三项之一（下拉单选，不接受自由输入）。
     const nextMap = {}
     const errors = []
-    const seen = new Map()
     for (const row of mapDraft) {
       const type = String(row.type ?? '').trim()
       if (!type && !String(row.product ?? '').trim()) continue // 整行空白 = 用户没填，忽略
@@ -773,12 +778,7 @@ export default function CompetitorDirtyDataContent() {
       if (nextMap[type] !== undefined) { errors.push(`资源类型「${type}」重复出现`); continue }
       const productName = String(row.product ?? '').trim()
       if (!productName) { errors.push(`资源类型「${type}」还没有选择产品`); continue }
-      const key = productNameKey(productName)
-      if (seen.has(key) && seen.get(key) !== productName) {
-        errors.push(`产品名「${productName}」与「${seen.get(key)}」只差大小写或首尾空白，请统一写法`)
-        continue
-      }
-      seen.set(key, productName)
+      if (!isProductOption(productName)) { errors.push(`资源类型「${type}」的产品「${productName}」不在可选范围内`); continue }
       nextMap[type] = productName
     }
     if (errors.length > 0) {
@@ -1373,9 +1373,6 @@ export default function CompetitorDirtyDataContent() {
           <div className="max-h-[52vh] space-y-2 overflow-y-auto pr-1">
             {mapDraft.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无映射，请点击下方「新增一行」" />}
             {mapDraft.map((row, index) => {
-              // 选项 = 草稿里已出现的产品名（可选现有，也可输入新产品名）
-              const options = [...new Set(mapDraft.map((r) => String(r.product ?? '').trim()).filter(Boolean))]
-                .map((name) => ({ value: name, label: name }))
               return (
                 <div key={index} className="flex items-center gap-2">
                   <Tag color={row.unmapped ? 'warning' : 'default'} className="!m-0 shrink-0">
@@ -1391,14 +1388,11 @@ export default function CompetitorDirtyDataContent() {
                   <span className="shrink-0 text-xs text-ink-400">归入</span>
                   <Select
                     style={{ flex: 1, minWidth: 0 }}
-                    showSearch
                     allowClear={false}
-                    mode="tags"
-                    maxCount={1}
-                    placeholder="选择或输入产品名"
-                    value={row.product ? [row.product] : []}
-                    options={options}
-                    onChange={(value) => updateMapDraft(index, { product: Array.isArray(value) ? String(value[0] ?? '') : String(value ?? '') })}
+                    placeholder="选择产品"
+                    value={row.product || undefined}
+                    options={PRODUCT_OPTIONS}
+                    onChange={(value) => updateMapDraft(index, { product: String(value ?? '') })}
                   />
                   <Popconfirm
                     title={row.unmapped ? `移除「${row.type}」这一行？` : `删除「${row.type}」的映射？`}

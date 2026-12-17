@@ -387,6 +387,17 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     expect(resolveDirtyProduct('专线', defaultMap)).toBe('云组网')
     expect(resolveDirtyProduct('QOS_POLICER', defaultMap)).toBe('弹性公网IP')
     expect(resolveDirtyProduct('网络', {})).toBe('其他') // 显式空 map 走兜底（配置以传入为准）
+    // 默认映射表自身必须能通过保存校验（12-17 线上实证：曾被误判「产品名重复」整表拒存）——
+    // 默认映射的产品值必须都在固定可选三项内，否则默认配置自己都存不回去
+    const { validateDirtyTypeProductMap, DIRTY_PRODUCT_OPTIONS, DEFAULT_DIRTY_TYPE_PRODUCT_MAP } = await import('./dirtyDataRepository.js')
+    expect(validateDirtyTypeProductMap(DEFAULT_DIRTY_TYPE_PRODUCT_MAP)).toEqual([])
+    for (const product of new Set(Object.values(DEFAULT_DIRTY_TYPE_PRODUCT_MAP))) {
+      expect(DIRTY_PRODUCT_OPTIONS).toContain(product)
+    }
+    // 枚举外 / 未选产品 → 拦；多对一 → 放行
+    expect(validateDirtyTypeProductMap({ a: '弹性公网ip' })).toHaveLength(1)
+    expect(validateDirtyTypeProductMap({ a: '   ' })).toHaveLength(1)
+    expect(validateDirtyTypeProductMap({ a: '虚拟私有云', b: '虚拟私有云', c: '云组网' })).toEqual([])
 
     insertDirtyRecords([
       makeInput({ resid: 'pm-vpc', reason: 'pm1', mainType: '网络', raw: { ...makeRaw('pm-vpc'), user_create_time: '2024-01-01 00:00:00' } }),

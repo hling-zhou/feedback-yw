@@ -328,13 +328,13 @@ export function registerDirtyDataRoutes(app) {
 
   app.post('/api/dirty-data/type-product-map', { preHandler: requirePermission('manageTags') }, async (request, reply) => {
     const body = /** @type {Record<string, string>} */ (request.body || {})
-    // 过滤掉版本类保留键（meta 存储自带 version/updatedAt，读取端已剥）
+    // 过滤掉版本类保留键（meta 存储自带 version/updatedAt，读取端已剥）；产品名去首尾空白后存储
     const clean = {}
     for (const [k, v] of Object.entries(body)) {
       if (k === 'version' || k === 'updatedAt') continue
-      if (typeof v === 'string') clean[k] = v
+      if (typeof v === 'string') clean[k] = v.trim()
     }
-    // 服务端校验（规则 26）：空产品名 / 仅大小写或首尾空白不同的重复产品名 → 400
+    // 服务端校验（规则 26）：未选产品 / 产品不在固定三项内 → 400
     const errors = validateDirtyTypeProductMap(clean)
     if (errors.length > 0) {
       return reply.code(400).send({ error: errors.join('；') })

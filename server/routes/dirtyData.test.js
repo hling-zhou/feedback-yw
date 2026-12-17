@@ -490,7 +490,7 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     expect(audit.c).toBe(1)
   })
 
-  it('⑰ type-product-map（12-17）：默认形态不变 / withUnmapped 只列清单内未映射类型 / 空名与近似重名 400 且不落库', async () => {
+  it('⑰ type-product-map（12-17）：默认形态不变 / withUnmapped 只列清单内未映射类型 / 未选产品与枚举外产品 400 且不落库 / 多对一可保存', async () => {
     // 自带数据与映射表恢复——不依赖前面用例（上一条用例已清空整表），也不污染映射表
     const originalMap = repo.readDirtyTypeProductMap()
     repo.saveDirtyWatchedAccounts({ high: ['map_in'], medium: [], low: [] })
@@ -521,16 +521,30 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
       expect(empty.statusCode).toBe(400)
       expect(empty.json().error).toContain('new_type_in')
 
-      // ④ 仅大小写不同的重复产品名 → 400（否则裂成两个 tab）
-      const dup = await app.inject({
+      // ④ 产品不在固定三项内 → 400（12-17 拍板：归入产品单选，下拉固定三项，不接受自由输入）。
+      //    大小写变体同样算枚举外——不再有「近似重名查重」这套逻辑，统一按枚举拦。
+      const outside = await app.inject({
         method: 'POST', url: '/api/dirty-data/type-product-map', headers: auth(editorToken),
-        payload: { 网络: '虚拟私有云', new_type_in: '虚拟私有云', 专线: '虚拟私有云 ' },
+        payload: { 网络: '虚拟私有云', new_type_in: '弹性公网ip', 专线: '自建产品' },
       })
-      expect(dup.statusCode).toBe(400)
-      expect(dup.json().error).toContain('产品名重复')
+      expect(outside.statusCode).toBe(400)
+      expect(outside.json().error).toContain('弹性公网ip')
+      expect(outside.json().error).toContain('自建产品')
+      expect(outside.json().error).toContain('可选')
 
       // ③④ 均未落库：读回仍等于原映射表
       expect(repo.readDirtyTypeProductMap()).toEqual(originalMap)
+
+      // ⑤ 多对一是正常形态（12-17 线上实证：默认映射 7 类型 → 虚拟私有云曾被误判「产品名重复」整表拒存）：
+      //    多个资源类型映射到同一产品 → 200，且逐项落库
+      const manyToOne = await app.inject({
+        method: 'POST', url: '/api/dirty-data/type-product-map', headers: auth(editorToken),
+        payload: { 安全组: '虚拟私有云', 网络: '虚拟私有云', port: '虚拟私有云', 共享带宽: '弹性公网IP', fip_dummy: '弹性公网IP', 专线: '云组网' },
+      })
+      expect(manyToOne.statusCode).toBe(200)
+      for (const [k, v] of Object.entries({ 安全组: '虚拟私有云', 网络: '虚拟私有云', port: '虚拟私有云', 共享带宽: '弹性公网IP', fip_dummy: '弹性公网IP', 专线: '云组网' })) {
+        expect(manyToOne.json()[k]).toBe(v)
+      }
     } finally {
       repo.saveDirtyTypeProductMap(originalMap)
       repo.saveDirtyWatchedAccounts({ high: ['route_h', 'csb_zhuanxiang_test_yuyun2'], medium: [], low: ['route_x'] })

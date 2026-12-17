@@ -341,9 +341,15 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     // 打开：带 withUnmapped=1 读取（获取实际出现但未归类的类型）
     expect(block).toContain("apiFetch('/api/dirty-data/type-product-map?withUnmapped=1')")
     expect(block).toContain('unmapped: true')
-    // 保存：前端预检与服务端同规则（去首尾空白 + 转小写）
-    expect(block).toContain('productNameKey(productName)')
-    expect(block).toContain('只差大小写或首尾空白')
+    // 归入产品 = 固定三项单选下拉（12-17 拍板）：不接受自由输入，旧的大小写/空白查重逻辑不得回潮
+    // 保存预检：产品必须在固定三项内（isProductOption 定义在文件顶部，保存链路里调用）
+    expect(block).toContain('isProductOption(productName)')
+    expect(block).not.toContain('productNameKey')
+    expect(block).not.toContain('只差大小写或首尾空白')
+    // 弹窗产品列：选项来自固定枚举，不得回潮成可输入的 tags 模式或从草稿动态拼选项
+    expect(src).toContain('options={PRODUCT_OPTIONS}')
+    expect(src).not.toContain('mode="tags"')
+    expect(src).not.toContain('placeholder="选择或输入产品名"')
     // 保存：POST 整表 → 用服务端返回值回写 → 刷新列表与统计
     expect(block).toContain("apiFetch('/api/dirty-data/type-product-map', { method: 'POST'")
     expect(block).toContain('setTypeProductMap(saved)')
