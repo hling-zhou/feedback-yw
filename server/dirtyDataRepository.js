@@ -72,7 +72,9 @@ export const DEFAULT_DIRTY_REPORT_CONFIG = {
  * @typedef {{ poolId: string, group: string, type: string, mainType: string, resid: string,
  *   resname: string, reason: string, userName: string, userId: string,
  *   resourceCreateTime: string, customerName: string, customerId: string,
- *   poolName: string, region: string, raw: Record<string, unknown> }} DirtyRecordInput
+ *   poolName: string, region: string,
+ *   dataDate?: string,
+ *   raw: Record<string, unknown> }} DirtyRecordInput
  */
 
 function norm(v) {
@@ -276,8 +278,11 @@ function isBlankReason(v) {
  *   raw_json 不更新（保首次导入档案）。返回 { inserted, skipped, merged, dedupKeys }。
  * @param {DirtyRecordInput[]} inputs
  * @param {{ pushedAt?: string, emailDate?: string, trigger?: string,
+ *           dataDate?: string,
  *           watched?: { high: string[], medium: string[], low: string[] },
  *           filterByWatched?: boolean }} meta
+ * dataDate（12-17 拍板）：本批数据所属日期（YYYY-MM-DD）——复现按天计数的依据是数据日期而非拉取时刻，
+ *   补拉前一天 / 隔天补导不会把日子算到拉取当天；缺省回退 pushedAt 本地日期。单行 input.dataDate 优先。
  * filterByWatched（12-12 拍板 A+回显）：默认 true——关注清单外账号记录不入库（白名单语义），
  * 被过滤计数与账号名单随返回值回显（不静默）；显式传 false 关闭过滤。
  */
@@ -301,7 +306,15 @@ export function insertDirtyRecords(inputs, meta = {}) {
       user_name = ?
     WHERE id = ?
   `)
-  const rowStmt = db.prepare('SELECT id, reason, resource_create_time, user_id, user_name FROM competitor_dirty_records WHERE dedup_key = ?')
+  const rowStmt = db.prepare('SELECT id, status, reason, resource_create_time, user_id, user_name, recurring, recurring_count, recurring_last_seen_at FROM competitor_dirty_records WHERE dedup_key = ?')
+  // 复现警示（12-17 拍板）：「已清理」行在后续拉取/导入中再次出现 = 疑似清理不彻底 → 打标。
+  // status 不改判（不可改判状态机不变），复现是叠加其上的独立警示；D7 按 last_seen 本地日期去重，
+  // 同一天多次拉取只计 1 次（防次数虚高）。
+  const recurStmt = db.prepare(`
+    UPDATE competitor_dirty_records
+    SET recurring = 1, recurring_count = ?, recurring_last_seen_at = ?
+    WHERE id = ?
+  `)
   /** 字段级时效合并（12-10 拍板）：新空 → 保旧（空不覆盖）；新有值 → 覆盖（含新旧都有值：最新巡检判定为准） */
   const pick = (oldVal, newVal, isBlank) => (isBlank(newVal) ? oldVal : newVal)
   const isBlankPlain = (v) => String(v ?? '').trim() === ''
@@ -331,6 +344,8 @@ export function insertDirtyRecords(inputs, meta = {}) {
   let inserted = 0
   let skipped = 0
   let merged = 0
+  let recurring = 0
+  const recurringKeys = []
   const dedupKeys = []
   for (const input of inputs) {
     const dedupKey = buildDirtyDedupKey(input)
@@ -361,6 +376,26 @@ export function insertDirtyRecords(inputs, meta = {}) {
     // 命中已有行：字段级时效合并（空不覆盖、有值覆盖）
     const row = rowStmt.get(dedupKey)
     if (!row) { skipped += 1; continue }
+    // ★ 复现警示（12-17 拍板）：已清理行再次出现 → 打标（按天去重），不做字段合并、不改判
+    if (row.status === 'cleaned') {
+      // 按天计数依据 = 数据日期（12-17 拍板）：单行 input.dataDate（xlsx check_date）> 批级 meta.dataDate
+      // （邮件接收日）> 拉取时刻。三者都是本地日历日串，直接比较，不经 Date 往返。
+      const dataDay = normalizeDirtyDataDate(input.dataDate)
+        || normalizeDirtyDataDate(meta.dataDate)
+        || localDateStr(new Date(pushedAt))
+      // 已存的「上次复现日期」：新规则为 YYYY-MM-DD；旧规则为拉取时刻 ISO——归一化后只读兼容
+      const seenDay = normalizeDirtyDataDate(row.recurring_last_seen_at)
+      if (seenDay !== dataDay) {
+        recurStmt.run(Number(row.recurring_count) + 1, dataDay, row.id)
+      } else if (!row.recurring) {
+        // 同一天已计过但标签已被「确认已清理」清除 → 重新打标（天数不重复累计）
+        recurStmt.run(Number(row.recurring_count), dataDay, row.id)
+      }
+      recurring += 1
+      recurringKeys.push(dedupKey)
+      skipped += 1
+      continue
+    }
     const nextReason = pick(row.reason, norm(input.reason), isBlankReason)
     const nextCt = pick(row.resource_create_time, norm(input.resourceCreateTime), isBlankPlain)
     const nextUserId = pick(row.user_id, norm(input.userId), isBlankPlain)
@@ -376,14 +411,14 @@ export function insertDirtyRecords(inputs, meta = {}) {
     }
     skipped += 1
   }
-  return { inserted, skipped, merged, filtered, filteredAccounts: filteredAccountList, total: inputs.length + filtered, dedupKeys }
+  return { inserted, skipped, merged, recurring, recurringKeys, filtered, filteredAccounts: filteredAccountList, total: inputs.length + filtered, dedupKeys }
 }
 
 /**
  * 列表查询：产品 tab 筛选（映射驱动）+ 状态/优先级筛选 + 复合搜索（模糊 LIKE）+ 优先级排序 + pushed_at 降序分页。
  * 优先级动态计算（关注账号配置实时），SQL 内 CASE 排序后内存补 priority 字段。
  * priority 与搜索条件一律落 SQL WHERE（先过滤后分页——分页后内存过滤会让 total 虚高、每页条数不齐）。
- * @param {{ product?: string, status?: string, page?: number, pageSize?: number,
+ * @param {{ product?: string, status?: string, page?: number, pageSize?: number, recurring?: string | number | boolean,
  *           watched?: { high: string[], medium: string[], low: string[] },
  *           typeProductMap?: Record<string, string>, priority?: string,
  *           search?: { type?: string, resid?: string, userName?: string } }} options
@@ -428,6 +463,10 @@ export function listDirtyRecords(options = {}) {
   }
   // 优先级筛选落 SQL：高/中/低 = 关注账号显式匹配（12-12 拍板：低也只认低组名单，
   // 取消「未列入兜底低」——三组都未命中 = 无优先级，进列表但不属任何优先级筛选项）
+  // 复现筛选（12-17）：recurring=1 → 只看带复现警示的已清理行（邮件深链 / 页面筛选入口）
+  if (options.recurring === '1' || options.recurring === 1 || options.recurring === true) {
+    where.push('recurring = 1')
+  }
   if (options.priority === 'high' || options.priority === 'medium' || options.priority === 'low') {
     const list = watched[options.priority]
     if (list.length > 0) {
@@ -459,7 +498,8 @@ export function listDirtyRecords(options = {}) {
     .prepare(
       `SELECT id, pool_id, "group", type, main_type, resid, resname, reason, user_name, user_id,
               pool_name, region, resource_create_time, status, status_updated_by, status_updated_at, status_note,
-              assess_decision, assess_note, assess_by, assess_at, pushed_at, email_date
+              assess_decision, assess_note, assess_by, assess_at, pushed_at, email_date,
+              recurring, recurring_count, recurring_last_seen_at, recurring_confirmed_by, recurring_confirmed_at
        FROM competitor_dirty_records ${whereSql}
        ORDER BY ${prioCase}, pushed_at DESC, id DESC
        LIMIT ? OFFSET ?`,
@@ -489,7 +529,7 @@ export function buildDirtyStats(options = {}) {
   const rows = (() => {
     // 读视图关注账号过滤（12-12 方案 1）：统计卡片/提醒邮件同口径只算清单内账号
     const scope = watchedScopeFilter(watched)
-    const sql = `SELECT main_type, user_name, status, assess_decision, pushed_at FROM competitor_dirty_records${scope ? ' WHERE ' + scope.sql : ''}`
+    const sql = `SELECT main_type, user_name, status, assess_decision, pushed_at, recurring FROM competitor_dirty_records${scope ? ' WHERE ' + scope.sql : ''}`
     return scope ? db.prepare(sql).all(...scope.params) : db.prepare(sql).all()
   })()
   /** @type {Record<string, Record<string, number>>} product → status → count */
@@ -504,6 +544,10 @@ export function buildDirtyStats(options = {}) {
   const todayNewPriority = { high: 0, medium: 0, low: 0 }
   /** @type {Record<string, Record<string, number>>} priority → {账号: 待处理数}（点名表） */
   const namedByPriority = { high: {}, medium: {}, low: {} }
+  /** 复现警示（12-17）：recurring=1 的行数（总数 + 按产品），邮件警示块与页面同源 */
+  let recurringTotal = 0
+  /** @type {Record<string, number>} product → 复现数 */
+  const recurringByProduct = {}
 
   let total = 0
   let todayNew = 0
@@ -523,6 +567,10 @@ export function buildDirtyStats(options = {}) {
     byProduct[product][status] = (byProduct[product][status] || 0) + 1
     total += 1
     statusTotal[status] = (statusTotal[status] || 0) + 1
+    if (Number(r.recurring) === 1) {
+      recurringTotal += 1
+      recurringByProduct[product] = (recurringByProduct[product] || 0) + 1
+    }
 
     const isToday = String(r.pushed_at || '').slice(0, 10) === todayLocal
     if (isToday) {
@@ -554,6 +602,8 @@ export function buildDirtyStats(options = {}) {
     pendingPriorityByProduct,
     byPriorityStatus,
     namedByPriority,
+    recurringTotal,
+    recurringByProduct,
   }
 }
 
@@ -850,7 +900,56 @@ export function listDirtyExportRows(options = {}) {
 }
 
 /**
- * admin 重置后门（00:29 拍板：唯一回边，清空操作人/时间；12-09 扩展：评估段一并清回未评估）。
+ * 复现明细（12-17）：全部 recurring=1 的行（经关注账号过滤），供提醒邮件警示明细表。
+ * 按复现次数降序、最近复现时间降序——次数多的排前面。
+ * @param {{ watched?: { high: string[], medium: string[], low: string[] }, typeProductMap?: Record<string, string> }} [options]
+ */
+export function listRecurringDirtyRecords(options = {}) {
+  const db = getDb()
+  const watched = options.watched || readDirtyWatchedAccounts()
+  const map = options.typeProductMap || readDirtyTypeProductMap()
+  const scope = watchedScopeFilter(watched)
+  // 双条件：关注账号范围内 + 带复现警示（与 stats.recurringTotal 同口径）
+  const conds = ['recurring = 1']
+  /** @type {string[]} */
+  const params = []
+  if (scope) { conds.push(scope.sql); params.push(...scope.params) }
+  const sql = `SELECT id, pool_id, "group", type, main_type, resid, resname, reason, user_name, user_id,
+              pool_name, region, status, status_updated_by, status_updated_at,
+              recurring, recurring_count, recurring_last_seen_at
+       FROM competitor_dirty_records WHERE ${conds.join(' AND ')}
+       ORDER BY recurring_count DESC, recurring_last_seen_at DESC, id DESC`
+  const rows = db.prepare(sql).all(...params)
+  return rows.map((r) => ({
+    ...r,
+    priority: resolveDirtyPriority(r.user_name, watched),
+    product: resolveDirtyProduct(r.main_type, map),
+  }))
+}
+
+/**
+ * 「确认已清理」（12-17 拍板 D2）：复现警示的唯一清除出口——人工复核后清除标签，status 保持 cleaned 不动。
+ * 只清标签不重置处理痕迹：recurring 归零、记确认人/时间（审计留痕）；recurring_count 与
+ * recurring_last_seen_at 保留（同天再次出现时按 D7 不重复计数，但标签会重新打上）。
+ * @param {number} id
+ * @param {string} username
+ * @returns {{ id: number, recurring: 0 } | null} null = 该记录当前无复现警示（或不存在）
+ */
+export function confirmDirtyRecordCleaned(id, username) {
+  const db = getDb()
+  const info = db
+    .prepare(
+      `UPDATE competitor_dirty_records
+       SET recurring = 0, recurring_confirmed_by = ?, recurring_confirmed_at = ?
+       WHERE id = ? AND recurring = 1`,
+    )
+    .run(String(username || ''), new Date().toISOString(), id)
+  return info.changes > 0 ? { id, recurring: 0 } : null
+}
+
+/**
+ * admin 重置后门（00:29 拍板：唯一回边，清空操作人/时间；12-09 扩展：评估段一并清回未评估；
+ * 12-17 扩展：复现警示一并清零——重置=推倒重来，旧警示无意义）。
  * @param {number} id
  */
 export function resetDirtyRecordToPending(id) {
@@ -859,7 +958,9 @@ export function resetDirtyRecordToPending(id) {
     .prepare(
       `UPDATE competitor_dirty_records
        SET status = 'pending', status_updated_by = '', status_updated_at = '', status_note = NULL,
-           assess_decision = NULL, assess_note = NULL, assess_by = '', assess_at = ''
+           assess_decision = NULL, assess_note = NULL, assess_by = '', assess_at = '',
+           recurring = 0, recurring_count = 0, recurring_last_seen_at = '',
+           recurring_confirmed_by = '', recurring_confirmed_at = ''
        WHERE id = ? AND status != 'pending'`,
     )
     .run(id)
@@ -891,6 +992,30 @@ function localDateStr(date) {
   const m = String(date.getMonth() + 1).padStart(2, '0')
   const d = String(date.getDate()).padStart(2, '0')
   return `${y}-${m}-${d}`
+}
+
+/**
+ * 把一个值归一化成本地日历日串 YYYY-MM-DD；无法识别返回 ''（调用方自行兜底）。
+ * 接受三种形态（12-17 实测）：
+ *   - 'YYYY-MM-DD'（xlsx check_date 原文；新规则下 recurring_last_seen_at 也存此形态）
+ *   - ISO 时刻 / Date（旧规则下 recurring_last_seen_at 存的是拉取时刻 ISO——只读兼容）
+ * 纯日期串按「本地日历日」原样采用，不过 Date（'2026-12-06' 被 Date 解析会落 UTC 零点，
+ * 东八区仍是同一天，但负时区会滑到前一天——数据日期是日历语义，不该被时区移动）。
+ * @param {string|Date|null|undefined} v
+ */
+export function normalizeDirtyDataDate(v) {
+  if (v instanceof Date) return isNaN(v.getTime()) ? '' : localDateStr(v)
+  const s = String(v ?? '').trim()
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s)
+  if (m) {
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    // 拒绝 2026-02-30 这类不存在的日期（Date 会静默进位成 3 月 2 日）
+    return localDateStr(d) === `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` ? localDateStr(d) : ''
+  }
+  // 其余交给 Date：ISO 时刻按本地时区取日；解析不了 → ''
+  if (!s) return ''
+  const d = new Date(s)
+  return isNaN(d.getTime()) ? '' : localDateStr(d)
 }
 
 /** "最新数据时间"（MAX pushed_at，精确到秒展示）。 */

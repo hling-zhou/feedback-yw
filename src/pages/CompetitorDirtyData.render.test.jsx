@@ -26,7 +26,8 @@ vi.mock('../lib/apiClient.js', () => ({
   })),
 }))
 
-const Content = (await import('../components/competitorDirty/CompetitorDirtyDataContent.jsx')).default
+const contentModule = await import('../components/competitorDirty/CompetitorDirtyDataContent.jsx')
+const Content = contentModule.default
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const read = (rel) => fs.readFileSync(path.join(here, rel), 'utf-8')
@@ -250,7 +251,7 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     // 整行点击移除（12-10 拍板）：onRow 点击 handler 与 pointer 手型禁回潮
     expect(src).not.toContain('onRow={(r) => ({')
     expect(src).not.toContain("cursor: 'pointer'")
-    // scroll x 匹配实际列宽（65+95+70+100+330+150+200+215+110=1335）
+    // scroll x 匹配实际列宽（65+95+70+100+330+150+200+215+170=1395；状态列 12-17 由 110 加宽到 170 容纳复现 Tag）
     expect(src).toContain('scroll={{ x: 1400 }}')
   })
 
@@ -306,5 +307,63 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     // 弹窗顶部说明文案：读视图过滤语义对用户可见（非静默隐藏）
     expect(src).toContain('清单外账号的记录不入库')
     expect(src).toContain('已入库的清单外记录不再显示，加回清单即恢复')
+  })
+
+  it('复现警示真渲染（12-17 拍板）：recurring=1 → 红色「复现」Tag；recurring=0/缺省 → 不渲染（标签与状态正交）', () => {
+    const { renderRecurringTag } = /** @type {any} */ (contentModule)
+    expect(typeof renderRecurringTag).toBe('function')
+    // 正例：红色 Tag + 次数与最近时间进 Tooltip
+    const hit = renderToStaticMarkup(React.createElement(renderRecurringTag, { recurring: 1, recurring_count: 3, recurring_last_seen_at: '2025-12-17T09:30:00.000Z' }))
+    expect(hit).toContain('复现')
+    expect(hit).toContain('ant-tag-red')
+    // 反例：无警示（0 / 缺省 / 字符串 '0'）一律渲染为空，不给已清理行凭空加标签
+    expect(renderToStaticMarkup(React.createElement(renderRecurringTag, { recurring: 0 }))).toBe('')
+    expect(renderToStaticMarkup(React.createElement(renderRecurringTag, {}))).toBe('')
+    expect(renderToStaticMarkup(React.createElement(renderRecurringTag, { recurring: '0' }))).toBe('')
+    // 无效输入不炸（列表行字段缺失时的防御）
+    expect(renderToStaticMarkup(React.createElement(renderRecurringTag, null))).toBe('')
+  })
+
+  it('「最近复现」显示数据日期（12-17 拍板）：纯日期串原样显示不带时刻；旧 ISO 拉取时刻只读兼容转本地日期', () => {
+    const { formatRecurringSeenDay } = /** @type {any} */ (contentModule)
+    expect(typeof formatRecurringSeenDay).toBe('function')
+    // 新规则：字段就是 YYYY-MM-DD 日历日——原样显示，绝不带出 08:00:00 之类的时刻
+    expect(formatRecurringSeenDay('2026-12-18')).toBe('2026-12-18')
+    expect(formatRecurringSeenDay(' 2026-12-18 ')).toBe('2026-12-18')
+    // 旧规则遗留：拉取时刻 ISO → 转本地日期（只读兼容，存量数据不用迁移）
+    expect(formatRecurringSeenDay('2025-12-17T09:30:00.000Z')).toBe('2025-12-17')
+    // 空 / 坏值 → 空串（调用方显示「—」，不造假）
+    expect(formatRecurringSeenDay('')).toBe('')
+    expect(formatRecurringSeenDay(undefined)).toBe('')
+    expect(formatRecurringSeenDay('not-a-date')).toBe('')
+    // Tooltip / 抽屉两处都接格式化后的数据日期（antd Tooltip 内容悬停才挂载，renderToStaticMarkup 不输出 title——走源码契约）
+    expect(src).toContain('最近数据日期 ${formatRecurringSeenDay(r.recurring_last_seen_at)')
+    expect(src).toContain('最近复现（数据日期）：{formatRecurringSeenDay(detail.recurring_last_seen_at)')
+    // 纯日期串直送时间格式化工具的旧形态禁回潮（会带出 08:00:00 时刻，负时区还会滑到前一天）
+    expect(src).not.toContain('formatLocalDateTimeSec(r.recurring_last_seen_at)')
+    expect(src).not.toContain('formatLocalDateTimeSec(detail.recurring_last_seen_at)')
+  })
+
+  it('复现警示源码契约（12-17）：确认已清理走 confirm-cleaned + editRecord 门控 + 仅看复现深链 + 警示条与状态列', () => {
+    // 「确认已清理」= 复现警示唯一清除出口；只清标签不动状态（D2）
+    expect(src).toContain("`/api/dirty-data/records/${record.id}/confirm-cleaned`")
+    expect(src).toContain('const doConfirmCleaned = (record) => {')
+    // 列表入口受 editRecord 门控（与评估/结果反馈同款）且仅对带警示的行显示
+    // 切片终点=状态列内独有的重置 Popconfirm 标题（fixed: 'right' 与 title 同行，作终点会切掉 render 段）
+    const statusCol = src.slice(src.indexOf("title: '状态', key: 'status'"), src.indexOf("重置为待评估？（清空评估与结果反馈）"))
+    expect(statusCol).toContain('{renderRecurringTag(r)}')
+    expect(statusCol).toContain('{canEdit && Number(r.recurring) === 1 && (')
+    expect(statusCol).toContain('doConfirmCleaned(r)')
+    // 「仅看复现」= 状态筛选之外的正交维度：URL 深链 recurring=1 可直达，列表请求透传
+    expect(src).toContain("useState(() => urlQuery?.get('recurring') === '1')")
+    expect(src).toContain("if (recurringOnly) params.set('recurring', '1')")
+    // 统计卡片上方的警示条：有复现才显示，点击进入「已清理 + 仅看复现」
+    expect(src).toContain('<span className="font-semibold">⚠ 已清理记录复现 {recurringCount} 条</span>')
+    expect(src).toContain("setStatus('cleaned'); setRecurringOnly(true); setPage(1)")
+    // 复现数与邮件警示块、服务端 stats 同源（全部 tab 取 recurringTotal，产品 tab 取分产品聚合）
+    expect(src).toContain("product === '全部' ? stats.recurringTotal || 0 : stats.recurringByProduct?.[product] || 0")
+    // 拉取/导入有复现时升格为 warning 提醒（8 秒）
+    expect(src).toContain('if (data?.totalRecurring > 0) message.warning(base, 8)')
+    expect(src).toContain('if (data?.recurring > 0) message.warning(importMsg, 8)')
   })
 })

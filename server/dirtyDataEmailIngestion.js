@@ -18,6 +18,7 @@ import { storageRepository } from './storageRepository.js'
 import {
   extractResourceCreateTime,
   insertDirtyRecords,
+  normalizeDirtyDataDate,
   readDirtyEmailConfig,
   saveDirtyEmailConfig,
 } from './dirtyDataRepository.js'
@@ -36,7 +37,7 @@ function localDateStr(d) {
 
 // ================================================================ 状态 meta
 
-/** @returns {{ lastFetchDate?: string, lastFetchAt?: string, lastResult?: string, lastError?: string, lastInserted?: number, lastSkipped?: number } | null} */
+/** @returns {{ lastFetchDate?: string, lastFetchAt?: string, lastResult?: string, lastError?: string, lastInserted?: number, lastSkipped?: number, lastRecurring?: number } | null} */
 export function readDirtyIngestionState() {
   return storageRepository.getMeta(META_KEY_DIRTY_INGESTION_STATE)
 }
@@ -64,7 +65,7 @@ export function setImapClientFactory(factory) {
 /**
  * 提醒邮件触发器（落库即发，00:46 拍板）。由 index.js 注入 dirtyDataReportScheduler 的发送函数；
  * 循环依赖防火墙：拉取模块不 import 报告模块。
- * @type {((ctx: { trigger: string, inserted: number, skipped: number }) => Promise<void>) | null}
+ * @type {((ctx: { trigger: string, inserted: number, skipped: number, recurring?: number }) => Promise<void>) | null}
  */
 let reportTrigger = null
 
@@ -185,6 +186,10 @@ export async function parseDirtyXlsx(buffer) {
       customerId: num(raw.customer_id),
       poolName: num(raw.pool_name),
       region: num(raw.region),
+      // 数据日期（12-17 拍板）：复现按天计数的依据。取 check_date（整份文件只有 1 个值、形态 YYYY-MM-DD，
+      // 12-17 四份样例实测）；min_check_date 混了首次发现日期不用。识别不出留空——回退到拉取当天
+      // 由 insertDirtyRecords 统一处理，规则只写一处。
+      dataDate: normalizeDirtyDataDate(raw.check_date),
       raw,
     }
     return input
@@ -232,6 +237,8 @@ export async function runDirtyDataEmailIngestion(options = {}) {
   const messages = await fetchEmailsSince(config, since)
   let totalInserted = 0
   let totalSkipped = 0
+  // 复现警示聚合（12-17）：已清理记录再次出现的条数，透传给提醒邮件做重点提醒
+  let totalRecurring = 0
   // 关注账号过滤聚合（12-12 拍板 A+回显）：拉取结果带过滤计数与清单外账号名单
   let totalFiltered = 0
   /** @type {Map<string, number>} */
@@ -254,10 +261,13 @@ export async function runDirtyDataEmailIngestion(options = {}) {
       const res = insertDirtyRecords(extracted.records, {
         pushedAt: new Date().toISOString(),
         emailDate: localDateStr(message.receivedAt),
+        // 复现按天计数依据 = 数据日期（12-17 拍板）：取邮件接收日，补拉前一天时不会算到拉取当天
+        dataDate: localDateStr(message.receivedAt),
         trigger,
       })
       totalInserted += res.inserted
       totalSkipped += res.skipped
+      totalRecurring += res.recurring || 0
       totalFiltered += res.filtered || 0
       for (const fa of res.filteredAccounts || []) {
         filteredAccounts.set(fa.account, (filteredAccounts.get(fa.account) || 0) + fa.count)
@@ -274,25 +284,26 @@ export async function runDirtyDataEmailIngestion(options = {}) {
     lastError: errors.join('; ').slice(0, 500),
     lastInserted: totalInserted,
     lastSkipped: totalSkipped,
+    lastRecurring: totalRecurring,
     trigger,
   })
   logAudit({
     username: trigger === 'manual' ? 'manual' : 'system-scheduler',
     action: 'competitor_dirty.email_ingestion',
-    detail: { trigger, matchedMails, totalInserted, totalSkipped, errors: errors.slice(0, 3) },
+    detail: { trigger, matchedMails, totalInserted, totalSkipped, totalRecurring, errors: errors.slice(0, 3) },
   })
 
   // 落库成功即发提醒（00:46 拍板）——有入库数据才触发；拉不到邮件不触发
   if (reportTrigger && totalInserted + totalSkipped > 0) {
     try {
-      await reportTrigger({ trigger, inserted: totalInserted, skipped: totalSkipped })
+      await reportTrigger({ trigger, inserted: totalInserted, skipped: totalSkipped, recurring: totalRecurring })
     } catch (err) {
       console.error('[dirty-data] 提醒邮件发送失败：', err)
     }
   }
 
   const filteredAccountList = [...filteredAccounts.entries()].sort((a, b) => b[1] - a[1]).map(([account, count]) => ({ account, count }))
-  return { matchedMails, totalInserted, totalSkipped, totalFiltered, filteredAccounts: filteredAccountList, errors }
+  return { matchedMails, totalInserted, totalSkipped, totalRecurring, totalFiltered, filteredAccounts: filteredAccountList, errors }
 }
 
 /** 只解析主题（避免全量 MIME 解析两次）。 @param {{ raw: string }} message */

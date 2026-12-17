@@ -156,6 +156,197 @@ describe.skipIf(!sqliteAvailable)('dirtyDataRepository', () => {
     expect(detail.assess_by).toBe('')
   })
 
+  it('复现警示（12-17 拍板）：已清理行再次出现打标；D7 同天只计一次；跨天累加；确认已清理清标签；重置清零', async () => {
+    const {
+      insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus,
+      confirmDirtyRecordCleaned, resetDirtyRecordToPending, listDirtyRecords, buildDirtyStats, listRecurringDirtyRecords, getDirtyRecord, saveDirtyWatchedAccounts,
+    } = await import('./dirtyDataRepository.js')
+    const mk = (resid) => makeInput({ resid, reason: 'recur', userName: 'acct_l' })
+    // 读视图有关注账号过滤（12-12 方案 1）：把用例账号显式加进清单，否则插得进、列表查不到
+    saveDirtyWatchedAccounts({ high: ['saved_h'], medium: ['saved_m'], low: ['saved_l', 'acct_l'] })
+    // 本地时间构造（禁 toISOString 定日期——走本地日历日，与 D7 去重口径一致）
+    const at = (day, hour) => new Date(2026, 11, day, hour, 0, 0).toISOString()
+    const row = (resid) => listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === resid)
+
+    // A：走到「已清理」
+    const resA = insertDirtyRecords([mk('recur-a')], { filterByWatched: false, pushedAt: at(10, 18) })
+    expect(resA.recurring).toBe(0)
+    const idA = row('recur-a').id
+    markDirtyRecordAssess(idA, { decision: 'include', note: '' }, 'op')
+    markDirtyRecordStatus(idA, 'cleaned', 'op', { note: '已完成清理' })
+
+    // 首次复现：打标 count=1，status 仍是 cleaned（不改判）
+    const r1 = insertDirtyRecords([mk('recur-a')], { filterByWatched: false, pushedAt: at(11, 18) })
+    expect(r1.recurring).toBe(1)
+    expect(r1.recurringKeys).toHaveLength(1)
+    let a = getDirtyRecord(idA)
+    expect(a.recurring).toBe(1)
+    expect(a.recurring_count).toBe(1)
+    expect(a.status).toBe('cleaned')
+
+    // D7：同一天再拉 → 计入 recurring 回显，但 count 不变
+    const r2 = insertDirtyRecords([mk('recur-a')], { filterByWatched: false, pushedAt: at(11, 20) })
+    expect(r2.recurring).toBe(1)
+    expect(getDirtyRecord(idA).recurring_count).toBe(1)
+
+    // 跨天 → count+1
+    insertDirtyRecords([mk('recur-a')], { filterByWatched: false, pushedAt: at(12, 18) })
+    expect(getDirtyRecord(idA).recurring_count).toBe(2)
+
+    // 人工确认已清理：标签清、状态不动、记确认人
+    expect(confirmDirtyRecordCleaned(idA, 'reviewer')).toEqual({ id: idA, recurring: 0 })
+    a = getDirtyRecord(idA)
+    expect(a.recurring).toBe(0)
+    expect(a.status).toBe('cleaned')
+    expect(a.recurring_confirmed_by).toBe('reviewer')
+    expect(a.recurring_count).toBe(2) // 历史次数保留
+    // 无标签行再确认 → null（幂等保护，路由层转 409）
+    expect(confirmDirtyRecordCleaned(idA, 'x')).toBeNull()
+
+    // 确认后同天再出现（用户拍板：问题真实存在，必须重新警示）→ 标签回来，count 不变
+    const r3 = insertDirtyRecords([mk('recur-a')], { filterByWatched: false, pushedAt: at(12, 20) })
+    expect(r3.recurring).toBe(1)
+    expect(getDirtyRecord(idA).recurring).toBe(1)
+    expect(getDirtyRecord(idA).recurring_count).toBe(2)
+
+    // admin 重置：复现字段一并清零
+    resetDirtyRecordToPending(idA)
+    a = getDirtyRecord(idA)
+    expect(a.recurring).toBe(0)
+    expect(a.recurring_count).toBe(0)
+    expect(a.recurring_last_seen_at).toBe('')
+    expect(a.recurring_confirmed_by).toBe('')
+  })
+
+  it('复现警示反例（12-17）：ignored / uncleanable / pending 行再次出现不标复现；同批重复键不误判', async () => {
+    const { insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus, listDirtyRecords, getDirtyRecord } = await import('./dirtyDataRepository.js')
+    const mk = (resid) => makeInput({ resid, reason: 'recur-neg', userName: 'acct_l' })
+    const at = (day, hour) => new Date(2026, 11, day, hour, 0, 0).toISOString()
+    const row = (resid) => listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === resid)
+
+    insertDirtyRecords([mk('recur-neg-i'), mk('recur-neg-u'), mk('recur-neg-p')], { filterByWatched: false, pushedAt: at(10, 18) })
+    markDirtyRecordAssess(row('recur-neg-i').id, { decision: 'ignore', note: '不处理' }, 'op')
+    markDirtyRecordAssess(row('recur-neg-u').id, { decision: 'include', note: '' }, 'op')
+    markDirtyRecordStatus(row('recur-neg-u').id, 'uncleanable', 'op', { note: '删不掉' })
+
+    const res = insertDirtyRecords(
+      [mk('recur-neg-i'), mk('recur-neg-u'), mk('recur-neg-p')],
+      { filterByWatched: false, pushedAt: at(11, 18) },
+    )
+    expect(res.recurring).toBe(0)
+    for (const resid of ['recur-neg-i', 'recur-neg-u', 'recur-neg-p']) {
+      expect(getDirtyRecord(row(resid).id).recurring).toBe(0)
+    }
+
+    // 同一批次内同一键出现两次：第一次插入为 pending，第二次命中 pending 行 → 走字段合并，不是复现
+    const dup = insertDirtyRecords([mk('recur-neg-d'), mk('recur-neg-d')], { filterByWatched: false, pushedAt: at(11, 18) })
+    expect(dup.inserted).toBe(1)
+    expect(dup.recurring).toBe(0)
+  })
+
+  it('复现按数据日期计数（12-17 拍板）：补拉前一天/延迟拉取不算到拉取当天；同一天多来源只计一次；check_date 缺失或坏格式回退拉取当天', async () => {
+    const { insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus, confirmDirtyRecordCleaned, listDirtyRecords, getDirtyRecord, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
+    saveDirtyWatchedAccounts({ high: ['saved_h'], medium: ['saved_m'], low: ['saved_l', 'acct_l'] })
+    const mk = (resid, dataDate) => makeInput({ resid, reason: 'recur-date', userName: 'acct_l', dataDate })
+    const at = (day, hour) => new Date(2026, 11, day, hour, 0, 0).toISOString()
+    /** 清理到「已清理」并返回 id */
+    const cleaned = (resid) => {
+      insertDirtyRecords([mk(resid)], { filterByWatched: false, pushedAt: at(10, 9) })
+      const id = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === resid).id
+      markDirtyRecordAssess(id, { decision: 'include', note: '' }, 'op')
+      markDirtyRecordStatus(id, 'cleaned', 'op', { note: '已完成清理' })
+      return id
+    }
+
+    // 用户时间线（12-17）：17 号清理 → 18 号数据出现=1 → 19 号上午确认 → 19 号数据下午/晚上各拉一次=2 → 20 号=3
+    const idA = cleaned('recur-date-a')
+    insertDirtyRecords([mk('recur-date-a', '2026-12-18')], { filterByWatched: false, pushedAt: at(18, 10) })
+    expect(getDirtyRecord(idA).recurring_count).toBe(1)
+    confirmDirtyRecordCleaned(idA, 'reviewer')
+    insertDirtyRecords([mk('recur-date-a', '2026-12-19')], { filterByWatched: false, pushedAt: at(19, 15) })
+    insertDirtyRecords([mk('recur-date-a', '2026-12-19')], { filterByWatched: false, pushedAt: at(19, 21) })
+    expect(getDirtyRecord(idA).recurring_count).toBe(2)
+    expect(getDirtyRecord(idA).recurring).toBe(1) // 确认后再次出现 → 警示重新打上
+    insertDirtyRecords([mk('recur-date-a', '2026-12-20')], { filterByWatched: false, pushedAt: at(20, 10) })
+    expect(getDirtyRecord(idA).recurring_count).toBe(3)
+    // 「最近复现」存的是数据日期（YYYY-MM-DD），不是拉取时刻
+    expect(getDirtyRecord(idA).recurring_last_seen_at).toBe('2026-12-20')
+
+    // 补拉前一天：19 号拉 18 号的数据，再拉 19 号的数据 → 两天各计一次（按旧规则两次都算 19 号只计 1 次）
+    const idB = cleaned('recur-date-b')
+    insertDirtyRecords([mk('recur-date-b', '2026-12-18')], { filterByWatched: false, pushedAt: at(19, 9) })
+    insertDirtyRecords([mk('recur-date-b', '2026-12-19')], { filterByWatched: false, pushedAt: at(19, 16) })
+    expect(getDirtyRecord(idB).recurring_count).toBe(2)
+
+    // 延迟拉取：21 号才拉 18 号和 19 号的数据 → 仍是 2 次（按旧规则两次都算 21 号只计 1 次）
+    const idC = cleaned('recur-date-c')
+    insertDirtyRecords([mk('recur-date-c', '2026-12-18')], { filterByWatched: false, pushedAt: at(21, 9) })
+    insertDirtyRecords([mk('recur-date-c', '2026-12-19')], { filterByWatched: false, pushedAt: at(21, 9) })
+    expect(getDirtyRecord(idC).recurring_count).toBe(2)
+
+    // 同一天两个来源：邮件拉取（批级 dataDate）与手动导入（单行 dataDate）同日 → 只计 1 次
+    const idD = cleaned('recur-date-d')
+    insertDirtyRecords([mk('recur-date-d')], { filterByWatched: false, pushedAt: at(18, 10), dataDate: '2026-12-18' })
+    insertDirtyRecords([mk('recur-date-d', '2026-12-18')], { filterByWatched: false, pushedAt: at(18, 11) })
+    expect(getDirtyRecord(idD).recurring_count).toBe(1)
+
+    // 单行 dataDate 优先于批级：邮件 19 号收到，但附件 check_date 是 18 号 → 记到 18 号
+    const idE = cleaned('recur-date-e')
+    insertDirtyRecords([mk('recur-date-e', '2026-12-18')], { filterByWatched: false, pushedAt: at(19, 10), dataDate: '2026-12-19' })
+    expect(getDirtyRecord(idE).recurring_last_seen_at).toBe('2026-12-18')
+
+    // check_date 缺失 / 坏格式 / 不存在的日期 → 回退拉取当天（一行坏数据不中断整批，也不报错）
+    const idF = cleaned('recur-date-f')
+    for (const bad of ['', '12月18日', '2026-02-30']) {
+      insertDirtyRecords([mk('recur-date-f', bad)], { filterByWatched: false, pushedAt: at(18, 10) })
+      expect(getDirtyRecord(idF).recurring_count).toBe(1)
+      expect(getDirtyRecord(idF).recurring_last_seen_at).toBe('2026-12-18')
+    }
+
+    // 旧数据只读兼容：上一规则下 last_seen 存的是拉取时刻 ISO，归一化后仍是同一本地日期 → 不重复计数
+    const idG = cleaned('recur-date-g')
+    insertDirtyRecords([mk('recur-date-g', '2026-12-18')], { filterByWatched: false, pushedAt: at(19, 10) })
+    const { getDb } = await import('./db.js')
+    getDb().prepare('UPDATE competitor_dirty_records SET recurring_last_seen_at = ? WHERE id = ?').run(at(18, 23), idG)
+    insertDirtyRecords([mk('recur-date-g', '2026-12-18')], { filterByWatched: false, pushedAt: at(19, 11) })
+    expect(getDirtyRecord(idG).recurring_count).toBe(1)
+  })
+
+  it('复现查询层（12-17）：recurring=1 筛选 / stats.recurringTotal 与 recurringByProduct / 明细与统计同口径', async () => {
+    const { insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus, listDirtyRecords, buildDirtyStats, listRecurringDirtyRecords } = await import('./dirtyDataRepository.js')
+    const mk = (resid) => makeInput({ resid, reason: 'recur-q', userName: 'acct_l' })
+    const at = (day, hour) => new Date(2026, 11, day, hour, 0, 0).toISOString()
+    const row = (resid) => listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === resid)
+    const toCleaned = (resid) => {
+      const id = row(resid).id
+      markDirtyRecordAssess(id, { decision: 'include', note: '' }, 'op')
+      markDirtyRecordStatus(id, 'cleaned', 'op', { note: '' })
+      return id
+    }
+
+    const before = listRecurringDirtyRecords().length
+    insertDirtyRecords([mk('recur-q-1'), mk('recur-q-2')], { filterByWatched: false, pushedAt: at(10, 18) })
+    toCleaned('recur-q-1')
+    toCleaned('recur-q-2')
+    insertDirtyRecords([mk('recur-q-1')], { filterByWatched: false, pushedAt: at(11, 18) })
+    insertDirtyRecords([mk('recur-q-1')], { filterByWatched: false, pushedAt: at(12, 18) })
+    insertDirtyRecords([mk('recur-q-2')], { filterByWatched: false, pushedAt: at(11, 18) })
+
+    const only = listDirtyRecords({ recurring: '1', pageSize: 200 })
+    expect(only.items.every((r) => r.recurring === 1)).toBe(true)
+    expect(only.items.some((r) => r.resid === 'recur-q-1')).toBe(true)
+    expect(only.items.some((r) => r.resid === 'recur-q-2')).toBe(true)
+
+    const stats = buildDirtyStats()
+    expect(stats.recurringTotal).toBeGreaterThanOrEqual(2)
+    expect(stats.recurringByProduct['虚拟私有云']).toBeGreaterThanOrEqual(2)
+
+    const list = listRecurringDirtyRecords()
+    expect(list.length).toBe(stats.recurringTotal) // 与统计同口径
+    expect(list.length - before).toBe(2)
+    expect(list.find((r) => r.resid === 'recur-q-1').recurring_count).toBe(2)
+  })
+
   it('优先级：三组动态计算 + 多组取更高 + 低组显式命中（12-12：取消兜底低）；配置改动即时生效', async () => {
     const { resolveDirtyPriority, saveDirtyWatchedAccounts, readDirtyWatchedAccounts, insertDirtyRecords, listDirtyRecords } = await import('./dirtyDataRepository.js')
     const watched = { high: ['acct_h'], medium: ['acct_m'], low: ['acct_l'] }
@@ -319,6 +510,8 @@ function makeInput(overrides = {}) {
     customerId: 'CIDC-A-86d4',
     poolName: '广西-南宁3',
     region: '省级',
+    // 数据日期（12-17）：仅在用例显式传入时带上，避免给无关用例凭空加字段
+    ...(overrides.dataDate !== undefined ? { dataDate: overrides.dataDate } : {}),
     raw: overrides.raw || makeRaw(resid),
   }
 }

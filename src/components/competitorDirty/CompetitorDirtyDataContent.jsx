@@ -5,7 +5,7 @@ import { useAppMessage } from '../../hooks/useAppMessage.js'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { apiFetch, getStoredToken } from '../../lib/apiClient.js'
 import { copyTextToClipboard } from '../../lib/clipboard.js'
-import { formatLocalDateTimeSec } from '../../lib/dateTimeDisplay.js'
+import { formatLocalDate, formatLocalDateTimeSec } from '../../lib/dateTimeDisplay.js'
 import DirtyCompositeFilter from './DirtyCompositeFilter.jsx'
 import FieldLabel from '../FieldLabel.jsx'
 import { paginationShowTotal } from '../../lib/paginationTotal.js'
@@ -45,6 +45,29 @@ function dirtyPhase(r) {
 function renderDirtyStatusTag(r) {
   const meta = STATUS_META[dirtyPhase(r)] || STATUS_META.unassessed
   return <Tag color={meta.color}>{meta.label}</Tag>
+}
+
+/** 「最近复现」显示（12-17 拍板：显示数据日期）。新规则下字段即 YYYY-MM-DD 日历日——原样显示，
+ * 不经 new Date()（纯日期串会被解析成 UTC 零点，负时区会滑到前一天；dateTimeDisplay 头注释也写明
+ * 它面向时间戳、不面向本地日期语义字段）。旧规则下是拉取时刻 ISO——只读兼容，转成本地日期。
+ * @param {string} v
+ */
+export function formatRecurringSeenDay(v) {
+  const s = String(v || '').trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s
+  return formatLocalDate(v)
+}
+
+/** 复现警示 Tag（12-17 拍板）：recurring=1 才渲染；红色=异常警示（一色一义：不新增颜色语义）。
+ * 导出供渲染测试真渲染（renderToStaticMarkup 断言数据态——比源码字符串契约更贴近真实输出）。
+ * @param {{ recurring?: number, recurring_count?: number, recurring_last_seen_at?: string }} r */
+export function renderRecurringTag(r) {
+  if (Number(r?.recurring) !== 1) return null
+  return (
+    <Tooltip title={`已清理后又在巡检结果中出现（${r.recurring_count || 0} 天），最近数据日期 ${formatRecurringSeenDay(r.recurring_last_seen_at) || '—'}；疑似清理不彻底`}>
+      <Tag color="red" className="!mr-0">复现</Tag>
+    </Tooltip>
+  )
 }
 
 const PRIORITY_META = {
@@ -347,6 +370,8 @@ export default function CompetitorDirtyDataContent() {
     return ['unassessed', 'included', 'ignored', 'cleaned', 'uncleanable'].includes(s) ? s : ''
   }) // 空=全部
   const [search, setSearch] = useState(/** @type {Record<string, string>} */ ({}))
+  // 复现筛选（12-17）：?recurring=1 深链（提醒邮件「已清理且复现」直达清单）；空=全部
+  const [recurringOnly, setRecurringOnly] = useState(() => urlQuery?.get('recurring') === '1')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   // 深链优先级（?priority=high|medium）——与 status 组合直达 digest 清单
@@ -382,6 +407,7 @@ export default function CompetitorDirtyDataContent() {
     try {
       const params = new URLSearchParams({ product, page: String(page), pageSize: String(pageSize) })
       if (status) params.set('status', status)
+      if (recurringOnly) params.set('recurring', '1')
       // 复合搜索 → 后端 LIKE 模糊匹配（12-08 拍板）
       if (search.priority || priorityFromUrl) params.set('priority', search.priority || priorityFromUrl)
       if (search.type) params.set('search_type', search.type)
@@ -395,7 +421,7 @@ export default function CompetitorDirtyDataContent() {
     } finally {
       setLoading(false)
     }
-  }, [product, status, search, page, pageSize, priorityFromUrl, message])
+  }, [product, status, recurringOnly, search, page, pageSize, priorityFromUrl, message])
 
   const loadStats = useCallback(async () => {
     try {
@@ -442,6 +468,28 @@ export default function CompetitorDirtyDataContent() {
       message.error(err instanceof Error ? err.message : '操作失败')
       return false
     }
+  }
+
+  // 「确认已清理」（12-17 拍板 D2）：复现警示的唯一清除出口——人工复核后只清标签，状态保持已清理。
+  // 二次确认沿用项目 Modal.confirm 惯例（与评估/结果反馈同款）
+  const doConfirmCleaned = (record) => {
+    Modal.confirm({
+      title: '确认已清理？',
+      content: '将清除该记录的「复现」警示，处理状态保持「已清理」不变。若巡检后续再次发现，警示会重新出现。',
+      okText: '确认已清理',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await apiFetch(`/api/dirty-data/records/${record.id}/confirm-cleaned`, { method: 'POST', body: '{}' })
+          message.success('已确认，复现警示已清除')
+          refreshAll()
+          if (detailId === record.id) loadDetail(record.id)
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : '操作失败')
+          refreshAll()
+        }
+      },
+    })
   }
 
   const doReset = (record) => {
@@ -581,7 +629,11 @@ export default function CompetitorDirtyDataContent() {
       if (matchedMails === 0) {
         message.warning('未拉取到主题命中的邮件（当天窗口）')
       } else {
-        message.success(`拉取 ${matchedMails} 封邮件：新增 ${totalInserted} 条，去重跳过 ${totalSkipped} 条${data?.totalFiltered ? `，关注账号过滤 ${data.totalFiltered} 条（清单外 ${data.filteredAccounts?.length || 0} 个账号）` : ''}`)
+        // 复现警示（12-17）：已清理记录再次出现 → 用 warning 级别突出（不是普通 success）
+        const recurMsg = data?.totalRecurring > 0 ? `，⚠其中 ${data.totalRecurring} 条已清理记录复现` : ''
+        const base = `拉取 ${matchedMails} 封邮件：新增 ${totalInserted} 条，去重跳过 ${totalSkipped} 条${recurMsg}${data?.totalFiltered ? `，关注账号过滤 ${data.totalFiltered} 条（清单外 ${data.filteredAccounts?.length || 0} 个账号）` : ''}`
+        if (data?.totalRecurring > 0) message.warning(base, 8)
+        else message.success(base)
       }
       refreshAll()
     } catch (err) {
@@ -748,7 +800,10 @@ export default function CompetitorDirtyDataContent() {
           // 评估列不存在/无匹配行——链式段静默，不打断主导入成功回执
         }
       }
-      message.success(`导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条${data?.merged ? `（其中合并更新 ${data.merged} 条）` : ''}${data?.filtered ? `，关注账号过滤 ${data.filtered} 条（清单外 ${data.filteredAccounts?.length || 0} 个账号）` : ''}${assessMsg}`)
+      const recurMsg = data?.recurring > 0 ? `，⚠其中 ${data.recurring} 条已清理记录复现` : ''
+      const importMsg = `导入完成：新增 ${data?.inserted || 0} 条，去重跳过 ${data?.skipped || 0} 条${data?.merged ? `（其中合并更新 ${data.merged} 条）` : ''}${recurMsg}${data?.filtered ? `，关注账号过滤 ${data.filtered} 条（清单外 ${data.filteredAccounts?.length || 0} 个账号）` : ''}${assessMsg}`
+      if (data?.recurring > 0) message.warning(importMsg, 8)
+      else message.success(importMsg)
       setImportOpen(false)
       refreshAll()
     } catch (err) {
@@ -781,6 +836,12 @@ export default function CompetitorDirtyDataContent() {
 
   // 产品计数单源（12-09 五态化：byProduct 键 = unassessed/included/ignored/cleaned/uncleanable，无 pending 键）
   const sumProductStats = (s) => (s ? (s.unassessed || 0) + (s.included || 0) + (s.ignored || 0) + (s.cleaned || 0) + (s.uncleanable || 0) : 0)
+
+  // 复现警示条（12-17）：叠加在「已清理」之上，不单独占统计卡（否则五态之和≠总数，破坏既有口径）。
+  // 当前产品 tab 内的复现数；与邮件警示块、服务端 stats.recurringTotal 同源
+  const recurringCount = stats
+    ? (product === '全部' ? stats.recurringTotal || 0 : stats.recurringByProduct?.[product] || 0)
+    : 0
 
   const statCards = [
     { key: '', label: '总数', value: currentProductStats ? sumProductStats(currentProductStats) : null, color: '#1f2329' },
@@ -836,10 +897,16 @@ export default function CompetitorDirtyDataContent() {
     { title: '账号名称', dataIndex: 'user_name', key: 'user_name', width: 215, ellipsis: true, render: (v) => v || '—' },
     {
       // 状态列（12-09 拍板：列表去操作，状态五态 Tag；操作全收进抽屉处理区）
-      title: '状态', key: 'status', width: 110, fixed: 'right',
+      title: '状态', key: 'status', width: 170, fixed: 'right',
       render: (r) => (
-        <Space size={4}>
-          {renderDirtyStatusTag(r)}
+        <Space size={4} direction="vertical" className="!gap-0">
+          <Space size={4} className="!flex-nowrap">
+            {renderDirtyStatusTag(r)}
+            {renderRecurringTag(r)}
+          </Space>
+          {canEdit && Number(r.recurring) === 1 && (
+            <Button type="link" size="small" className="!h-auto !px-0 !text-xs" onClick={() => doConfirmCleaned(r)}>确认已清理</Button>
+          )}
           {isAdmin && r.status !== 'pending' && (
             <Popconfirm title="重置为待评估？（清空评估与结果反馈）" onConfirm={() => doReset(r)}>
               <Button type="link" size="small" className="!px-0">重置</Button>
@@ -910,6 +977,20 @@ export default function CompetitorDirtyDataContent() {
         />
 
         {/* 统计卡片×6（12-09 拍板：一行摆平；点击→状态筛选联动） */}
+        {/* 复现警示条（12-17 拍板）：有复现才显示；点击 → 只看带复现警示的已清理行 */}
+        {recurringCount > 0 && (
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => { setStatus('cleaned'); setRecurringOnly(true); setPage(1) }}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { setStatus('cleaned'); setRecurringOnly(true); setPage(1) } }}
+            className="mt-2 flex cursor-pointer items-center gap-2 rounded-lg border border-[#ffa39e] bg-[#fff1f0] px-3 py-2 text-xs text-[#d4380d]"
+          >
+            <span className="font-semibold">⚠ 已清理记录复现 {recurringCount} 条</span>
+            <span className="text-[#4e5969]">疑似清理不彻底，请优先复核 · 点击查看</span>
+          </div>
+        )}
+
         <div className="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           {statCards.map((c) => (
             <button
@@ -926,13 +1007,20 @@ export default function CompetitorDirtyDataContent() {
           ))}
         </div>
 
-        {/* 状态筛选提示条 */}
-        {status && (
+        {/* 状态筛选提示条（+ 复现筛选 chip，12-17） */}
+        {(status || recurringOnly) && (
           <div className="mt-2 flex items-center gap-2">
             <span className="text-xs text-ink-500">状态筛选：</span>
-            <Tag closable onClose={() => { setStatus(''); setPage(1) }}>
-              {STATUS_META[status]?.label || status}
-            </Tag>
+            {status && (
+              <Tag closable onClose={() => { setStatus(''); setPage(1) }}>
+                {STATUS_META[status]?.label || status}
+              </Tag>
+            )}
+            {recurringOnly && (
+              <Tag color="red" closable onClose={() => { setRecurringOnly(false); setPage(1) }}>
+                仅看复现
+              </Tag>
+            )}
           </div>
         )}
 
@@ -1065,6 +1153,24 @@ export default function CompetitorDirtyDataContent() {
                 {detail.status !== 'pending' ? <KV k="结果反馈人" raw={{ 结果反馈人: detail.status_updated_by || '—' }} /> : null}
                 {detail.status !== 'pending' ? <KV k="结果备注" raw={{ 结果备注: detail.status_note || '—' }} /> : null}
               </div>
+
+              {/* 复现警示（12-17）：已清理后再次出现；人工「确认已清理」是唯一清除出口 */}
+              {Number(detail.recurring) === 1 && (
+                <div className="mt-3 rounded-lg border border-[#ffa39e] bg-[#fff1f0] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-semibold text-[#d4380d]">⚠ 复现警示：已清理后再次出现在巡检结果中</div>
+                    {canEdit && (
+                      <Button size="small" danger onClick={() => doConfirmCleaned(detail)}>确认已清理</Button>
+                    )}
+                  </div>
+                  <div className="mt-1 grid grid-cols-1 gap-x-6 text-xs text-[#4e5969] sm:grid-cols-2">
+                    <span>累计复现：{detail.recurring_count || 0} 天</span>
+                    <span>最近复现（数据日期）：{formatRecurringSeenDay(detail.recurring_last_seen_at) || '—'}</span>
+                    <span>上次确认人：{detail.recurring_confirmed_by || '—'}</span>
+                    <span>上次确认时间：{detail.recurring_confirmed_at ? formatLocalDateTimeSec(detail.recurring_confirmed_at) : '—'}</span>
+                  </div>
+                </div>
+              )}
 
               {/* 处理区（浅蓝底；一个状态同一时刻最多一个 zone；无说明文字，规则靠交互表达） */}
               {canEdit && detail.status === 'pending' && !detail.assess_decision && (

@@ -18,6 +18,7 @@ import {
   applyDirtyAssessImport,
   buildDirtyStats,
   clearDirtyRecords,
+  confirmDirtyRecordCleaned,
   getDirtyRecord,
   listDirtyRecords,
   listDirtyExportRows,
@@ -63,6 +64,7 @@ export function registerDirtyDataRoutes(app) {
       product: q.product,
       status: q.status,
       priority: q.priority,
+      recurring: q.recurring,
       page: Number(q.page) || 1,
       pageSize: Number(q.pageSize) || 20,
       search: {
@@ -180,6 +182,23 @@ export function registerDirtyDataRoutes(app) {
     },
   )
 
+  // ============================================================ 确认已清理（editRecord；12-17 拍板 D2：复现警示唯一清除出口）
+  app.post(
+    '/api/dirty-data/records/:id/confirm-cleaned',
+    { preHandler: requirePermission('editRecord') },
+    async (request, reply) => {
+      const { id } = /** @type {{ id: string }} */ (request.params)
+      const updated = confirmDirtyRecordCleaned(Number(id), request.user?.username || '')
+      if (!updated) {
+        const record = getDirtyRecord(Number(id))
+        if (!record) return reply.code(404).send({ error: '记录不存在' })
+        return reply.code(409).send({ error: '该记录当前无复现警示，可能已被他人确认' })
+      }
+      logAuditFromRequest(request, 'competitor_dirty.record_confirm_cleaned', { id: Number(id) })
+      return { record: getDirtyRecord(Number(id)) }
+    },
+  )
+
   // ============================================================ admin 重置后门
   app.post(
     '/api/dirty-data/records/:id/reset',
@@ -219,6 +238,7 @@ export function registerDirtyDataRoutes(app) {
     logAuditFromRequest(request, 'competitor_dirty.email_fetch', {
       trigger: 'manual', force: body.force === true,
       inserted: result.totalInserted, skipped: result.totalSkipped, matchedMails: result.matchedMails,
+      recurring: result.totalRecurring || 0,
     })
     return result
   })
@@ -376,7 +396,7 @@ export function registerDirtyDataRoutes(app) {
         action: 'competitor_dirty.manual_import',
         detail: {
           filename: String(body.filename || ''), trigger: 'manual_upload',
-          inserted: result.inserted, skipped: result.skipped, total: result.total,
+          inserted: result.inserted, skipped: result.skipped, recurring: result.recurring || 0, total: result.total,
         },
       })
       return result

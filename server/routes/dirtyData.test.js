@@ -489,4 +489,51 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     const audit = /** @type {any} */ (db.prepare("SELECT COUNT(*) c FROM audit_log WHERE action='competitor_dirty.clear_all'").get())
     expect(audit.c).toBe(1)
   })
+
+  it('⑱ 确认已清理（12-17 拍板 D2）：editRecord 可清复现标签且状态不变；无标签 409；viewer 403；审计落库；?recurring=1 筛选', async () => {
+    // 读视图关注账号过滤：route_x 必须在清单内（finally 已恢复，此处显式保证）
+    repo.saveDirtyWatchedAccounts({ high: ['route_h'], medium: [], low: ['route_x'] })
+    const id = await seedOne('rc-route-1')
+    // 走到已清理
+    const assess = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/assess`, headers: auth(editorToken), payload: { decision: 'include', note: '' } })
+    expect(assess.statusCode).toBe(200)
+    const result = await app.inject({ method: 'PATCH', url: `/api/dirty-data/records/${id}/status`, headers: auth(editorToken), payload: { status: 'cleaned', note: '已完成清理' } })
+    expect(result.statusCode).toBe(200)
+    // 再次出现 → 复现
+    const re = repo.insertDirtyRecords([makeInput({ resid: 'rc-route-1' })], { filterByWatched: false })
+    expect(re.recurring).toBe(1)
+
+    // 深链筛选：status=cleaned&recurring=1 → 命中该行；不带 recurring → 不过滤复现
+    const deep = await app.inject({ method: 'GET', url: '/api/dirty-data/records?status=cleaned&recurring=1&pageSize=200', headers: auth(adminToken) })
+    expect(deep.statusCode).toBe(200)
+    expect(deep.json().items.some((x) => x.id === id)).toBe(true)
+    expect(deep.json().items.every((x) => x.recurring === 1)).toBe(true)
+
+    // viewer 无 editRecord → 403
+    const denied = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/confirm-cleaned`, headers: auth(viewerToken), payload: {} })
+    expect(denied.statusCode).toBe(403)
+    expect(repo.getDirtyRecord(id).recurring).toBe(1) // 未被改动
+
+    // editor → 清除成功，状态仍 cleaned，记确认人
+    const ok = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/confirm-cleaned`, headers: auth(editorToken), payload: {} })
+    expect(ok.statusCode).toBe(200)
+    const after = repo.getDirtyRecord(id)
+    expect(after.recurring).toBe(0)
+    expect(after.status).toBe('cleaned')
+    expect(after.status_updated_by).toBe('t_editor') // 原处理痕迹不动
+    expect(after.recurring_confirmed_by).toBe('t_editor')
+
+    // 再确认一次 → 409（标签已清）
+    const again = await app.inject({ method: 'POST', url: `/api/dirty-data/records/${id}/confirm-cleaned`, headers: auth(editorToken), payload: {} })
+    expect(again.statusCode).toBe(409)
+    // 不存在 → 404
+    const none = await app.inject({ method: 'POST', url: '/api/dirty-data/records/999999/confirm-cleaned', headers: auth(editorToken), payload: {} })
+    expect(none.statusCode).toBe(404)
+
+    // 审计落库
+    const db = getDb()
+    const audit = db.prepare("SELECT detail_json d FROM audit_log WHERE action='competitor_dirty.record_confirm_cleaned' ORDER BY rowid DESC LIMIT 1").get()
+    expect(audit).toBeTruthy()
+    expect(JSON.parse(audit.d).id).toBe(id)
+  })
 })

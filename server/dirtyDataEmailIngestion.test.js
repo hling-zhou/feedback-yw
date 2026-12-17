@@ -93,6 +93,7 @@ describe.skipIf(!sqliteAvailable)('dirtyDataEmailIngestion', () => {
         customer_name: '客户A', customer_id: 'CIDC-A-1', pool_name: '广西-南宁3', region: '省级',
         user_create_time: '2024-12-10 01:23:42',
         bcop_openstack_create_time: '2026-11-30 13:38:47', is_bcop_openstack: 1,
+        check_date: '2026-12-08',
       },
       {
         pool_id: 'CIDC-RP-30', group: 0, type: '专线', resid: 'r-2', main_type: '专线',
@@ -109,6 +110,9 @@ describe.skipIf(!sqliteAvailable)('dirtyDataEmailIngestion', () => {
     expect(records[0].resourceCreateTime).toBe('2026-11-30 13:38:47')
     expect(records[0].raw.pool_id).toBeTruthy()
     expect(records[1].resourceCreateTime).toBe('')
+    // 数据日期（12-17 拍板）：取 check_date 原文；整行没有该列（如「脏数据列表平台A.xlsx」形态）→ 留空交入库环节回退
+    expect(records[0].dataDate).toBe('2026-12-08')
+    expect(records[1].dataDate).toBe('')
   })
 
   it('完整链路：mock IMAP 拉取 → 主题/日期过滤 → 入库去重 → reportTrigger 触发；二次拉取幂等', async () => {
@@ -198,6 +202,46 @@ describe.skipIf(!sqliteAvailable)('dirtyDataEmailIngestion', () => {
     expect(forced.matchedMails).toBe(1)
     expect(forced.totalInserted).toBe(1)
     ingestion.setImapClientFactory(null)
+  })
+
+  it('补拉前一天（12-17 拍板）：昨天邮件里的已清理记录复现，记到昨天的数据日期而非拉取当天', async () => {
+    const ingestion = await import('./dirtyDataEmailIngestion.js')
+    const { insertDirtyRecords, markDirtyRecordAssess, markDirtyRecordStatus, listDirtyRecords, getDirtyRecord, saveDirtyWatchedAccounts } = await import('./dirtyDataRepository.js')
+    saveDirtyWatchedAccounts({ high: ['csb_zhuanxiang_test_yuyun2'], medium: [], low: [] })
+    const today = new Date()
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)
+    const dayStr = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    const yesterdayStr = dayStr(yesterday)
+
+    // 该记录已入库并清理完成
+    insertDirtyRecords([{
+      poolId: 'P1', group: '', type: '网络', mainType: '网络', resid: 'y-recur', resname: 'YR',
+      reason: 'y', userName: 'csb_zhuanxiang_test_yuyun2', userId: 'U1', resourceCreateTime: '',
+      customerName: '', customerId: '', poolName: '', region: '', raw: {},
+    }], { filterByWatched: false })
+    const id = listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'y-recur').id
+    markDirtyRecordAssess(id, { decision: 'include', note: '' }, 'op')
+    markDirtyRecordStatus(id, 'cleaned', 'op', { note: '已完成清理' })
+
+    // 今天 force 补拉昨天的邮件（附件不带 check_date → 回退到批级日期=邮件接收日）
+    const xlsxBuf = await buildXlsxBuffer([
+      { pool_id: 'P1', resid: 'y-recur', type: '网络', main_type: '网络', resname: 'YR', user_name: 'csb_zhuanxiang_test_yuyun2', user_id: 'U1', reason: 'y' },
+    ])
+    const yMail = buildMimeWithAttachment('竞品账号不一致数据-昨日', xlsxBuf, yesterday)
+    ingestion.setImapClientFactory(() => ({
+      connect: async () => {},
+      searchAndFetch: async () => [{ raw: yMail, receivedAt: yesterday }],
+      logout: async () => {},
+    }))
+    const res = await ingestion.runDirtyDataEmailIngestion({ trigger: 'manual', force: true })
+    ingestion.setImapClientFactory(null)
+
+    expect(res.totalRecurring).toBe(1)
+    const rec = getDirtyRecord(id)
+    expect(rec.recurring).toBe(1)
+    expect(rec.recurring_count).toBe(1)
+    // 关键断言：按数据日期（邮件接收日=昨天）记账，不是拉取当天
+    expect(rec.recurring_last_seen_at).toBe(yesterdayStr)
   })
 
   it('调度时间：18:00 计算与配置关闭轮询', async () => {

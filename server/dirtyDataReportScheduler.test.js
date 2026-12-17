@@ -290,4 +290,91 @@ describe.skipIf(!sqliteAvailable)('dirtyDataReportScheduler 提醒邮件', () =>
     expect(sent.length).toBe(1)
     expect(mod.readDirtyReportState().lastTrigger).toBe('ingestion')
   })
+
+  /** 种复现场景：1 条已清理且再次出现（count=2）+ 可选 1 条待评估。 @returns {string} 复现行 resid */
+  const seedRecurring = ({ withPending = true } = {}) => {
+    repo.insertDirtyRecords([makeInput({ resid: 'rc-1', userName: 'rep_l', mainType: '网络' })], { pushedAt: localTodayIso() })
+    const cleaned = repo.listDirtyRecords({ pageSize: 200 }).items.find((r) => r.resid === 'rc-1')
+    repo.markDirtyRecordAssess(cleaned.id, { decision: 'include' }, 'zhangsan')
+    repo.markDirtyRecordStatus(cleaned.id, 'cleaned', 'zhangsan', { note: '已完成清理' })
+    // 再次出现两次：第一次 count=1；第二次改 last_seen 为昨天再拉 → 跨天 count=2
+    repo.insertDirtyRecords([makeInput({ resid: 'rc-1', userName: 'rep_l', mainType: '网络' })], { pushedAt: localTodayIso() })
+    db.prepare('UPDATE competitor_dirty_records SET recurring_last_seen_at = ? WHERE id = ?').run(
+      new Date(Date.now() - 24 * 3600 * 1000).toISOString(), cleaned.id,
+    )
+    repo.insertDirtyRecords([makeInput({ resid: 'rc-1', userName: 'rep_l', mainType: '网络' })], { pushedAt: localTodayIso() })
+    if (withPending) {
+      repo.insertDirtyRecords([makeInput({ resid: 'rc-p', userName: 'rep_m', mainType: '专线' })], { pushedAt: localTodayIso() })
+    }
+    return 'rc-1'
+  }
+
+  it('⑫ 复现警示（12-17）：digest 带 recurringTotal/recurringRows；主题含「⚠复现 N 条」；警示块置顶含清理人与直达链接', () => {
+    seedRecurring()
+    const digest = mod.buildDirtyDigest()
+    expect(digest.recurringTotal).toBe(1)
+    expect(digest.recurringRows).toHaveLength(1)
+    expect(digest.recurringRows[0]).toMatchObject({ resid: 'rc-1', count: 2, cleanedBy: 'zhangsan' })
+    expect(digest.quiet).toBe(false)
+
+    const subject = mod.buildDirtyReportSubject(digest)
+    expect(subject).toContain('⚠复现 1 条')
+    expect(subject).toContain('待处理 1 条')
+    expect(subject).not.toContain('已全部处理完毕')
+
+    const html = mod.renderDirtyDigestHtml(digest, { appUrl: 'https://app.test.local' })
+    expect(html).toContain('已清理记录复现 1 条，疑似清理不彻底')
+    expect(html).toContain('zhangsan')
+    expect(html).toContain('rc-1')
+    expect(html).toContain('href="https://app.test.local/competitor-dirty?status=cleaned&amp;recurring=1"')
+    // 警示块在总览行之前（收件人第一眼看到）
+    expect(html.indexOf('疑似清理不彻底')).toBeLessThan(html.indexOf('竞对保障 · 数据不一致待处理提醒</strong>'))
+  })
+
+  it('⑬ 复现=0 回归：主题与 HTML 与改前形态一致——不含「复现」字样、无警示块', () => {
+    seedPending()
+    const digest = mod.buildDirtyDigest()
+    expect(digest.recurringTotal).toBe(0)
+    expect(digest.recurringRows).toHaveLength(0)
+    const subject = mod.buildDirtyReportSubject(digest)
+    expect(subject).not.toContain('复现')
+    expect(subject).toBe(`【竞对保障】数据不一致待处理提醒 · ${digest.date} · 待处理 ${digest.pending} 条`)
+    const html = mod.renderDirtyDigestHtml(digest, { appUrl: 'https://app.test.local' })
+    expect(html).not.toContain('复现')
+    expect(html).not.toContain('status=cleaned&amp;recurring=1')
+    // 空库平静日形态不变
+    db.prepare('DELETE FROM competitor_dirty_records').run()
+    const empty = mod.buildDirtyDigest()
+    expect(empty.quiet).toBe(true)
+    expect(mod.buildDirtyReportSubject(empty)).toBe(`【竞对保障】数据不一致处理简报 · ${empty.date} · 已全部处理完毕`)
+  })
+
+  it('⑭ 待处理=0 但有复现：不走平静日模板（「已全部处理完毕」与复现自相矛盾）；includeQuiet=false 也必须发', async () => {
+    seedRecurring({ withPending: false })
+    const digest = mod.buildDirtyDigest()
+    expect(digest.pending).toBe(0)
+    expect(digest.recurringTotal).toBe(1)
+    expect(digest.quiet).toBe(false)
+    const html = mod.renderDirtyDigestHtml(digest, { appUrl: 'https://app.test.local' })
+    expect(html).not.toContain('已全部处理完毕')
+    expect(html).toContain('已清理记录复现 1 条')
+
+    // 平静日开关关掉也不能压掉复现警示
+    mod.saveDirtyReportConfig({ enabled: true, groupIds, channelId, includeQuiet: false })
+    const r = await mod.sendDirtyReport({ trigger: 'test' })
+    expect(r.ok).toBe(true)
+    expect(r.skipped).toBeUndefined()
+    expect(sent.length).toBe(1)
+    expect(sent[0].subject).toContain('⚠复现 1 条')
+    expect(sent[0].text).toContain('已清理记录复现 1 条')
+  })
+
+  it('⑮ 复现发送成功：审计日志带 recurring 数', async () => {
+    seedRecurring()
+    const r = await mod.sendDirtyReport({ trigger: 'test' })
+    expect(r.ok).toBe(true)
+    // 审计断言形态对齐同文件 ⑦⑨ 用例：直查 audit_log 表
+    const audit = db.prepare("SELECT detail_json d FROM audit_log WHERE action='competitor_dirty.report_send' ORDER BY rowid DESC LIMIT 1").get()
+    expect(JSON.parse(audit.d).recurring).toBe(1)
+  })
 })

@@ -660,6 +660,33 @@ function migrateDirtyAssessColumns(db) {
 }
 
 /**
+ * 竞对·数据不一致清理：复现警示字段（12-17 拍板）。
+ * 「已清理」记录在后续拉取/导入中再次出现 = 疑似清理不彻底 → 打复现标签（叠加在 cleaned 之上，
+ * status 不改判）。recurring=1 为警示标记；count 按 recurring_last_seen_at 本地日期去重累计（D7）；
+ * 唯一清除出口 = 「确认已清理」（人工复核，recurring_confirmed_* 留痕）；admin 重置顺带清零。
+ */
+function migrateDirtyRecurringColumns(db) {
+  const cols = db.prepare('PRAGMA table_info(competitor_dirty_records)').all()
+  const names = new Set(cols.map((c) => c.name))
+  if (!names.has('recurring')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN recurring INTEGER NOT NULL DEFAULT 0')
+  }
+  if (!names.has('recurring_count')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN recurring_count INTEGER NOT NULL DEFAULT 0')
+  }
+  if (!names.has('recurring_last_seen_at')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN recurring_last_seen_at TEXT NOT NULL DEFAULT \'\'')
+  }
+  if (!names.has('recurring_confirmed_by')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN recurring_confirmed_by TEXT NOT NULL DEFAULT \'\'')
+  }
+  if (!names.has('recurring_confirmed_at')) {
+    db.exec('ALTER TABLE competitor_dirty_records ADD COLUMN recurring_confirmed_at TEXT NOT NULL DEFAULT \'\'')
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_dirty_recurring ON competitor_dirty_records(recurring)')
+}
+
+/**
  * 11-18 人工修正根因列迁移：api_patrol_failure_groups 加 root_cause_l1_manual/root_cause_l2_manual/real_root_cause 三列。
  * 人工修正值独立存储不覆盖 LLM 判定（root_cause_l1/l2 保持原判）——两值并存可对比，
  * 是后续统计 LLM 准确率的数据基础；real_root_cause 补历史丢数据洞（前端旧版收了但 UPDATE 没存）。
@@ -1339,6 +1366,7 @@ export function initBusinessSchema() {
   migrateIssueLinksVerdictV2(db)
   migratePatrolGroupActionColumns(db)
   migrateDirtyAssessColumns(db)
+  migrateDirtyRecurringColumns(db)
   migrateDirtyDedupKeySixSegments(db)
   migratePatrolGroupManualCauseColumns(db)
   migratePatrolDiagnosesFiveSegColumns(db)

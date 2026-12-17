@@ -15,6 +15,7 @@ import { sendSmtpMail, setMailTransportFactory } from './mail/smtp.js'
 import { storageRepository } from './storageRepository.js'
 import {
   buildDirtyStats,
+  listRecurringDirtyRecords,
   readDirtyReportConfig,
   saveDirtyReportConfig,
 } from './dirtyDataRepository.js'
@@ -45,7 +46,22 @@ export function buildDirtyDigest(options = {}) {
   const unassessed = stats.statusTotal.unassessed || 0
   const included = stats.statusTotal.included || 0
   const pending = unassessed + included
-  const quiet = pending === 0
+  // 复现警示（12-17 拍板）：已清理记录再次出现的条数。有复现不算平静日——
+  // 「已全部处理完毕」与「有 N 条复现」自相矛盾，必须走非平静日渲染把警示块发出去。
+  const recurringTotal = stats.recurringTotal || 0
+  const quiet = pending === 0 && recurringTotal === 0
+  const recurringRows = listRecurringDirtyRecords().map((r) => ({
+    id: r.id,
+    product: r.product,
+    userName: String(r.user_name || ''),
+    resid: String(r.resid || ''),
+    type: String(r.type || ''),
+    poolName: String(r.pool_name || ''),
+    count: Number(r.recurring_count) || 0,
+    cleanedBy: String(r.status_updated_by || ''),
+    cleanedAt: String(r.status_updated_at || ''),
+    lastSeenAt: String(r.recurring_last_seen_at || ''),
+  }))
 
   /** @type {{ priority: 'high' | 'medium' | 'low', pending: number, accounts: Array<{ name: string, count: number }> }[]} */
   const priorityRows = (['high', 'medium', 'low']).map((p) => {
@@ -93,6 +109,8 @@ export function buildDirtyDigest(options = {}) {
     highMediumPending,
     priorityRows,
     productRows,
+    recurringTotal,
+    recurringRows,
   }
 }
 
@@ -116,6 +134,40 @@ function esc(v) {
 
 const PRIORITY_LABELS = { high: '高', medium: '中', low: '低' }
 
+/** ISO 时间 → 本地「MM-DD HH:mm」（邮件表格用；无效时间返回空串）。 @param {string} iso */
+function fmtShort(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/**
+ * 复现警示块（12-17 拍板）：红色警示条 + 明细表 + 直达清单。置于正文最前（总览行之前），
+ * 让收件人第一眼看到。明细列含「清理人 / 清理时间」——收件人可直接定位是谁、何时标的已清理。
+ * @param {ReturnType<typeof buildDirtyDigest>} digest
+ * @param {(path: string, text: string) => string} link
+ */
+function renderRecurringBlock(digest, link) {
+  if (digest.recurringTotal <= 0 || digest.recurringRows.length === 0) return []
+  const lines = []
+  const RED = '#d4380d'
+  lines.push(`<p style="margin:0 0 12px;padding:10px 12px;background:#fff1f0;border-left:4px solid ${RED};border-radius:0 6px 6px 0;">`)
+  lines.push(`<strong style="color:${RED};font-size:15px;">⚠ 已清理记录复现 ${digest.recurringTotal} 条，疑似清理不彻底，请优先复核</strong><br>`)
+  lines.push(`<span style="font-size:12px;color:#4e5969;">以下记录已反馈「已清理」，但在最新巡检结果中再次出现。请核实清理是否彻底；确认无误后可在页面点「确认已清理」清除警示。</span>`)
+  lines.push(`</p>`)
+  lines.push(`<table style="border-collapse:collapse;font-size:12px;margin:0 0 8px;">`)
+  lines.push(`<tr><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">产品</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">账号名称</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">资源 ID</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">资源类型</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">复现天数</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">清理人</th><th style="text-align:left;padding:4px 10px;border-bottom:1px solid #e5e6eb;">清理时间</th></tr>`)
+  const TD = 'padding:4px 10px;border-bottom:1px solid #f0f1f2;'
+  for (const r of digest.recurringRows) {
+    lines.push(`<tr><td style="${TD}">${esc(r.product)}</td><td style="${TD}">${esc(r.userName) || '—'}</td><td style="${TD}font-family:monospace;">${esc(r.resid) || '—'}</td><td style="${TD}">${esc(r.type) || '—'}</td><td style="${TD}color:${RED};font-weight:600;">${r.count}</td><td style="${TD}">${esc(r.cleanedBy) || '—'}</td><td style="${TD}">${esc(fmtShort(r.cleanedAt)) || '—'}</td></tr>`)
+  }
+  lines.push(`</table>`)
+  lines.push(`<p style="margin:0 0 12px;font-size:12px;color:#4e5969;">直达清单：${link('/competitor-dirty?status=cleaned&recurring=1', '已清理且复现')}</p>`)
+  return lines
+}
+
 /**
  * HTML 渲染（§7.2：① 总览行 ② 点名表 ③ 产品表 ⑤ 平静日模板；system-ui + 左边框条，同巡检视觉）。
  * @param {ReturnType<typeof buildDirtyDigest>} digest
@@ -128,6 +180,9 @@ export function renderDirtyDigestHtml(digest, options = {}) {
 
   const lines = []
   lines.push('<div style="font-family:system-ui,sans-serif;color:#1f2329;font-size:14px;line-height:1.7;">')
+
+  // ⓪ 复现警示块（12-17 拍板）——置于最前；recurring=0 时零输出（不影响既有正文）
+  lines.push(...renderRecurringBlock(digest, link))
 
   // ① 总览行（蓝条）——今日新增带高/中分项（00:41 拍板，非零才显示）
   const todayNewDetail = digest.todayNewPriority.high + digest.todayNewPriority.medium > 0
@@ -199,6 +254,22 @@ function resolveDirtyReportRecipients(groupIds) {
 }
 
 /**
+ * 邮件主题（纯函数，可单测）。三种形态：
+ *  - 有复现：`…待处理提醒 · {date} · ⚠复现 N 条 · 待处理 M 条`（M=0 也用提醒形态，不走简报）
+ *  - 平静日：`…处理简报 · {date} · 已全部处理完毕`
+ *  - 常规：`…待处理提醒 · {date} · 待处理 M 条`
+ * @param {ReturnType<typeof buildDirtyDigest>} digest
+ */
+export function buildDirtyReportSubject(digest) {
+  if (digest.recurringTotal > 0) {
+    return `【竞对保障】数据不一致待处理提醒 · ${digest.date} · ⚠复现 ${digest.recurringTotal} 条 · 待处理 ${digest.pending} 条`
+  }
+  return digest.quiet
+    ? `【竞对保障】数据不一致处理简报 · ${digest.date} · 已全部处理完毕`
+    : `【竞对保障】数据不一致待处理提醒 · ${digest.date} · 待处理 ${digest.pending} 条`
+}
+
+/**
  * 发送提醒（含平静日 includeQuiet 判定）。
  * @param {{ trigger: string }} options
  * @returns {Promise<{ ok: boolean, skipped?: string, error?: string, digest?: ReturnType<typeof buildDirtyDigest> }>}
@@ -227,14 +298,13 @@ export async function sendDirtyReport(options = {}) {
     return { ok: false, error, digest }
   }
   try {
-    const subject = digest.quiet
-      ? `【竞对保障】数据不一致处理简报 · ${digest.date} · 已全部处理完毕`
-      : `【竞对保障】数据不一致待处理提醒 · ${digest.date} · 待处理 ${digest.pending} 条`
+    const subject = buildDirtyReportSubject(digest)
     const html = renderDirtyDigestHtml(digest, { appUrl: getPublicAppUrl() })
-    const text = `竞对保障提醒：存量 ${digest.total} 条，待处理 ${digest.pending} 条，今日新增 ${digest.todayNew} 条。`
+    const recurringText = digest.recurringTotal > 0 ? `，⚠已清理记录复现 ${digest.recurringTotal} 条` : ''
+    const text = `竞对保障提醒：存量 ${digest.total} 条，待处理 ${digest.pending} 条${recurringText}，今日新增 ${digest.todayNew} 条。`
     await sendSmtpMail(channel, { to: recipients.to, cc: recipients.cc, subject, html, text })
     writeDirtyReportState({ lastSentAt: new Date().toISOString(), lastResult: 'ok', lastTrigger: trigger })
-    logAudit({ username: 'system', action: 'competitor_dirty.report_send', detail: { trigger, result: 'ok', to: recipients.to.length } })
+    logAudit({ username: 'system', action: 'competitor_dirty.report_send', detail: { trigger, result: 'ok', to: recipients.to.length, recurring: digest.recurringTotal } })
     return { ok: true, digest }
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err)
