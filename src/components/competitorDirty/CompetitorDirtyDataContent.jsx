@@ -13,7 +13,7 @@ import { paginationShowTotal } from '../../lib/paginationTotal.js'
 /**
  * 竞对保障 · 数据不一致清理（docs/DESIGN-竞对保障数据不一致清理.md）。
  *
- * 结构：页头（标题+最新数据时间+操作按钮组）→ 产品 Tabs（映射驱动）→ 统计卡片×5（点击联动状态筛选）
+ * 结构：页头（标题+双时间「最近拉取/最近新增记录」+操作按钮组）→ 产品 Tabs（映射驱动）→ 统计卡片×5（点击联动状态筛选）
  *   → 列表（优先级色点 | 资源池 | group | type | resid | resname | reason | 账号 | 操作）→ 详情抽屉（六组+四态）。
  *
  * 权限（07 判据表）：处理反馈=editRecord（can 门控三操作按钮）；拉取/配置=manageTags；
@@ -385,6 +385,10 @@ export default function CompetitorDirtyDataContent() {
   const [total, setTotal] = useState(0)
   const [stats, setStats] = useState(null)
   const [latestPushedAt, setLatestPushedAt] = useState('')
+  // 页头双时间（12-17 拍板）：最近一次拉取正常跑完的时间 + 该次结果（本模块只写 'ok' | 'partial'；
+  // 拉取整体失败时异常上抛、状态不写入，故此时间停留在上一次跑完的时刻）。
+  // 与 latestPushedAt（最近新增记录入库时间）并列——只看后者会把「拉取正常但无新增」误读成「数据停在几天前」。
+  const [lastFetch, setLastFetch] = useState(null)
 
   // 筛选态
   const urlQuery = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null
@@ -463,6 +467,7 @@ export default function CompetitorDirtyDataContent() {
       ])
       setStats(data?.stats || null)
       setLatestPushedAt(data?.latestPushedAt || '')
+      setLastFetch(data?.lastFetchAt ? { at: data.lastFetchAt, result: data?.lastFetchResult || '' } : null)
       // 映射表拉取失败保持 null → buildProductTabs 回退默认三产品，tab 栏不空
       if (map && typeof map === 'object') setTypeProductMap(map)
     } catch {
@@ -1037,8 +1042,16 @@ export default function CompetitorDirtyDataContent() {
           <div className="min-w-0">
             <div className="page-card-title">竞对保障 · 数据不一致清理</div>
             <div className="mt-1 text-xs text-ink-500">
-              {latestPushedAt
-                ? `最新数据时间：${formatLocalDateTimeSec(latestPushedAt) || latestPushedAt} · 来源：每日 18:00 自动拉取「竞品账号不一致数据」邮件`
+              {latestPushedAt || lastFetch?.at
+                ? (
+                  <>
+                    {lastFetch?.at
+                      ? `最近拉取：${formatLocalDateTimeSec(lastFetch.at) || lastFetch.at}${lastFetch.result === 'partial' ? '（上次结果：部分邮件处理失败）' : ''} · `
+                      : '最近拉取：— · '}
+                    最近新增记录：{latestPushedAt ? formatLocalDateTimeSec(latestPushedAt) || latestPushedAt : '—'}
+                    {' · 来源：每日 18:00 自动拉取「竞品账号不一致数据」邮件'}
+                  </>
+                )
                 : '暂无数据 · 等待邮件拉取或手动导入'}
             </div>
           </div>

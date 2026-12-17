@@ -231,11 +231,23 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
   it('⑤ fetch 手动拉取（12-10 收紧为 admin 专属）：editor/viewer 403；admin 可触发 no-op 拉取', async () => {
     const e = await app.inject({ method: 'POST', url: '/api/dirty-data/email-ingestion/fetch', headers: auth(editorToken), payload: { force: true } })
     expect(e.statusCode).toBe(403)
+    // 页头双时间（12-17 拍板）基线：拉取前的「最近新增记录时间」（前面用例已入库记录，故非空）
+    const before = (await app.inject({ method: 'GET', url: '/api/dirty-data/stats', headers: auth(viewerToken) })).json()
     const a = await app.inject({ method: 'POST', url: '/api/dirty-data/email-ingestion/fetch', headers: auth(adminToken), payload: { force: true } })
     expect(a.statusCode).toBe(200)
     const body = a.json()
     expect(body).toHaveProperty('matchedMails')
     expect(body).toHaveProperty('totalInserted')
+    // 页头双时间（12-17 拍板）：拉取状态真实落库后，stats 接口须透出「最近一次拉取时间 + 结果」——
+    // mock IMAP 返回空邮件 → 无单封错误 → lastResult 'ok'；本次拉取无新增 → latestPushedAt 与拉取前一致
+    // （这正是页头并列两个时间的理由：拉取时间照常更新，新增记录时间不动）
+    const st = await app.inject({ method: 'GET', url: '/api/dirty-data/stats', headers: auth(viewerToken) })
+    expect(st.statusCode).toBe(200)
+    const sb = st.json()
+    expect(sb.lastFetchAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)
+    expect(sb.lastFetchResult).toBe('ok')
+    expect(sb.latestPushedAt).toBe(before.latestPushedAt)
+    expect(sb.latestPushedAt).toBeTruthy()
     const v = await app.inject({ method: 'POST', url: '/api/dirty-data/email-ingestion/fetch', headers: auth(viewerToken), payload: {} })
     expect(v.statusCode).toBe(403)
     // email-status（view）

@@ -63,7 +63,7 @@ IMAP 拉取（imapflow，18:00 调度 + 手动兜底）
 | pool_name / region | TEXT | 列表展示 |
 | status | TEXT DEFAULT 'pending' | pending / ignored（不予处理）/ cleaned（已清理）/ uncleanable（无法清理） |
 | status_updated_by / status_updated_at | TEXT | 操作人（用户名）+ 时间 |
-| pushed_at | TEXT | 推送（导入）时间，ISO 格式；列表排序 + "最新数据时间"=MAX(pushed_at) |
+| pushed_at | TEXT | 推送（导入）时间，ISO 格式；列表排序 + 页头「最近新增记录」=MAX(pushed_at)（只在新记录入库时变化，12-17） |
 | email_date | TEXT | 来源邮件日期（当天过滤依据） |
 | raw_json | TEXT | 95 列全量原文 JSON；详情抽屉 + 一键复制数据源 |
 
@@ -135,7 +135,7 @@ ignored/cleaned/uncleanable ──(admin reset)──▶ pending   [仅此回边
 - 过滤：主题含"竞品账号不一致数据" + 邮件日期窗口——18:00 调度固定拉当天；手动拉取默认当天，body force=true 时扩为昨天+今天（补漏前一天，23:38 拍板；去重键兜底重复导入风险）；发件人默认不做白名单（巡检先例有白名单，这里拉取目标账号唯一，主题+日期已够；如需再加）。
 - 附件：xlsx 解析（项目已有 xlsx 包），sheet 首个；列名以附件表头为准（95 列全存 raw_json，取用字段白名单直列）。
 - 推送时间 pushed_at = 入库时刻（后推送显示在前面 → 排序键 pushed_at DESC, id DESC）。
-- "最新数据时间"= MAX(pushed_at)，精确到秒展示。
+- 页头双时间（12-17 拍板，替代原单一「最新数据时间」）：「最近新增记录」= MAX(pushed_at)，精确到秒展示；「最近拉取」= 拉取状态 meta 的 lastFetchAt（最近一次拉取正常跑完的时间）。并列的理由：pushed_at 只在新记录入库时写入，当天邮件里的记录全部重复或全部被关注清单过滤时，MAX(pushed_at) 不变——只看它会把「拉取正常但无新增」误读成「数据停在几天前」（12-17 线上实况：15 号邮件正常拉取，页面仍显示 13 号）。两项同显后一眼可辨。注意：拉取整体失败（如邮箱连不上）时异常直接抛出、状态不写入，「最近拉取」停留在上一次成功跑完的时间——页头不能反映拉取失败；lastResult='partial'（有单封邮件处理失败）时随拉取时间显示「部分邮件处理失败」。手动导入（备用通道）只更新「最近新增记录」，不更新「最近拉取」。
 - 去重语义（12-10 A′）：INSERT OR IGNORE(dedup_key)——同键记录不重复插入；命中已有行时 reason/resource_create_time/user_id+user_name 字段级时效合并（空不覆盖、有值覆盖），raw_json 保首次档案。同推送内与历史跨推送重复都不导入，与需求"不重复导入"一致。
 - **关注账号过滤器（12-12 拍板 A+回显；方案 1 读视图扩展）**：写通道 `insertDirtyRecords` 按 watched 清单（meta `competitor_dirty_watched_accounts_v1`，部署端为准）过滤——user_name 不在 high/medium/low 任一组的记录**不入库**；三通道（邮件拉取/Excel 导入/后台种子）共用同一过滤入口。默认开启（`filterByWatched !== false`），测试种子可显式关。**回显不静默**：insert 返回 `filtered`（条数）+ `filteredAccounts`（账号→行数名单）；邮件链路聚合为 `totalFiltered` + `filteredAccounts`；前端拉取/导入提示语带「关注账号过滤 N 条（清单外 M 个账号）」。**读视图过滤（方案 1，12-12 拍板）**：`watchedScopeFilter` 统一给四个读通道（列表/统计/详情/导出行）加 `user_name IN (三组并集)`——存量清单外行保留在库但全站不可见（列表/stats/提醒邮件/导出/详情深链同口径），清单加回账号即恢复显示（可逆）；清单全空不滤（防全隐）。写拦新入库、读拦存量——两侧同一 watched 真源。
 
@@ -151,7 +151,7 @@ ignored/cleaned/uncleanable ──(admin reset)──▶ pending   [仅此回边
 
 ```
 page-card
- ├─ 页头：标题 + 最新数据时间（MAX pushed_at）+ [手动拉取] [导入(备用)] [关注的账号] [IMAP配置] 
+ ├─ 页头：标题 + 双时间（最近拉取 / 最近新增记录）+ [手动拉取] [补拉前一天] [导入(备用)] [关注的账号] [IMAP配置] [产品映射]
  ├─ 产品 Tabs：虚拟私有云 | 弹性公网IP | 云组网 | 其他   [映射驱动]
  ├─ 统计卡片×5：总数/不予处理/待处理/已清理/无法清理（点击→状态筛选联动）
  └─ 列表（page-card 内白底工具条形态，非 page-sticky-chrome）

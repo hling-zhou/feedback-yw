@@ -1070,7 +1070,7 @@ export function normalizeDirtyDataDate(v) {
   return isNaN(d.getTime()) ? '' : localDateStr(d)
 }
 
-/** "最新数据时间"（MAX pushed_at，精确到秒展示）。 */
+/** 页头「最近新增记录」时间（MAX pushed_at，精确到秒展示）——只在新记录入库时变化；页头另一项「最近拉取」取自拉取状态 meta（12-17）。 */
 export function readDirtyLatestPushedAt() {
   const row = getDb().prepare(`SELECT MAX(pushed_at) AS latest FROM competitor_dirty_records`).get()
   return row && row.latest ? String(row.latest) : ''

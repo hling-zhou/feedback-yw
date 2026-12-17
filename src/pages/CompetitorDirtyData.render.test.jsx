@@ -413,6 +413,20 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(src).toContain('if (data?.totalRecurring > 0) message.warning(base, 8)')
     expect(src).toContain('if (data?.recurring > 0) message.warning(importMsg, 8)')
   })
+
+  it('页头双时间源码契约（12-17 拍板）：最近拉取 + 最近新增记录并列，旧文案「最新数据时间」不得回潮', () => {
+    // 旧口径「最新数据时间」= MAX(pushed_at)，只在新记录入库时变化 → 「拉取正常但无新增」被误读为「数据停在几天前」
+    expect(src).not.toContain('最新数据时间：')
+    // 接口透出 lastFetchAt / lastFetchResult，页面在 stats 同批请求里接住
+    expect(src).toContain('setLastFetch(data?.lastFetchAt ? { at: data.lastFetchAt, result: data?.lastFetchResult || \'\' } : null)')
+    // 页头两项并列：「最近拉取」在前（状态为空时显式占位 —），「最近新增记录」在后
+    expect(src).toContain("'最近拉取：— · '")
+    expect(src).toContain("最近新增记录：{latestPushedAt ? formatLocalDateTimeSec(latestPushedAt) || latestPushedAt : '—'}")
+    // 「部分邮件处理失败」须随拉取时间一并显示，否则时间照常更新会被误读为一切正常
+    expect(src).toContain("lastFetch.result === 'partial' ? '（上次结果：部分邮件处理失败）' : ''")
+    // 有拉取记录但还没有任何记录时，页头不能退回「暂无数据」而吞掉拉取时间
+    expect(src).toContain('{latestPushedAt || lastFetch?.at')
+  })
 })
 
 describe('buildProductTabs（产品 tab 清单由服务端映射表驱动）', () => {

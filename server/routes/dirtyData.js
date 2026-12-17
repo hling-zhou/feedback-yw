@@ -86,7 +86,16 @@ export function registerDirtyDataRoutes(app) {
 
   app.get('/api/dirty-data/stats', { preHandler: requirePermission('view') }, async () => {
     const stats = buildDirtyStats()
-    return { stats, latestPushedAt: readDirtyLatestPushedAt() }
+    // 页头双时间（12-17 拍板）：latestPushedAt = 最近新增记录入库时间（MAX pushed_at，只在新记录入库时变化）；
+    // lastFetchAt = 最近一次拉取完成时间（取自拉取状态 meta，与新增条数无关——全部重复/全部被过滤也会更新）。
+    // 两者并列展示：「拉取正常但无新增」一眼可辨，不再被误读为「数据停在几天前」。
+    const ingestionState = readDirtyIngestionState()
+    return {
+      stats,
+      latestPushedAt: readDirtyLatestPushedAt(),
+      lastFetchAt: ingestionState?.lastFetchAt || '',
+      lastFetchResult: ingestionState?.lastResult || '',
+    }
   })
 
   // ============================================================ 导出 xlsx（12-10 拍板 a：产品 tab 全量；view 即可导）
