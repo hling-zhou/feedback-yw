@@ -490,6 +490,53 @@ describe.skipIf(!sqliteAvailable)('竞对保障数据不一致清理 路由守�
     expect(audit.c).toBe(1)
   })
 
+  it('⑰ type-product-map（12-17）：默认形态不变 / withUnmapped 只列清单内未映射类型 / 空名与近似重名 400 且不落库', async () => {
+    // 自带数据与映射表恢复——不依赖前面用例（上一条用例已清空整表），也不污染映射表
+    const originalMap = repo.readDirtyTypeProductMap()
+    repo.saveDirtyWatchedAccounts({ high: ['map_in'], medium: [], low: [] })
+    repo.insertDirtyRecords([
+      makeInput({ resid: 'map-u1', userName: 'map_in', mainType: 'new_type_in' }),
+      makeInput({ resid: 'map-u2', userName: 'map_in', mainType: 'new_type_in' }),
+      makeInput({ resid: 'map-u3', userName: 'map_out', mainType: 'new_type_out' }),
+    ], { filterByWatched: false })
+    try {
+      // ① 默认形态：{ 类型: 产品 }，不带包裹结构（向后兼容——形态变化会波及全部读方）
+      const plain = await app.inject({ method: 'GET', url: '/api/dirty-data/type-product-map', headers: auth(viewerToken) })
+      expect(plain.statusCode).toBe(200)
+      expect(plain.json()).toEqual(originalMap)
+      expect(plain.json()).not.toHaveProperty('map')
+
+      // ② withUnmapped：只列清单内账号的类型（map_out 不在关注账号清单内，不应出现）
+      const wrapped = await app.inject({ method: 'GET', url: '/api/dirty-data/type-product-map?withUnmapped=1', headers: auth(viewerToken) })
+      expect(wrapped.statusCode).toBe(200)
+      const body = wrapped.json()
+      expect(body.map).toEqual(originalMap)
+      expect(body.unmappedTypes).toEqual([{ type: 'new_type_in', count: 2 }])
+
+      // ③ 空产品名 → 400
+      const empty = await app.inject({
+        method: 'POST', url: '/api/dirty-data/type-product-map', headers: auth(editorToken),
+        payload: { 网络: '虚拟私有云', new_type_in: '   ' },
+      })
+      expect(empty.statusCode).toBe(400)
+      expect(empty.json().error).toContain('new_type_in')
+
+      // ④ 仅大小写不同的重复产品名 → 400（否则裂成两个 tab）
+      const dup = await app.inject({
+        method: 'POST', url: '/api/dirty-data/type-product-map', headers: auth(editorToken),
+        payload: { 网络: '虚拟私有云', new_type_in: '虚拟私有云', 专线: '虚拟私有云 ' },
+      })
+      expect(dup.statusCode).toBe(400)
+      expect(dup.json().error).toContain('产品名重复')
+
+      // ③④ 均未落库：读回仍等于原映射表
+      expect(repo.readDirtyTypeProductMap()).toEqual(originalMap)
+    } finally {
+      repo.saveDirtyTypeProductMap(originalMap)
+      repo.saveDirtyWatchedAccounts({ high: ['route_h', 'csb_zhuanxiang_test_yuyun2'], medium: [], low: ['route_x'] })
+    }
+  })
+
   it('⑱ 确认已清理（12-17 拍板 D2）：editRecord 可清复现标签且状态不变；无标签 409；viewer 403；审计落库；?recurring=1 筛选', async () => {
     // 读视图关注账号过滤：route_x 必须在清单内（finally 已恢复，此处显式保证）
     repo.saveDirtyWatchedAccounts({ high: ['route_h'], medium: [], low: ['route_x'] })

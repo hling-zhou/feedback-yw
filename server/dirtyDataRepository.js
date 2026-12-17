@@ -226,6 +226,67 @@ export function saveDirtyTypeProductMap(map) {
 }
 
 /**
+ * 产品名规范化键（12-17）：查重与空白判定用，不是存储值——存储保留用户原样写法。
+ * 规则 = 去首尾空白 + 转小写（中文名不受影响；防「弹性公网IP / 弹性公网ip」裂成两个 tab）。
+ * 前端查重必须与此同规则（页面弹窗保存前预检），单一真源在本函数。
+ * @param {unknown} name
+ */
+export function dirtyProductNameKey(name) {
+  return String(name ?? '').trim().toLowerCase()
+}
+
+/**
+ * 映射表写入前校验（防缺陷规则 26：接受自由文本的端点，服务端必须有校验）。
+ * 返回违规说明数组；空数组 = 通过。不修改入参。
+ *  - 产品名去空白后不得为空；
+ *  - 产品名规范化后不得重复（仅大小写/首尾空白不同的两个名字会被判为同一产品）。
+ * @param {Record<string, string>} map
+ * @returns {string[]}
+ */
+export function validateDirtyTypeProductMap(map) {
+  const errors = []
+  const seen = new Map()
+  for (const [type, product] of Object.entries(map)) {
+    const trimmed = String(product ?? '').trim()
+    if (!trimmed) {
+      errors.push(`资源类型「${type}」的产品名不能为空`)
+      continue
+    }
+    const key = dirtyProductNameKey(trimmed)
+    const first = seen.get(key)
+    if (first === undefined) {
+      seen.set(key, type)
+    } else if (first !== type) {
+      errors.push(`产品名重复：「${type}」与「${first}」的产品名「${trimmed}」与「${map[first]}」只差大小写或首尾空白，请统一写法`)
+    }
+  }
+  return errors
+}
+
+/**
+ * 实际数据里出现过、但映射表里没有的 main_type（供「产品映射」弹窗列出待归类项）。
+ * 与列表同口径：只统计清单内（关注账号范围内）的记录，清单外账号的类型不提示——
+ * 否则用户按提示归类后在「其他」tab 仍看不到对应记录。按出现条数降序。
+ * @returns {{ type: string, count: number }[]}
+ */
+export function listUnmappedDirtyTypes() {
+  const db = getDb()
+  const map = readDirtyTypeProductMap()
+  const scope = watchedScopeFilter(readDirtyWatchedAccounts())
+  const rows = db.prepare(
+    `SELECT main_type, COUNT(*) AS cnt FROM competitor_dirty_records${scope ? ' WHERE ' + scope.sql : ''} GROUP BY main_type`,
+  ).all(...(scope ? scope.params : []))
+  const out = []
+  for (const r of rows) {
+    const type = norm(r.main_type)
+    if (!type || map[type]) continue
+    out.push({ type, count: Number(r.cnt) || 0 })
+  }
+  out.sort((a, b) => b.count - a.count)
+  return out
+}
+
+/**
  * main_type → 产品；未映射进"其他"兜底 tab（不静默丢）。
  * @param {string} mainType
  * @param {Record<string, string>} map

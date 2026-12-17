@@ -12,8 +12,13 @@ import { fileURLToPath } from 'node:url'
  * renderToStaticMarkup 不跑 useEffect——数据态断言走源码契约（先例 ApiPatrolDiagnosisGaps.render.test）。
  */
 
+// 可切换的权限态：默认全部允许（现有用例行为不变）；权限相关用例可临时改为 false 再恢复
+const authState = vi.hoisted(() => ({ allowAll: true }))
 vi.mock('../context/AuthContext.jsx', () => ({
-  useAuth: () => ({ can: () => true, user: { id: 'u1', role: 'admin', username: 'tester' } }),
+  useAuth: () => ({
+    can: () => authState.allowAll,
+    user: { id: 'u1', role: authState.allowAll ? 'admin' : 'viewer', username: 'tester' },
+  }),
 }))
 vi.mock('../hooks/useAppMessage.js', () => ({
   useAppMessage: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
@@ -309,6 +314,42 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     expect(src).toContain('已入库的清单外记录不再显示，加回清单即恢复')
   })
 
+  it('源码契约⑰产品映射（12-17）：按钮受 manageTags 门控——无权限用户真渲染时不出现「产品映射」', () => {
+    // 真渲染一个无权限用户（can 恒 false），直接断言页面 HTML：比断言源码字符串更可靠
+    const withPermission = renderToStaticMarkup(React.createElement(Content))
+    expect(withPermission).toContain('产品映射')
+    authState.allowAll = false
+    try {
+      const withoutPermission = renderToStaticMarkup(React.createElement(Content))
+      expect(withoutPermission).not.toContain('产品映射')
+      // 同款门控的「关注的账号」一并不出现（证明权限替身生效，而非渲染本身出了问题）
+      expect(withoutPermission).not.toContain('关注的账号')
+      // 产品 tab 对所有能进入页面的人可见（读权限即可，不受配置权限影响）
+      expect(withoutPermission).toContain('虚拟私有云')
+      expect(withoutPermission).toContain('其他（未映射类型）')
+    } finally {
+      authState.allowAll = true
+    }
+    // tab 清单单源：由 buildProductTabs(typeProductMap) 派生，旧的写死常量不得回潮
+    expect(src).toContain('items={productTabs.map((p) => ({')
+    expect(src).not.toContain('const PRODUCT_TABS = ')
+  })
+
+  it('源码契约⑱产品映射保存链路（12-17）：读 withUnmapped → 草稿 → POST 整表 → 回写 typeProductMap 并刷新', () => {
+    const block = src.slice(src.indexOf('const openMap = async'), src.indexOf('const openImap = async'))
+    expect(block.length).toBeGreaterThan(200)
+    // 打开：带 withUnmapped=1 读取（获取实际出现但未归类的类型）
+    expect(block).toContain("apiFetch('/api/dirty-data/type-product-map?withUnmapped=1')")
+    expect(block).toContain('unmapped: true')
+    // 保存：前端预检与服务端同规则（去首尾空白 + 转小写）
+    expect(block).toContain('productNameKey(productName)')
+    expect(block).toContain('只差大小写或首尾空白')
+    // 保存：POST 整表 → 用服务端返回值回写 → 刷新列表与统计
+    expect(block).toContain("apiFetch('/api/dirty-data/type-product-map', { method: 'POST'")
+    expect(block).toContain('setTypeProductMap(saved)')
+    expect(block).toContain('refreshAll()')
+  })
+
   it('复现警示真渲染（12-17 拍板）：recurring=1 → 红色「复现」Tag；recurring=0/缺省 → 不渲染（标签与状态正交）', () => {
     const { renderRecurringTag } = /** @type {any} */ (contentModule)
     expect(typeof renderRecurringTag).toBe('function')
@@ -365,5 +406,33 @@ describe('CompetitorDirtyData 竞对·数据不一致清理', () => {
     // 拉取/导入有复现时升格为 warning 提醒（8 秒）
     expect(src).toContain('if (data?.totalRecurring > 0) message.warning(base, 8)')
     expect(src).toContain('if (data?.recurring > 0) message.warning(importMsg, 8)')
+  })
+})
+
+describe('buildProductTabs（产品 tab 清单由服务端映射表驱动）', () => {
+  const { buildProductTabs } = /** @type {any} */ (contentModule)
+  it('映射表未加载/为空 → 回退默认三产品 + 其他（不得退化成只剩「其他」）', () => {
+    const fallback = ['虚拟私有云', '弹性公网IP', '云组网', '其他']
+    expect(buildProductTabs(null)).toEqual(fallback)
+    expect(buildProductTabs(undefined)).toEqual(fallback)
+    expect(buildProductTabs({})).toEqual(fallback)
+    // 产品名全是空白 = 无有效产品，同样回退
+    expect(buildProductTabs({ a: '  ', b: '' })).toEqual(fallback)
+  })
+
+  it('既有三产品保持固定顺序；新产品按首次出现追加；「其他」恒在最后', () => {
+    expect(buildProductTabs({ 专线: '云组网', 安全组: '虚拟私有云', 共享带宽: '弹性公网IP' }))
+      .toEqual(['虚拟私有云', '弹性公网IP', '云组网', '其他'])
+    expect(buildProductTabs({ 安全组: '虚拟私有云', 云盘: '云主机', 专线: '云组网' }))
+      .toEqual(['虚拟私有云', '云组网', '云主机', '其他'])
+    // 多个新产品：按映射表里首次出现的顺序
+    expect(buildProductTabs({ a: '新产品乙', b: '新产品甲' }))
+      .toEqual(['新产品乙', '新产品甲', '其他'])
+  })
+
+  it('产品在映射表里消失 → tab 随之消失（不保留空壳 tab）；首尾空白自动去除', () => {
+    expect(buildProductTabs({ 安全组: '虚拟私有云', 共享带宽: '弹性公网IP' }))
+      .toEqual(['虚拟私有云', '弹性公网IP', '其他'])
+    expect(buildProductTabs({ a: ' 云主机 ' })).toEqual(['云主机', '其他'])
   })
 })

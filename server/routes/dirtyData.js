@@ -22,6 +22,7 @@ import {
   getDirtyRecord,
   listDirtyRecords,
   listDirtyExportRows,
+  listUnmappedDirtyTypes,
   markDirtyRecordAssess,
   markDirtyRecordStatus,
   readDirtyEmailConfig,
@@ -34,6 +35,7 @@ import {
   saveDirtyReportConfig,
   saveDirtyTypeProductMap,
   saveDirtyWatchedAccounts,
+  validateDirtyTypeProductMap,
 } from '../dirtyDataRepository.js'
 import {
   readDirtyIngestionState,
@@ -315,17 +317,27 @@ export function registerDirtyDataRoutes(app) {
   })
 
   // ============================================================ 类型→产品映射（manageTags）
-  app.get('/api/dirty-data/type-product-map', { preHandler: requirePermission('view') }, async () => {
-    return readDirtyTypeProductMap()
+  // 读：默认返回 { 类型: 产品 } 原形态（向后兼容）；带 ?withUnmapped=1 时返回
+  // { map, unmappedTypes:[{type,count}] }，供「产品映射」弹窗列出实际出现但未归类的类型。
+  // 不直接往原对象里加字段——字段名会被当成一个"类型"，且与 readDirtyTypeProductMap 的返回形态混用。
+  app.get('/api/dirty-data/type-product-map', { preHandler: requirePermission('view') }, async (request) => {
+    const query = /** @type {{ withUnmapped?: string }} */ (request.query || {})
+    if (query.withUnmapped !== '1') return readDirtyTypeProductMap()
+    return { map: readDirtyTypeProductMap(), unmappedTypes: listUnmappedDirtyTypes() }
   })
 
-  app.post('/api/dirty-data/type-product-map', { preHandler: requirePermission('manageTags') }, async (request) => {
+  app.post('/api/dirty-data/type-product-map', { preHandler: requirePermission('manageTags') }, async (request, reply) => {
     const body = /** @type {Record<string, string>} */ (request.body || {})
     // 过滤掉版本类保留键（meta 存储自带 version/updatedAt，读取端已剥）
     const clean = {}
     for (const [k, v] of Object.entries(body)) {
       if (k === 'version' || k === 'updatedAt') continue
       if (typeof v === 'string') clean[k] = v
+    }
+    // 服务端校验（规则 26）：空产品名 / 仅大小写或首尾空白不同的重复产品名 → 400
+    const errors = validateDirtyTypeProductMap(clean)
+    if (errors.length > 0) {
+      return reply.code(400).send({ error: errors.join('；') })
     }
     saveDirtyTypeProductMap(clean)
     logAuditFromRequest(request, 'competitor_dirty.type_product_map_update', { entries: Object.keys(clean).length })

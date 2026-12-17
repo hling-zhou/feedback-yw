@@ -106,8 +106,28 @@ const UNDERLAY_KEYS = UNDERLAYS.map((u) => u.key)
 const UNDERLAY_LABELS = Object.fromEntries(UNDERLAYS.map((u) => [u.key, u.label]))
 const UNDERLAY_AZ = { neutron_bell: 'neutron_az_bell', neutron_ruijie: 'neutron_az_ruijie', neutron_tianchi: 'neutron_az_tianchi' }
 
-/** 产品 tab 顺序（映射驱动 + 其他兜底）。 */
-const PRODUCT_TABS = ['虚拟私有云', '弹性公网IP', '云组网', '其他']
+/**
+ * 产品 tab 清单（12-17：由服务端映射表驱动，替代原写死的 4 项）。
+ * 顺序 = 既有三产品的固定顺序在前（保持使用习惯）→ 映射表里新出现的产品按首次出现追加 → 「其他」兜底恒在最后。
+ * 映射表为空（接口未返回/失败）时回退到默认三产品，保证 tab 栏不为空。
+ * @param {Record<string, string> | null | undefined} typeProductMap 服务端 { 资源类型: 产品 }
+ */
+const DEFAULT_PRODUCT_ORDER = ['虚拟私有云', '弹性公网IP', '云组网']
+export function buildProductTabs(typeProductMap) {
+  const present = new Set(Object.values(typeProductMap || {}).map((p) => String(p ?? '').trim()).filter(Boolean))
+  // 映射表为空（接口未返回 / 请求失败 / 尚未加载）→ 默认三产品，保证 tab 栏不退化成只剩「其他」
+  if (present.size === 0) return [...DEFAULT_PRODUCT_ORDER, '其他']
+  const ordered = DEFAULT_PRODUCT_ORDER.filter((p) => present.has(p))
+  for (const product of present) {
+    if (!ordered.includes(product)) ordered.push(product)
+  }
+  return [...ordered, '其他']
+}
+
+/** 产品名查重键——必须与服务端 dirtyProductNameKey 同规则（去首尾空白 + 转小写）。 */
+function productNameKey(name) {
+  return String(name ?? '').trim().toLowerCase()
+}
 
 /**
  * 状态明细显示规则（12-09 全量实证 234 行 × 21 底层后定稿）——Tooltip 展示真源。
@@ -401,6 +421,12 @@ export default function CompetitorDirtyDataContent() {
   const [reportForm] = Form.useForm()
   const [mailGroups, setMailGroups] = useState([])
   const [mailChannels, setMailChannels] = useState([])
+  // 类型→产品映射（12-17：tab 随服务端映射表变化；弹窗态 = 编辑中的草稿，保存成功才提交）
+  const [typeProductMap, setTypeProductMap] = useState(/** @type {Record<string, string> | null} */ (null))
+  const [mapOpen, setMapOpen] = useState(false)
+  const [mapSaving, setMapSaving] = useState(false)
+  /** 弹窗草稿行：type=资源类型；product=归属产品（空串=尚未选择）；unmapped=来自清单数据里未归类的类型（类型名不可改） */
+  const [mapDraft, setMapDraft] = useState(/** @type {Array<{ type: string, product: string, unmapped: boolean }>} */ ([]))
 
   const loadList = useCallback(async () => {
     setLoading(true)
@@ -425,9 +451,15 @@ export default function CompetitorDirtyDataContent() {
 
   const loadStats = useCallback(async () => {
     try {
-      const data = await apiFetch('/api/dirty-data/stats')
+      // stats 与映射表同批拉取：tab 清单与 tab 上的计数必须出自同一份服务端映射表
+      const [data, map] = await Promise.all([
+        apiFetch('/api/dirty-data/stats'),
+        apiFetch('/api/dirty-data/type-product-map').catch(() => null),
+      ])
       setStats(data?.stats || null)
       setLatestPushedAt(data?.latestPushedAt || '')
+      // 映射表拉取失败保持 null → buildProductTabs 回退默认三产品，tab 栏不空
+      if (map && typeof map === 'object') setTypeProductMap(map)
     } catch {
       // stats 失败不阻塞列表（卡片显示 —）
     }
@@ -435,6 +467,18 @@ export default function CompetitorDirtyDataContent() {
 
   useEffect(() => { loadList() }, [loadList])
   useEffect(() => { loadStats() }, [loadStats])
+
+  // 产品 tab 清单（映射表驱动）
+  const productTabs = useMemo(() => buildProductTabs(typeProductMap), [typeProductMap])
+
+  // 当前选中的产品在映射表变化后不存在了（例：该产品下最后一个类型被改走）→ 自动切回首个 tab，
+  // 否则 tab 栏无高亮项而列表仍按已消失的产品筛选（恒空，用户无法理解）
+  useEffect(() => {
+    if (productTabs.length > 1 && !productTabs.includes(product)) {
+      setProduct(productTabs[0])
+      setPage(1)
+    }
+  }, [productTabs, product])
 
   const refreshAll = () => { loadList(); loadStats() }
 
@@ -685,6 +729,74 @@ export default function CompetitorDirtyDataContent() {
 
   const removeWatched = (group, name) => {
     setWatched((prev) => ({ ...prev, [group]: prev[group].filter((n) => n !== name) }))
+  }
+
+  // ============================================================ 产品映射弹窗（12-17：tab 随服务端映射表变化）
+  const openMap = async () => {
+    try {
+      // withUnmapped=1：附带实际数据里出现但尚未归类的类型，标为「未映射」提示用户归类
+      const data = await apiFetch('/api/dirty-data/type-product-map?withUnmapped=1')
+      const map = data?.map && typeof data.map === 'object' ? data.map : {}
+      const unmapped = Array.isArray(data?.unmappedTypes) ? data.unmappedTypes : []
+      const existing = new Set(Object.keys(map))
+      setMapDraft([
+        ...Object.entries(map).map(([type, productOf]) => ({ type, product: String(productOf ?? ''), unmapped: false })),
+        ...unmapped.filter((u) => !existing.has(u.type)).map((u) => ({ type: u.type, product: '', unmapped: true })),
+      ])
+      setMapOpen(true)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载产品映射失败')
+    }
+  }
+
+  const updateMapDraft = (index, patch) => {
+    setMapDraft((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)))
+  }
+
+  const addMapDraftRow = () => {
+    setMapDraft((prev) => [...prev, { type: '', product: '', unmapped: false }])
+  }
+
+  const removeMapDraftRow = (index) => {
+    setMapDraft((prev) => prev.filter((_, i) => i !== index))
+  }
+
+  const doSaveMap = async () => {
+    // 前端预检（与服务端 validateDirtyTypeProductMap 同规则；服务端仍会兜底再校验一次）
+    const nextMap = {}
+    const errors = []
+    const seen = new Map()
+    for (const row of mapDraft) {
+      const type = String(row.type ?? '').trim()
+      if (!type && !String(row.product ?? '').trim()) continue // 整行空白 = 用户没填，忽略
+      if (!type) { errors.push('有一行缺少资源类型'); continue }
+      if (nextMap[type] !== undefined) { errors.push(`资源类型「${type}」重复出现`); continue }
+      const productName = String(row.product ?? '').trim()
+      if (!productName) { errors.push(`资源类型「${type}」还没有选择产品`); continue }
+      const key = productNameKey(productName)
+      if (seen.has(key) && seen.get(key) !== productName) {
+        errors.push(`产品名「${productName}」与「${seen.get(key)}」只差大小写或首尾空白，请统一写法`)
+        continue
+      }
+      seen.set(key, productName)
+      nextMap[type] = productName
+    }
+    if (errors.length > 0) {
+      message.warning(errors[0])
+      return
+    }
+    setMapSaving(true)
+    try {
+      const saved = await apiFetch('/api/dirty-data/type-product-map', { method: 'POST', body: JSON.stringify(nextMap) })
+      if (saved && typeof saved === 'object') setTypeProductMap(saved)
+      setMapOpen(false)
+      message.success('产品映射已保存，产品分类即时生效')
+      refreshAll()
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存产品映射失败')
+    } finally {
+      setMapSaving(false)
+    }
   }
 
   // ============================================================ IMAP 配置弹窗
@@ -946,6 +1058,7 @@ export default function CompetitorDirtyDataContent() {
             )}
             {isAdmin && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>导入(备用)</Button>}
             {canManage && <Button onClick={openWatched}>关注的账号</Button>}
+            {canManage && <Button onClick={openMap}>产品映射</Button>}
             {canManage && <Button onClick={openImap}>IMAP 配置</Button>}
             {canManage && <Button onClick={openReport}>提醒设置</Button>}
             {isAdmin && (
@@ -963,12 +1076,12 @@ export default function CompetitorDirtyDataContent() {
           </Space>
         </div>
 
-        {/* 产品 Tabs（映射驱动 + 其他兜底） */}
+        {/* 产品 Tabs（12-17：清单由服务端映射表驱动 + 其他兜底） */}
         <Tabs
           className="!mt-2"
           activeKey={product}
           onChange={(key) => { setProduct(key); setPage(1); setStatus('') }}
-          items={PRODUCT_TABS.map((p) => ({
+          items={productTabs.map((p) => ({
             key: p,
             label: p === '其他'
               ? '其他（未映射类型）'
@@ -1238,6 +1351,72 @@ export default function CompetitorDirtyDataContent() {
             </div>
           ))}
           <div className="text-xs text-ink-400">判定优先级：高 &gt; 中 &gt; 低；同账号多组出现取更高（保存前请删除原组）。</div>
+        </div>
+      </Modal>
+
+      {/* 产品映射弹窗（12-17：资源类型 → 产品；保存后产品分类即时生效） */}
+      <Modal
+        open={mapOpen}
+        title="产品映射（资源类型归属哪个产品）"
+        width={720}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={mapSaving}
+        onOk={doSaveMap}
+        onCancel={() => setMapOpen(false)}
+      >
+        <div className="!mt-2 space-y-3">
+          <p className="text-xs text-ink-400">
+            清单里的每条记录按「资源类型」归到对应产品的页签下；没有归类的类型显示在「其他」页签里。
+            修改后立即生效，记录本身不会被删除。
+          </p>
+          <div className="max-h-[52vh] space-y-2 overflow-y-auto pr-1">
+            {mapDraft.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无映射，请点击下方「新增一行」" />}
+            {mapDraft.map((row, index) => {
+              // 选项 = 草稿里已出现的产品名（可选现有，也可输入新产品名）
+              const options = [...new Set(mapDraft.map((r) => String(r.product ?? '').trim()).filter(Boolean))]
+                .map((name) => ({ value: name, label: name }))
+              return (
+                <div key={index} className="flex items-center gap-2">
+                  <Tag color={row.unmapped ? 'warning' : 'default'} className="!m-0 shrink-0">
+                    {row.unmapped ? '未映射' : '已映射'}
+                  </Tag>
+                  <Input
+                    style={{ width: 200 }}
+                    placeholder="资源类型"
+                    value={row.type}
+                    disabled={row.unmapped}
+                    onChange={(e) => updateMapDraft(index, { type: e.target.value })}
+                  />
+                  <span className="shrink-0 text-xs text-ink-400">归入</span>
+                  <Select
+                    style={{ flex: 1, minWidth: 0 }}
+                    showSearch
+                    allowClear={false}
+                    mode="tags"
+                    maxCount={1}
+                    placeholder="选择或输入产品名"
+                    value={row.product ? [row.product] : []}
+                    options={options}
+                    onChange={(value) => updateMapDraft(index, { product: Array.isArray(value) ? String(value[0] ?? '') : String(value ?? '') })}
+                  />
+                  <Popconfirm
+                    title={row.unmapped ? `移除「${row.type}」这一行？` : `删除「${row.type}」的映射？`}
+                    description={row.unmapped ? undefined : '删除后，这个类型的记录会移到「其他」页签。'}
+                    okText="删除"
+                    cancelText="取消"
+                    onConfirm={() => removeMapDraftRow(index)}
+                  >
+                    <Button danger type="text" size="small">删除</Button>
+                  </Popconfirm>
+                </div>
+              )
+            })}
+          </div>
+          <div className="flex items-center justify-between">
+            <Button type="dashed" size="small" onClick={addMapDraftRow}>新增一行</Button>
+            <span className="text-xs text-ink-400">标「未映射」的类型是清单数据里实际出现、但还没有归类的。</span>
+          </div>
         </div>
       </Modal>
 
