@@ -7,8 +7,9 @@ import {
 } from '../../lib/observationClient.js'
 import {
   OBSERVATION_SUMMARY_MAX_LENGTH,
+  validateObservationKeywords,
+  formatObservationLastSeen,
 } from '../../domain/observationIssue.js'
-import { formatLocalDate } from '../../lib/dateTimeDisplay.js'
 
 /**
  * 预填草稿：三入口各自拼接规则（DESIGN §5.1）。
@@ -58,7 +59,7 @@ export default function ObservationAttachModal({
 }) {
   const [mode, setMode] = useState('create')
   const [summary, setSummary] = useState('')
-  const [keywords, setKeywords] = useState('')
+  const [keywords, setKeywords] = useState(/** @type {string[]} */ ([]))
   const [selectedIssueId, setSelectedIssueId] = useState(null)
   const [issueOptions, setIssueOptions] = useState([])
   const [searching, setSearching] = useState(false)
@@ -81,7 +82,7 @@ export default function ObservationAttachModal({
     if (!visible) return
     setMode('create')
     setSummary(draft)
-    setKeywords('')
+    setKeywords([])
     setSelectedIssueId(null)
     setIssueOptions([])
   }
@@ -99,7 +100,7 @@ export default function ObservationAttachModal({
       setIssueOptions(
         result.issues.map((issue) => ({
           value: issue.id,
-          label: `${issue.title} · ${issue.occurrenceCount} 次 · 最近 ${formatLocalDate(issue.lastSeenAt) || '—'}`,
+          label: `${issue.title} · ${issue.occurrenceCount} 次 · 最近 ${formatObservationLastSeen(issue.lastSeenAt) || '—'}`,
           issue,
         })),
       )
@@ -121,6 +122,14 @@ export default function ObservationAttachModal({
         messageApi.warning('记录缺少产品信息，无法新建留观问题')
         return
       }
+      // 本弹窗字段是受控 state（Form.Item 无 name），rules 不会触发——校验在此手动调
+      const keywordList = keywords.map((k) => String(k || '').trim()).filter(Boolean)
+      try {
+        await validateObservationKeywords(null, keywordList)
+      } catch (err) {
+        messageApi.warning(err instanceof Error ? err.message : '关键词不合法')
+        return
+      }
       setSubmitting(true)
       try {
         await createObservationIssue({
@@ -128,11 +137,8 @@ export default function ObservationAttachModal({
           productName,
           title: trimmed.slice(0, OBSERVATION_SUMMARY_MAX_LENGTH),
           summary: trimmed.slice(0, OBSERVATION_SUMMARY_MAX_LENGTH),
-          keywords: keywords
-            .split(/[,，、\s]+/)
-            .map((k) => k.trim())
-            .filter(Boolean)
-            .slice(0, 20),
+          // Select mode="tags" 的值即 string[]，不再做分隔符拆分
+          keywords: keywordList,
           firstLink: recordId
             ? { recordId, recordDataSource, ticketId: ticketId || undefined }
             : undefined,
@@ -218,12 +224,16 @@ export default function ObservationAttachModal({
               placeholder="自动预填，可修改"
             />
           </Form.Item>
-          <Form.Item label="关键词（可选）" extra="逗号或顿号分隔，供自动召回使用">
-            <Input
+          <Form.Item label="关键词（可选）" extra="回车或逗号分隔添加；供自动召回与列表搜索使用">
+            <Select
+              mode="tags"
+              open={false}
+              tokenSeparators={[',', '，', '、']}
               value={keywords}
-              onChange={(e) => setKeywords(e.target.value)}
-              placeholder="如：退订、取消入口"
-              maxLength={200}
+              onChange={(v) => setKeywords(v || [])}
+              placeholder="输入后回车添加，如：退订、取消入口"
+              suffixIcon={null}
+              className="w-full"
             />
           </Form.Item>
         </Form>

@@ -13,7 +13,6 @@ import {
 } from 'antd'
 import { ACTION_ITEM_DRAWER_WIDTH } from '../../constants/appLayout.js'
 import { DATA_SOURCE_LABELS } from '../../domain/enums.js'
-import { formatLocalDate } from '../../lib/dateTimeDisplay.js'
 import {
   TICKET_TODO_PROCESS_MODE,
   TICKET_TODO_PROCESS_NOTE_MAX_LENGTH,
@@ -36,6 +35,7 @@ import LinkedTicketsInlineList from './LinkedTicketsInlineList.jsx'
 import TicketTodoStatusTag from '../tags/TicketTodoStatusTag.jsx'
 import {
   OBSERVATION_SUMMARY_MAX_LENGTH,
+  formatObservationLastSeen,
 } from '../../domain/observationIssue.js'
 import {
   listObservationIssues,
@@ -68,6 +68,7 @@ import { userOptionFilterOption } from '../../lib/userSelectOptions.js'
  *   processNote: string
  *   markProcessed: boolean
  *   observationSummary?: string
+ *   observationKeywords?: string[]
  *   observationIssueId?: string
  *   observationCreateNew?: boolean
  * }) => void | Promise<void>} props.onSave
@@ -104,6 +105,8 @@ export default function TicketTodoDrawer({
   const [markProcessed, setMarkProcessed] = useState(true)
   const [observationCreateNew, setObservationCreateNew] = useState(true)
   const [observationSummary, setObservationSummary] = useState('')
+  // 12-17：转留观新建补关键词输入（此前该入口无关键词，与纳入观察/详情侧滑对齐）
+  const [observationKeywords, setObservationKeywords] = useState(/** @type {string[]} */ ([]))
   const [observationIssueId, setObservationIssueId] = useState('')
   const [observationOptions, setObservationOptions] = useState(/** @type {{ value: string; label: string }[]} */ ([]))
   const [observationSearching, setObservationSearching] = useState(false)
@@ -119,6 +122,7 @@ export default function TicketTodoDrawer({
     setObservationIssueId('')
     setObservationOptions([])
     setObservationSummary((row.text || '').slice(0, OBSERVATION_SUMMARY_MAX_LENGTH))
+    setObservationKeywords([])
     const ticket = record
     const existingId = String(ticket?.actionId || '').trim()
     setActionId(existingId)
@@ -172,6 +176,7 @@ export default function TicketTodoDrawer({
       processNote,
       markProcessed,
       observationSummary,
+      observationKeywords,
       observationIssueId,
       observationCreateNew,
     })
@@ -299,6 +304,7 @@ export default function TicketTodoDrawer({
                           <Radio value="attach">关联已有</Radio>
                         </Radio.Group>
                         {observationCreateNew ? (
+                          <>
                           <Input.TextArea
                             rows={3}
                             placeholder="问题摘要（预填待办文本，可修改）"
@@ -308,6 +314,18 @@ export default function TicketTodoDrawer({
                             disabled={saving}
                             onChange={(event) => setObservationSummary(event.target.value)}
                           />
+                          <Select
+                            mode="tags"
+                            open={false}
+                            tokenSeparators={[',', '，', '、']}
+                            value={observationKeywords}
+                            disabled={saving}
+                            onChange={(v) => setObservationKeywords(v || [])}
+                            placeholder="关键词（可选）：输入后回车添加"
+                            suffixIcon={null}
+                            className="w-full"
+                          />
+                          </>
                         ) : (
                           <Select
                             showSearch
@@ -330,7 +348,7 @@ export default function TicketTodoDrawer({
                                   setObservationOptions(
                                     result.issues.map((issue) => ({
                                       value: issue.id,
-                                      label: `${issue.title} · ${issue.occurrenceCount} 次 · 最近 ${formatLocalDate(issue.lastSeenAt) || '—'}`,
+                                      label: `${issue.title} · ${issue.occurrenceCount} 次 · 最近 ${formatObservationLastSeen(issue.lastSeenAt) || '—'}`,
                                     })),
                                   )
                                 })

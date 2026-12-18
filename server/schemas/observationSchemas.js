@@ -1,6 +1,8 @@
 import { STRICT_OBJECT } from './common.js'
 import {
   OBSERVATION_ISSUE_STATUSES,
+  OBSERVATION_KEYWORDS_MAX_ITEMS,
+  OBSERVATION_KEYWORD_MAX_LENGTH,
   OBSERVATION_LINK_SOURCES,
   OBSERVATION_SUMMARY_MAX_LENGTH,
 } from '../../src/domain/observationIssue.js'
@@ -8,6 +10,13 @@ import {
 /** @typedef {import('json-schema').JSONSchema7} JSONSchema7 */
 
 const ISSUE_ID_PARAM = { type: 'string', minLength: 1, maxLength: 64 }
+
+/** keywords 字段 schema（create / patch / newIssue 三处共用；上限与前端表单校验同源） */
+const keywordsField = {
+  type: 'array',
+  maxItems: OBSERVATION_KEYWORDS_MAX_ITEMS,
+  items: { type: 'string', minLength: 1, maxLength: OBSERVATION_KEYWORD_MAX_LENGTH },
+}
 
 /** @type {JSONSchema7} */
 export const observationIssueIdParamsSchema = {
@@ -58,11 +67,7 @@ export const observationIssueCreateBodySchema = {
     productName: { type: 'string', minLength: 1, maxLength: 128 },
     title: titleField,
     summary: summaryField,
-    keywords: {
-      type: 'array',
-      maxItems: 20,
-      items: { type: 'string', minLength: 1, maxLength: 32 },
-    },
+    keywords: keywordsField,
     notes: { type: 'string', maxLength: 2000 },
     // 可选：创建时同时挂首条证据（confirmed）
     firstLink: {
@@ -89,11 +94,7 @@ export const observationIssuePatchBodySchema = {
     title: titleField,
     summary: summaryField,
     status: { type: 'string', enum: OBSERVATION_ISSUE_STATUSES },
-    keywords: {
-      type: 'array',
-      maxItems: 20,
-      items: { type: 'string', minLength: 1, maxLength: 32 },
-    },
+    keywords: keywordsField,
     notes: { type: 'string', maxLength: 2000 },
   },
 }
@@ -132,11 +133,7 @@ export const observationLinkReviewBodySchema = {
         summary: summaryField,
         productKey: { type: 'string', minLength: 1, maxLength: 128 },
         productName: { type: 'string', minLength: 1, maxLength: 128 },
-        keywords: {
-          type: 'array',
-          maxItems: 20,
-          items: { type: 'string', minLength: 1, maxLength: 32 },
-        },
+        keywords: keywordsField,
         notes: { type: 'string', maxLength: 2000 },
       },
     },

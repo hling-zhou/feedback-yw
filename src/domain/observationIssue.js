@@ -47,6 +47,8 @@ import { randomId } from '../lib/randomId.js'
  * @property {string} reviewedBy
  * @property {string} reviewedAt
  * @property {string} createdAt
+ * @property {string} [issueTitle] - 仅 listLinksByRecord 联查带回（抽屉显示用），其他查询无此字段
+ * @property {string} [issueSummary] - 仅 listLinksByRecord 联查带回，同上
  */
 
 /** @type {ObservationIssueStatus[]} */
@@ -101,6 +103,47 @@ export const OBSERVATION_MATCH_CONFIDENCE_LABELS = {
 
 /** 问题描述上限（设计定稿：100 字） */
 export const OBSERVATION_SUMMARY_MAX_LENGTH = 100
+
+/** 关键词数量上限（表单校验与 schema 同源） */
+export const OBSERVATION_KEYWORDS_MAX_ITEMS = 20
+
+/** 单个关键词长度上限（表单校验与 schema 同源） */
+export const OBSERVATION_KEYWORD_MAX_LENGTH = 32
+
+/**
+ * 关键词表单校验（Select mode="tags" 无内建长度限制，三个入口共用）。
+ * 上限与 observationSchemas 的 keywords 约束同源，避免前后端各写一套。
+ * 兼容 antd Form rules.validator 签名 (rule, value)；手动调用时 rule 传 null。
+ * @param {unknown} _rule - antd validator 的 rule 参数，不使用
+ * @param {string[] | undefined} value - 关键词数组
+ * @returns {Promise<void>}
+ */
+export async function validateObservationKeywords(_rule, value) {
+  const list = Array.isArray(value) ? value : []
+  if (list.length > OBSERVATION_KEYWORDS_MAX_ITEMS) {
+    throw new Error(`关键词最多 ${OBSERVATION_KEYWORDS_MAX_ITEMS} 个`)
+  }
+  const tooLong = list.find((k) => String(k || '').trim().length > OBSERVATION_KEYWORD_MAX_LENGTH)
+  if (tooLong) {
+    throw new Error(`单个关键词不能超过 ${OBSERVATION_KEYWORD_MAX_LENGTH} 字：「${tooLong.slice(0, 12)}…」`)
+  }
+}
+
+/**
+ * 「最近出现」展示：lastSeenAt 是关联记录的数据周期 'YYYY-MM'（2026-12-17 口径），
+ * 直接原样显示，不经 formatLocalDate——new Date('2026-07') 按 UTC 月初解析，
+ * 西时区会退到上个月末。兼容迁移前的 ISO 时刻（显示到日），避免旧数据空白。
+ * @param {string | null | undefined} lastSeenAt
+ * @returns {string} 形如 '2026-07'；空值返 ''
+ */
+export function formatObservationLastSeen(lastSeenAt) {
+  const v = String(lastSeenAt || '').trim()
+  if (!v) return ''
+  if (/^\d{4}-\d{2}$/.test(v)) return v
+  // 迁移前的 ISO 时刻兜底：取前 10 位日期（存量已由一次性迁移覆盖，此分支仅防御）
+  const m = /^(\d{4}-\d{2})-\d{2}/.exec(v)
+  return m ? m[1] : v
+}
 
 /** 依据标签 dedupe 键（UNIQUE(issue_id, record_id) 的应用层镜像，供校验提示） */
 export const OBSERVATION_LINK_DEDUPE_HINT = '同一条记录与同一留观问题只能有一条关联'

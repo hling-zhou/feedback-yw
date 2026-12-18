@@ -80,6 +80,29 @@ describe('ObservationTab structure', () => {
     expect(source).toContain("dataIndex: 'status'")
   })
 
+  it('list has keywords column after title with ellipsis tooltip (2026-12-17)', () => {
+    const titleIdx = source.indexOf("title: '问题标题'")
+    const keywordsIdx = source.indexOf("title: '关键词', key: 'keywords'")
+    expect(titleIdx).toBeGreaterThan(-1)
+    expect(keywordsIdx).toBeGreaterThan(titleIdx)
+    // 关键词列在「出现」列之前
+    expect(source.indexOf("title: '出现'")).toBeGreaterThan(keywordsIdx)
+    // 超出省略 + 悬停气泡：复用 Typography.Text ellipsis 先例
+    expect(source).toContain('ellipsis={{ tooltip: text }}')
+    // 搜索覆盖标题、描述与关键词（2026-12-18 用户确认口径，12-17 曾改为只搜关键词后撤回）
+    expect(source).toContain('placeholder="搜索问题标题、描述或关键词"')
+  })
+
+  it('detail drawer keywords use Select tags, not split-by-separator Input (2026-12-17)', () => {
+    // 旧形态禁回潮：关键词不再是字符串 Input + 正则拆分
+    expect(source).not.toContain("keywords.split(/[,，、")
+    expect(source).toContain('mode="tags"')
+    expect(source).toContain('keywords: [...(issue.payload?.keywords || [])]')
+    expect(source).toContain('validateObservationKeywords')
+    // 只读态渲染 Tag 列表
+    expect(source).toContain('<Tag key={kw} className="!m-0">{kw}</Tag>')
+  })
+
   it('two entries: expandable row + detail drawer', () => {
     expect(source).toContain('expandable=')
     expect(source).toContain('<AntDrawer')

@@ -546,20 +546,26 @@ describeRoutes('observation routes', () => {
   })
 
   it('deleting a promoted issue is rejected with 409 (2026-12-10 需求)', async () => {
-    // 用前一只已升级 issue（route-rec-promote-1 那只）
-    const list = await app.inject({
+    // 用前一只已升级 issue（route-rec-promote-1 那只）。
+    // 经记录反查关联取 issueId（与「lists links by record」用例同一接口）——
+    // 用稳定标识定位，不依赖搜索匹配范围（2026-12-17 搜索口径曾变更后于 12-18 恢复）
+    const links = await app.inject({
       method: 'GET',
-      url: '/api/observation/issues?keyword=子网删除误报占用',
+      url: '/api/observation/records/route-rec-promote-1/links',
       headers: authHeaders(false),
     })
-    const { issues } = JSON.parse(list.body)
-    expect(issues.length).toBeGreaterThan(0)
-    const promotedIssue = issues[0]
-    expect(promotedIssue.status).toBe('promoted')
+    expect(links.statusCode).toBe(200)
+    const promotedIssueId = JSON.parse(links.body).links[0]?.issueId
+    expect(promotedIssueId).toBeTruthy()
+    const { getDb } = await import('../db.js')
+    const promotedRow = getDb()
+      .prepare('SELECT status FROM observation_issues WHERE id = ?')
+      .get(promotedIssueId)
+    expect(promotedRow?.status).toBe('promoted')
 
     const res = await app.inject({
       method: 'DELETE',
-      url: `/api/observation/issues/${promotedIssue.id}`,
+      url: `/api/observation/issues/${promotedIssueId}`,
       headers: authHeaders(false),
     })
     expect(res.statusCode).toBe(409)

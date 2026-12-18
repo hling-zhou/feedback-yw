@@ -62,8 +62,14 @@ function rowToLink(row) {
 /**
  * links 为真源重算冗余列：confirmed 计数 / 首末次出现 / 分源计数。
  * 必须在 issue 写事务内调用。
+ *
+ * last_seen_at 口径（2026-12-17 需求变更）：取关联记录所属**数据周期**（records.import_month，
+ * 'YYYY-MM'）的最大值，不再取 link.created_at（关联动作发生时刻）——用户关心的是「这个问题
+ * 最近出现在哪个月的数据里」，而不是「最近一次被人关联是什么时候」。import_month 由导入统一
+ * 归一（真库 62093 条全为 YYYY-MM），不解析 records.payload.createdAt（该字段三种形态混用且含 UTC，
+ * 截取会日期偏移）。无 confirmed link 或关联记录均已删除时置空。
+ * first_seen_at 保持原语义（关联时刻）：升级举措的 firstProposedAt 依赖它（observation.js promote 路由）。
  * @param {string} issueId
- * @param {string[]} recordCreatedAtByIds - record_id -> createdAt 映射（可选，无则用 link.created_at 近似）
  */
 function refreshIssueAggregatesWithin(db, issueId) {
   const rows = db
@@ -73,11 +79,25 @@ function refreshIssueAggregatesWithin(db, issueId) {
     )
     .all(issueId)
   const times = rows.map((r) => String(r.created_at || '')).filter(Boolean).sort()
+  const lastSeen = db
+    .prepare(
+      `SELECT MAX(r.import_month) AS m
+       FROM observation_issue_links l
+       JOIN records r ON r.id = l.record_id
+       WHERE l.issue_id = ? AND l.link_status = 'confirmed'
+         AND r.import_month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'`,
+    )
+    .get(issueId).m
   db.prepare(
     `UPDATE observation_issues
      SET occurrence_count = ?, first_seen_at = ?, last_seen_at = ?
      WHERE id = ?`,
-  ).run(rows.length, times[0] || '', times[times.length - 1] || '', issueId)
+  ).run(
+    rows.length,
+    times[0] || '',
+    String(lastSeen || ''),
+    issueId,
+  )
 }
 
 /**
@@ -135,9 +155,16 @@ export const observationRepository = {
       params.push(filters.status)
     }
     if (filters.keyword) {
-      where.push('(title LIKE ? OR summary LIKE ?)')
+      // 搜索词同时匹配 标题 / 描述 / 关键词 三处（2026-12-18 用户确认口径：曾于 12-17 改为只匹配关键词，
+      // 同日撤回恢复三处匹配——要改匹配范围须先经用户确认）。
+      // payload.keywords 数组经 json_each 展开后逐项 LIKE；payload 无 keywords 键的存量数据返回空集、不报错
+      where.push(
+        `(title LIKE ? OR summary LIKE ? OR EXISTS (
+          SELECT 1 FROM observation_issues ki, json_each(ki.payload, '$.keywords') kk
+          WHERE ki.id = i.id AND kk.value LIKE ?))`,
+      )
       const kw = `%${filters.keyword}%`
-      params.push(kw, kw)
+      params.push(kw, kw, kw)
     }
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
 
@@ -177,6 +204,21 @@ export const observationRepository = {
         ratingCount: Number(row.rating_count || 0),
       })),
     }
+  },
+
+  /**
+   * 口径变更后全量重算 last_seen_at（2026-12-17：关联动作时刻 → 关联记录最近数据周期）。
+   * 由 initBusinessSchema 的一次性迁移调用（META_KEY 幂等），也可在数据修订后手动触发。
+   * @returns {{ recalculated: number }}
+   */
+  recalcAllIssueAggregates() {
+    const db = getDb()
+    const ids = db.prepare('SELECT id FROM observation_issues').all().map((r) => String(r.id))
+    const write = db.transaction(() => {
+      for (const id of ids) refreshIssueAggregatesWithin(db, id)
+    })
+    write()
+    return { recalculated: ids.length }
   },
 
   /**
@@ -333,17 +375,27 @@ export const observationRepository = {
 
   /**
    * 按记录取全部 link（含 pending 建议 / dismissed）——抽屉卡数据源。
+   * 联 issue 带回 issueTitle / issueSummary：人工关联的 link matched_excerpt 恒空，
+   * 抽屉「已关联」要靠这两个字段显示问题描述（2026-12-17），否则只能显示 hash。
    * @param {string} recordId
+   * @returns {Array<import('../src/domain/observationIssue.js').ObservationIssueLink & { issueTitle: string, issueSummary: string }>}
    */
   listLinksByRecord(recordId) {
     const db = getDb()
     const rows = db
       .prepare(
-        `SELECT * FROM observation_issue_links WHERE record_id = ?
-         ORDER BY created_at DESC`,
+        `SELECT l.*, i.title AS issue_title, i.summary AS issue_summary
+         FROM observation_issue_links l
+         LEFT JOIN observation_issues i ON i.id = l.issue_id
+         WHERE l.record_id = ?
+         ORDER BY l.created_at DESC`,
       )
       .all(String(recordId || ''))
-    return rows.map(rowToLink)
+    return rows.map((row) => ({
+      ...rowToLink(row),
+      issueTitle: String(row.issue_title || ''),
+      issueSummary: String(row.issue_summary || ''),
+    }))
   },
 
   /**

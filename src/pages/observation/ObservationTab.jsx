@@ -30,7 +30,6 @@ import {
   detachObservationLink,
   reviewObservationMatch,
 } from '../../lib/observationClient.js'
-import { formatLocalDate } from '../../lib/dateTimeDisplay.js'
 import {
   OBSERVATION_ISSUE_CHART_COLORS,
   OBSERVATION_ISSUE_STATUSES,
@@ -38,6 +37,8 @@ import {
   OBSERVATION_LINK_STATUS_LABELS,
   OBSERVATION_LINK_SOURCE_LABELS,
   OBSERVATION_SUMMARY_MAX_LENGTH,
+  validateObservationKeywords,
+  formatObservationLastSeen,
 } from '../../domain/observationIssue.js'
 import {
   ACTION_ITEM_CONTENT_MAX_LENGTH,
@@ -379,10 +380,11 @@ export default function ObservationTab({ onOpenRecord }) {
   }, [detailIssue])
 
   const adoptKeyword = (kw) => {
-    const cur = String(detailForm.getFieldValue('keywords') || '').trim()
-    const parts = cur ? cur.split(/[,，、\s]+/).filter(Boolean) : []
+    // 关键词表单已改 Select mode="tag"（2026-12-17）：表单值即 string[]，直接 push
+    const cur = detailForm.getFieldValue('keywords')
+    const parts = Array.isArray(cur) ? cur.map((k) => String(k).trim()).filter(Boolean) : []
     if (parts.includes(kw)) return
-    detailForm.setFieldsValue({ keywords: [...parts, kw].join('、') })
+    detailForm.setFieldsValue({ keywords: [...parts, kw] })
   }
 
   const openDetail = async (issue) => {
@@ -391,7 +393,8 @@ export default function ObservationTab({ onOpenRecord }) {
     detailForm.setFieldsValue({
       title: issue.title,
       summary: issue.summary,
-      keywords: (issue.payload?.keywords || []).join('、'),
+      // Select mode="tag" 的 value 是 string[]，直接回传已存关键词数组
+      keywords: [...(issue.payload?.keywords || [])],
       notes: issue.payload?.notes || '',
       status: issue.status,
     })
@@ -411,8 +414,9 @@ export default function ObservationTab({ onOpenRecord }) {
       const { issue } = await updateObservationIssue(detailIssue.id, {
         title: values.title,
         summary: values.summary,
-        keywords: values.keywords
-          ? values.keywords.split(/[,，、\s]+/).map((k) => k.trim()).filter(Boolean)
+        // 表单值已是 string[]（Select mode="tag"），不再做分隔符拆分
+        keywords: Array.isArray(values.keywords)
+          ? values.keywords.map((k) => String(k || '').trim()).filter(Boolean)
           : [],
         notes: values.notes || '',
         status: values.status,
@@ -461,11 +465,24 @@ export default function ObservationTab({ onOpenRecord }) {
           ) : null}
         </span>
       ) },
+    { title: '关键词', key: 'keywords', width: 180,
+      // 超出省略 + 悬停气泡：复用全仓 Typography.Text ellipsis 先例
+      // （ActionItemDrawer:669 / ApiPatrolFailuresContent:772），不手写 truncate
+      render: (_, record) => {
+        const kws = record.payload?.keywords || []
+        if (!kws.length) return <span className="text-ink-400">—</span>
+        const text = kws.join('、')
+        return (
+          <Typography.Text className="block min-w-0 text-xs" ellipsis={{ tooltip: text }}>
+            {text}
+          </Typography.Text>
+        )
+      } },
     { title: '出现', dataIndex: 'occurrenceCount', width: 70, align: 'center' },
     { title: '工单', dataIndex: 'ticketCount', width: 60, align: 'center' },
     { title: '评价', dataIndex: 'ratingCount', width: 60, align: 'center' },
-    { title: '最近出现', dataIndex: 'lastSeenAt', width: 110,
-      render: (v) => (formatLocalDate(v) || '—') },
+    { title: '最近出现', dataIndex: 'lastSeenAt', width: 100,
+      render: (v) => formatObservationLastSeen(v) || '—' },
     { title: '状态', dataIndex: 'status', width: 90,
       render: (v) => <Tag color={STATUS_TAG_COLOR[v]}>{OBSERVATION_ISSUE_STATUS_LABELS[v] || v}</Tag> },
     { title: '操作', key: 'actions', width: 230, fixed: 'right',
@@ -576,8 +593,8 @@ export default function ObservationTab({ onOpenRecord }) {
       <div className="flex flex-wrap items-center gap-2">
         <Input.Search
           allowClear
-          placeholder="搜索问题标题或描述"
-          className="!w-64"
+          placeholder="搜索问题标题、描述或关键词"
+          className="!w-[400px]"
           defaultValue=""
           onSearch={(v) => { setPage(1); setFilters((f) => ({ ...f, keyword: v })) }}
         />
@@ -735,8 +752,20 @@ export default function ObservationTab({ onOpenRecord }) {
                   >
                     <Input.TextArea rows={3} maxLength={OBSERVATION_SUMMARY_MAX_LENGTH} showCount />
                   </Form.Item>
-                  <Form.Item label="关键词" name="keywords" extra="顿号或逗号分隔；供自动召回使用">
-                    <Input maxLength={200} />
+                  <Form.Item
+                    label="关键词"
+                    name="keywords"
+                    extra="回车或逗号分隔添加；供自动召回与列表搜索使用"
+                    rules={[{ validator: validateObservationKeywords }]}
+                  >
+                    <Select
+                      mode="tags"
+                      open={false}
+                      tokenSeparators={[',', '，', '、']}
+                      placeholder="输入后回车添加，如：退订、取消入口"
+                      suffixIcon={null}
+                      className="w-full"
+                    />
                   </Form.Item>
                   {canEdit && keywordSuggestions.length ? (
                 <div className="-mt-2 mb-3 flex flex-wrap items-center gap-1.5">
@@ -771,6 +800,14 @@ export default function ObservationTab({ onOpenRecord }) {
                         key: 'keywords',
                         label: '关键词',
                         value: (detailIssue.payload?.keywords || []).join('、') || '—',
+                        // 只读态渲染为 Tag 列表（与编辑态 Select tags 形态对齐）
+                        node: (detailIssue.payload?.keywords || []).length ? (
+                          <span className="flex flex-wrap gap-1">
+                            {(detailIssue.payload?.keywords || []).map((kw) => (
+                              <Tag key={kw} className="!m-0">{kw}</Tag>
+                            ))}
+                          </span>
+                        ) : undefined,
                       },
                       { key: 'notes', label: '备注', value: detailIssue.payload?.notes || '—' },
                       {
@@ -784,7 +821,7 @@ export default function ObservationTab({ onOpenRecord }) {
                           {row.label}
                         </Typography.Text>
                         <Typography.Paragraph className="!mb-0 whitespace-pre-wrap text-[13px]">
-                          {row.value}
+                          {row.node || row.value}
                         </Typography.Paragraph>
                       </div>
                     ))}

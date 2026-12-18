@@ -21,6 +21,7 @@ import {
   createObservationIssue,
   attachObservationLink,
 } from '../lib/observationClient.js'
+import { validateObservationKeywords } from '../domain/observationIssue.js'
 import FeedbackDrawer from '../components/FeedbackDrawer.jsx'
 import { useFeedbackDrawerSelection } from '../hooks/useFeedbackDrawerSelection.js'
 import { useAuth } from '../context/AuthContext.jsx'
@@ -324,11 +325,22 @@ export default function TicketTodoTab() {
             message.warning('宿主工单缺少产品信息，无法新建留观问题')
             return
           }
+          // 12-17：转留观补关键词（Select tags 值即 string[]），与纳入观察入口同源校验
+          const observationKeywords = (payload.observationKeywords || [])
+            .map((k) => String(k || '').trim())
+            .filter(Boolean)
+          try {
+            await validateObservationKeywords(null, observationKeywords)
+          } catch (err) {
+            message.warning(err instanceof Error ? err.message : '关键词不合法')
+            return
+          }
           const created = await createObservationIssue({
             productKey,
             productName,
             title: summary.slice(0, 100),
             summary: summary.slice(0, 100),
+            keywords: observationKeywords,
             firstLink: record?.id
               ? {
                   recordId: record.id,

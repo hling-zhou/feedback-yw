@@ -21,6 +21,7 @@ const META_KEY_BUILTIN_JOURNEYS_V2 = 'migrate_builtin_journeys_v2'
 const META_KEY_PRODUCT_CATALOG_CANONICAL = 'migrate_product_catalog_canonical_keys_v1'
 const META_KEY_SHARED_TAGS_V2 = 'migrate_shared_tags_v2'
 const META_KEY_SHARED_TAGS_V3 = 'migrate_shared_tags_v3_problem_types_12'
+const META_KEY_OBSERVATION_LAST_SEEN_MONTH = 'migrate_observation_last_seen_to_month_v1'
 
 const LEGACY_DC_PRODUCT_KEYS = new Set(['ecc', 'yunzx', 'yunzhuanxian'])
 
@@ -782,6 +783,43 @@ function migrateMailGroupCcColumn(db) {
   }
 }
 
+/**
+ * 2026-12-17 留观问题 last_seen_at 口径变更：关联动作时刻 → 关联记录最近数据周期（YYYY-MM）。
+ * 存量 issue 的冗余列按新口径一次性重算；写入口（refreshIssueAggregatesWithin）已同步改口径，
+ * 之后新增/变更的 link 自然按新口径维护。纯 SQL 重算，不 import observationRepository——
+ * 本模块被它经 db.js 间接依赖，静态互导会成环。
+ */
+function migrateObservationLastSeenToMonth(db) {
+  const done = db.prepare('SELECT value FROM meta WHERE key = ?').get(META_KEY_OBSERVATION_LAST_SEEN_MONTH)
+  if (done) return
+  const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('observation_issues', 'observation_issue_links')`).all()
+  if (tables.length < 2) {
+    // 表尚未建：主 exec 建表后首次写入即走新口径，无需重算；直接落标记
+    db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(
+      META_KEY_OBSERVATION_LAST_SEEN_MONTH,
+      JSON.stringify({ recalculated: 0, at: new Date().toISOString() }),
+    )
+    return
+  }
+  const result = db
+    .prepare(
+      `UPDATE observation_issues
+       SET last_seen_at = COALESCE((
+         SELECT MAX(r.import_month)
+         FROM observation_issue_links l
+         JOIN records r ON r.id = l.record_id
+         WHERE l.issue_id = observation_issues.id AND l.link_status = 'confirmed'
+           AND r.import_month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'
+       ), '')
+       WHERE last_seen_at = '' OR last_seen_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'`,
+    )
+    .run()
+  db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(
+    META_KEY_OBSERVATION_LAST_SEEN_MONTH,
+    JSON.stringify({ recalculated: result.changes, at: new Date().toISOString() }),
+  )
+}
+
 export function initBusinessSchema() {
   const db = getDb()
   // 补列迁移必须先于主 exec：旧库 action_items 缺 source 列时，
@@ -1402,6 +1440,7 @@ export function initBusinessSchema() {
   migrateSharedTagsV2(db)
   migrateSharedTagsV3(db)
   migrateApiPatrolSeeds(db)
+  migrateObservationLastSeenToMonth(db)
 }
 
 export { META_KEY_STORAGE_INIT }

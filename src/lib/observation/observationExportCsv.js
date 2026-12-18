@@ -6,6 +6,7 @@
  */
 
 import { formatLocalDate } from '../dateTimeDisplay.js'
+import { formatObservationLastSeen } from '../../domain/observationIssue.js'
 
 const CSV_ROW_CAP = 5000
 
@@ -75,7 +76,7 @@ export function buildObservationIssuesCsv({ issues, linksByIssue = [] }) {
         String(issue.ticketCount ?? 0),
         String(issue.ratingCount ?? 0),
         formatLocalDate(issue.firstSeenAt),
-        formatLocalDate(issue.lastSeenAt),
+        formatObservationLastSeen(issue.lastSeenAt),
         (issue.payload?.keywords || []).join('、'),
         issue.payload?.notes || '',
         promotedTo?.actionItemId || '',

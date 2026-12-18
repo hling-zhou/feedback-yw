@@ -67,6 +67,7 @@ export const SCOPE_TO_MODULE = {
   drawer: 'feedbacks',
   actions: 'actions',
   action: 'actions',
+  observation: 'actions',
   import: 'import',
   tags: 'tags',
   taxonomy: 'tags',

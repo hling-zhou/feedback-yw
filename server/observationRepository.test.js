@@ -324,8 +324,14 @@ describe.skipIf(!sqliteAvailable)('observationRepository', () => {
     const hasTicket = r.listIssues({ sourceMix: 'has_ticket' })
     expect(hasTicket.total).toBeGreaterThanOrEqual(1)
 
+    // 搜索词同时匹配 标题 / 描述 / 关键词（2026-12-18 用户确认口径）。
+    // 这条 issue 没有 keywords，只靠 标题「证书替换失败」/ 描述「控制台替换证书按钮报错」命中
     const kw = r.listIssues({ keyword: '证书' })
     expect(kw.total).toBe(1)
+    expect(kw.issues[0].id).toBe(issue.id)
+    // 描述匹配：「控制台」只出现在描述里
+    const bySummary = r.listIssues({ keyword: '控制台' })
+    expect(bySummary.issues.map((i) => i.id)).toContain(issue.id)
   })
 
   it('pendingCount returns breakdown by confidence', async () => {
@@ -420,5 +426,169 @@ describe.skipIf(!sqliteAvailable)('observationRepository', () => {
     const byText = r.searchRecordsForAttach({ query: '退订', productKey: 'EIP' })
     expect(byText.length).toBe(2)
     expect(byText[0].sameProduct).toBe(true)
+  })
+
+  it('updateIssue adds, edits and removes keywords (2026-12-17 关键词增删改)', async () => {
+    const r = await repo()
+    const issue = r.putIssue({
+      productKey: 'EIP',
+      productName: '弹性公网IP',
+      title: '关键词增删改测试',
+      summary: '关键词增删改测试描述',
+    })
+    expect(r.getIssue(issue.id)?.payload?.keywords).toBeUndefined()
+
+    // 增
+    r.updateIssue(issue.id, { keywords: ['退订', '取消入口'] })
+    expect(r.getIssue(issue.id)?.payload?.keywords).toEqual(['退订', '取消入口'])
+
+    // 改（替换）
+    r.updateIssue(issue.id, { keywords: ['退订入口', '取消入口'] })
+    expect(r.getIssue(issue.id)?.payload?.keywords).toEqual(['退订入口', '取消入口'])
+
+    // 只改备注不碰关键词 → 关键词保持
+    r.updateIssue(issue.id, { notes: '只改备注' })
+    expect(r.getIssue(issue.id)?.payload?.keywords).toEqual(['退订入口', '取消入口'])
+    expect(r.getIssue(issue.id)?.payload?.notes).toBe('只改备注')
+
+    // 删（清空）：normalizeObservationPayload 对数组形态保留空数组（非 undefined），
+    // 前端消费统一走 `(payload.keywords || [])`，两种形态等价
+    r.updateIssue(issue.id, { keywords: [] })
+    expect(r.getIssue(issue.id)?.payload?.keywords).toEqual([])
+
+    // 其他字段不受关键词编辑影响
+    expect(r.getIssue(issue.id)?.title).toBe('关键词增删改测试')
+    expect(r.getIssue(issue.id)?.status).toBe('watching')
+  })
+
+  it('listIssues keyword filter is fuzzy over payload.keywords (2026-12-17 拍板)', async () => {
+    const r = await repo()
+    const mk = (title, keywords) =>
+      r.putIssue({
+        productKey: 'VPC',
+        productName: '虚拟私有云',
+        title,
+        summary: `${title}的描述`,
+        keywords,
+      })
+    const kwIssue = mk('子网删除报错', ['退订入口', '取消'])
+    const byTitleIssue = mk('路由表加载缓慢', ['限速排障'])
+
+    // 「取消」只出现在关键词里，标题/描述都不含 → 只有模糊匹配关键词才能命中。
+    // 同文件前序用例建过 ['退订', '取消入口']，也会被模糊命中——断言用包含而非全等，
+    // 不依赖库内只有本用例的数据（规则 11：构造类测试不假设全库状态）
+    const byKeywordOnly = r.listIssues({ keyword: '取消' })
+    expect(byKeywordOnly.issues.map((i) => i.id)).toContain(kwIssue.id)
+
+    // 模糊：搜「退订」命中关键词「退订入口」
+    const fuzzy = r.listIssues({ keyword: '退订' })
+    expect(fuzzy.issues.map((i) => i.id)).toContain(kwIssue.id)
+
+    // 标题/描述同样参与匹配（2026-12-18 用户确认口径：三处匹配，12-17 曾改为只搜关键词后撤回）：
+    // 「路由表」只出现在标题/描述里、不在任何关键词里 → 照样命中
+    const byTitle = r.listIssues({ keyword: '路由表' })
+    expect(byTitle.issues.map((i) => i.id)).toEqual([byTitleIssue.id])
+    expect(byTitle.issues[0].title).toBe('路由表加载缓慢')
+    // 按它的关键词搜也命中（关键词「限速排障」是本用例独有的词，不会撞上其他用例的标题/描述）
+    const byItsKeyword = r.listIssues({ keyword: '限速排障' })
+    expect(byItsKeyword.issues.map((i) => i.id)).toEqual([byTitleIssue.id])
+
+    // payload 无 keywords 键的存量数据不报错（json_each 对不存在的路径返回空集）；
+    // 它没有关键词，靠标题仍能搜到
+    const legacy = r.putIssue({
+      productKey: 'VPC',
+      productName: '虚拟私有云',
+      title: '存量无关键词数据',
+      summary: '存量无关键词数据描述',
+    })
+    expect(r.getIssue(legacy.id)?.payload?.keywords).toBeUndefined()
+    const all = r.listIssues({ keyword: '存量' })
+    expect(all.issues.map((i) => i.id)).toEqual([legacy.id])
+  })
+
+  it('listLinksByRecord carries issueTitle / issueSummary for drawer display (2026-12-17)', async () => {
+    const r = await repo()
+    const issue = r.putIssue({
+      productKey: 'EIP',
+      productName: '弹性公网IP',
+      title: '抽屉显示标题测试',
+      summary: '抽屉显示描述测试：控制台找不到退订入口',
+    })
+    const { buildObservationLinkFromInput } = await import(
+      '../src/domain/observationIssue.js'
+    )
+    // 人工关联的 link matched_excerpt 恒空——抽屉此前只能显示 hash
+    const link = r.putLink(
+      buildObservationLinkFromInput({
+        issueId: issue.id,
+        recordId: 'rec-drawer-1',
+        recordDataSource: 'complaint_ticket',
+        linkStatus: 'confirmed',
+        linkSource: 'manual',
+      }).link,
+    ).link
+    expect(link.matchedExcerpt).toBe('')
+
+    const rows = r.listLinksByRecord('rec-drawer-1')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].issueTitle).toBe('抽屉显示标题测试')
+    expect(rows[0].issueSummary).toBe('抽屉显示描述测试：控制台找不到退订入口')
+    expect(rows[0].id).toBe(link.id)
+  })
+
+  // 2026-12-17 口径变更：最近出现 = 关联记录的最近数据周期（records.import_month，YYYY-MM），
+  // 不再是关联动作发生时刻（link.created_at）。firstSeenAt 保持关联时刻语义（升级举措依赖）。
+  it('lastSeenAt 取关联记录最近数据周期；解除后回落', async () => {
+    const { getDb } = await import('./db.js')
+    const db = getDb()
+    const ins = db.prepare(
+      'INSERT OR REPLACE INTO records (id, payload, import_month, data_source_type, ticket_id) VALUES (?, ?, ?, ?, ?)',
+    )
+    ins.run('rec-m-mar', JSON.stringify({ id: 'rec-m-mar' }), '2026-03', 'complaint_ticket', 'TM3')
+    ins.run('rec-m-jul', JSON.stringify({ id: 'rec-m-jul' }), '2026-07', 'complaint_ticket', 'TM7')
+    ins.run('rec-m-aug', JSON.stringify({ id: 'rec-m-aug' }), '2026-08', 'complaint_ticket', 'TM8')
+
+    const r = await repo()
+    const issue = r.putIssue(
+      {
+        productKey: 'EIP',
+        productName: '弹性公网IP',
+        title: '最近出现口径测试',
+        summary: '最近出现口径测试',
+      },
+      { firstLink: { recordId: 'rec-m-mar', recordDataSource: 'complaint_ticket', ticketId: 'TM3' } },
+    )
+    // 仅 1 条 3 月记录 → 2026-03（不是关联时刻的 ISO 串）
+    expect(issue.lastSeenAt).toBe('2026-03')
+    expect(issue.firstSeenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+
+    const { buildObservationLinkFromInput } = await import('../src/domain/observationIssue.js')
+    const mkLink = (recordId, ticketId) =>
+      r.putLink(
+        buildObservationLinkFromInput({
+          issueId: issue.id,
+          recordId,
+          recordDataSource: 'complaint_ticket',
+          ticketId,
+          linkStatus: 'confirmed',
+          linkSource: 'manual',
+        }).link,
+        {},
+      ).link
+
+    // 挂上 7 月、8 月 → 取最大 2026-08
+    const jul = mkLink('rec-m-jul', 'TM7')
+    mkLink('rec-m-aug', 'TM8')
+    expect(r.getIssue(issue.id).lastSeenAt).toBe('2026-08')
+
+    // 解除 8 月那条 → 回落到 2026-07
+    r.deleteLink(r.listLinksByIssue(issue.id).find((l) => l.recordId === 'rec-m-aug').id)
+    expect(r.getIssue(issue.id).lastSeenAt).toBe('2026-07')
+
+    // 全部解除 → 置空，不造假
+    r.deleteLink(r.listLinksByIssue(issue.id).find((l) => l.recordId === 'rec-m-jul').id)
+    r.deleteLink(r.listLinksByIssue(issue.id).find((l) => l.recordId === 'rec-m-mar').id)
+    expect(r.getIssue(issue.id).lastSeenAt).toBe('')
+    expect(jul.id).toBeTruthy()
   })
 })

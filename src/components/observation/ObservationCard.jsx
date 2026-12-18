@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Badge, Button, Popconfirm, Space, Tag, Tooltip, Typography, message } from 'antd'
+import { Badge, Button, Popconfirm, Space, Tag, Typography, message } from 'antd'
 import {
   EyeOutlined,
 } from '@ant-design/icons'
@@ -104,6 +104,9 @@ export default function ObservationCard({ feedback, canEdit, recordDataSource })
       },
     })
 
+  // 必须直接返回 Promise（与 GeneralizationCard.handleDetach 同构）：
+  // withActing 返回的是「待调用函数」，写成 `() => withActing(...)` 再被 `void handleDetach(link)`
+  // 消费时只创建不调用——Popconfirm 关闭了但解除请求从未发出（2026-12-17 真机复现，审计零记录）。
   const handleDetach = (link) =>
     withActing(link.id, async () => {
       try {
@@ -113,7 +116,7 @@ export default function ObservationCard({ feedback, canEdit, recordDataSource })
       } catch (err) {
         messageApi.error(err instanceof Error ? err.message : '解除失败')
       }
-    })
+    })()
 
   return (
     <div className="page-card-sm">
@@ -214,40 +217,53 @@ export default function ObservationCard({ feedback, canEdit, recordDataSource })
               <Typography.Text type="secondary" className="block text-xs">
                 已关联
               </Typography.Text>
-              {confirmedLinks.map((link) => (
-                <div
-                  key={link.id}
-                  className="flex items-center justify-between gap-2 rounded-md border border-ink-100 p-2"
-                >
-                  <span className="min-w-0 flex-1 truncate text-sm">
-                    {link.matchedExcerpt || `留观问题 ${link.issueId.slice(0, 8)}`}
-                  </span>
-                  <Space size={0}>
-                    <Tooltip title="在「问题与举措 · 留观问题」Tab 中查看">
-                      <Button size="small" type="link" disabled>
-                        查看
-                      </Button>
-                    </Tooltip>
-                    {canEdit ? (
-                      <Popconfirm
-                        title="解除此记录与留观问题的关联？"
-                        okText="解除"
-                        okButtonProps={{ danger: true }}
-                        onConfirm={() => void handleDetach(link)}
-                      >
-                        <Button
-                          size="small"
-                          type="link"
-                          danger
-                          loading={actingLinkIds.has(link.id)}
+              {confirmedLinks.map((link) => {
+                // 方案乙（2026-12-17 拍板）：标题 + 描述完整展开，不截断。
+                // 人工关联的 link matched_excerpt 恒空，靠后端联查的 issueTitle/issueSummary；
+                // 纳入观察 / 转留观两个入口把标题和描述填成同一段，相同时只显示一行
+                const title = String(link.issueTitle || '').trim()
+                const summary = String(link.issueSummary || '').trim()
+                const summaryDiffers = summary && summary !== title
+                return (
+                  <div
+                    key={link.id}
+                    className="rounded-md border border-ink-100 p-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      {title ? (
+                        <Typography.Text className="block text-sm font-medium">{title}</Typography.Text>
+                      ) : (
+                        <Typography.Text className="block text-sm">{link.matchedExcerpt || '留观问题'}</Typography.Text>
+                      )}
+                      {summaryDiffers ? (
+                        <Typography.Text type="secondary" className="mt-1 block whitespace-pre-wrap text-xs leading-5">
+                          {summary}
+                        </Typography.Text>
+                      ) : null}
+                    </div>
+                    <Space size={0} className="mt-1">
+                      {canEdit ? (
+                        <Popconfirm
+                          title="解除此记录与留观问题的关联？"
+                          okText="解除"
+                          okButtonProps={{ danger: true }}
+                          onConfirm={() => void handleDetach(link)}
                         >
-                          解除
-                        </Button>
-                      </Popconfirm>
-                    ) : null}
-                  </Space>
-                </div>
-              ))}
+                          <Button
+                            size="small"
+                            type="link"
+                            danger
+                            className="!px-0"
+                            loading={actingLinkIds.has(link.id)}
+                          >
+                            解除
+                          </Button>
+                        </Popconfirm>
+                      ) : null}
+                    </Space>
+                  </div>
+                )
+              })}
             </div>
           ) : null}
         </div>

@@ -58,6 +58,19 @@ describe('buildObservationIssuesCsv', () => {
     expect(csv).toContain('act-9')
   })
 
+  it('keywords column joins with 、 and stays empty when none (2026-12-17 列表可见后导出对齐)', () => {
+    const withKw = buildObservationIssuesCsv({
+      issues: [mkIssue({ payload: { keywords: ['退订入口', '取消'] } })],
+    }).csv
+    expect(withKw).toContain('关键词')
+    expect(withKw).toContain('退订入口、取消')
+    const noKw = buildObservationIssuesCsv({
+      issues: [mkIssue({ id: 'i-no-kw', payload: { keywords: [] } })],
+    }).csv
+    expect(noKw).toContain(',,')
+    expect(noKw).not.toContain('退订入口、取消')
+  })
+
   it('caps rows at 5000 and flags truncated', () => {
     const issues = Array.from({ length: 5010 }, (_, i) => mkIssue({ id: `i${i}`, title: `t${i}` }))
     const { rowCount, truncated } = buildObservationIssuesCsv({ issues })
