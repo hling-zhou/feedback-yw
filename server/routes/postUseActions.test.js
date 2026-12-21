@@ -152,7 +152,7 @@ describeApi('post-use multiple actions API', () => {
         数据月份: '2026-10', 产品名称: '云专线', 客户名称: '举措客户B',
         客户编码: 'ACTION-C2', 回访结果: '重新导入的回访结果',
       }],
-      importMonth: '2026-10', libraryRecords: [], updateRecords: async () => {},
+      importMonth: '2026-10',
     })
     const importedVisit = storageRepository.getMeta('post_use_visit_records_v1').records[0]
     expect(importedVisit.actionIds).toEqual([firstId, secondId])
@@ -209,7 +209,7 @@ describeApi('post-use multiple actions API', () => {
         数据月份: '2026-10', 产品名称: '云专线', 客户名称: '举措客户B',
         客户编码: 'ACTION-C2', 回访结果: '再次导入的回访结果',
       }],
-      importMonth: '2026-10', libraryRecords: [], updateRecords: async () => {},
+      importMonth: '2026-10',
     })
     const reimported = storageRepository.getMeta('post_use_visit_records_v1').records[0]
     expect(reimported.actionIds).toEqual([])

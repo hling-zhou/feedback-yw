@@ -8,6 +8,9 @@ import PostUseReportIssueLinker from '../feedbacks/PostUseReportIssueLinker.jsx'
 import PostUseAttachments from '../feedbacks/PostUseAttachments.jsx'
 import FieldEditorMeta from '../feedbacks/FieldEditorMeta.jsx'
 import PostUseOptimizationSection from '../feedbacks/PostUseOptimizationSection.jsx'
+import PostUseFeedbackText from '../feedbacks/PostUseFeedbackText.jsx'
+import PostUseSourceRecordList from '../feedbacks/PostUseSourceRecordList.jsx'
+import { resolveJiraSourceLabel } from '../../lib/postUseRating/sourceRecordDetails.js'
 import ActionCopyIcon from '../common/ActionCopyIcon.jsx'
 
 /**
@@ -93,11 +96,19 @@ export default function PostUseJiraDrawer({
               <Descriptions.Item label="客户编码">{item.customerCode || '—'}<ActionCopyIcon value={item.customerCode || ''} /></Descriptions.Item>
               <Descriptions.Item label="登录账号名称">{item.loginAccountName || '—'}<ActionCopyIcon value={item.loginAccountName || ''} /></Descriptions.Item>
               <Descriptions.Item label="产品名称">{item.productName || '—'}</Descriptions.Item>
-              <Descriptions.Item label="客户反馈">{item.customerFeedback ? <span>【原话】{item.customerFeedback}</span> : '—'}</Descriptions.Item>
-              {item.scoreSource === '投诉回访' && (
-                <Descriptions.Item label="相应投诉工单">{item.originalTicketId || '—'}</Descriptions.Item>
-              )}
+              <Descriptions.Item label="客户反馈">
+                {item.customerFeedback
+                  ? <PostUseFeedbackText text={item.customerFeedback} sourceLabel={resolveJiraSourceLabel(item)} />
+                  : '—'}
+              </Descriptions.Item>
+              {/* 12-19 设计 §3.1：相应投诉工单有值即显示，不再按 scoreSource 门控 */}
+              {item.originalTicketId ? (
+                <Descriptions.Item label="相应投诉工单">{item.originalTicketId}</Descriptions.Item>
+              ) : null}
             </Descriptions>
+            {/* 12-19 设计 §3.2（批次 E4）：来源记录展开列表挂在基础信息列表下方（不占列表行），
+                隶属基础信息板块，默认收起；存量存档无 sourceRecordIds 时显示空态提示 */}
+            <PostUseSourceRecordList className="mt-2" sourceRecordIds={item.sourceRecordIds} />
           </div>
           {/* 2026-11-19 优化建议（自动生成）：基础信息下方、经办人/回溯结果表单之前（共享组件两抽屉同源） */}
           <PostUseOptimizationSection

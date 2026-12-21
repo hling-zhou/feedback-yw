@@ -64,13 +64,13 @@ describe('customerVisitExport', () => {
     expect(row).not.toHaveProperty('低分原因1')
   })
 
-  it('相应投诉工单仅在评分来源=投诉回访时有值', () => {
+  it('相应投诉工单：工单号有值即输出，不看 scoreSource；没填输出空', () => {
     const rows = buildPostUseCustomerVisitRows([
       { importMonth: '2026-05', customerName: '甲', productName: '云主机', scoreSource: '投诉回访', originalTicketId: 'T-100' },
       { importMonth: '2026-05', customerName: '乙', productName: '云主机', originalTicketId: 'T-200' },
+      { importMonth: '2026-05', customerName: '丙', productName: '云主机', scoreSource: '投诉回访' },
     ], [])
-    expect(rows[0].相应投诉工单).toBe('T-100')
-    expect(rows[1].相应投诉工单).toBe('')
+    expect(rows.map((row) => row.相应投诉工单)).toEqual(['T-100', 'T-200', ''])
   })
 
   it('keeps multiple visit actions aligned in the existing export columns', () => {
@@ -85,5 +85,41 @@ describe('customerVisitExport', () => {
     expect(rows[0].确立举措).toBe('1. 补充指引\n2. 联系客户')
     expect(rows[0].举措详情).toBe('1. 先做文档\n2. —')
     expect(rows[0].排期).toBe('1. —\n2. 2026-12-02')
+  })
+
+  it('D30：清单按月分行后，回访记录按月份匹配同月条目（不串到另一月的低分次数）', () => {
+    const recommendations = [
+      { customerName: '甲', customerCode: 'C001', productName: '云主机', importMonths: ['2026-07'], lowScoreLt7Count: 3, triggerType: '高频低分客户' },
+      { customerName: '甲', customerCode: 'C001', productName: '云主机', importMonths: ['2026-08'], lowScoreLt7Count: 1, triggerType: '' },
+    ]
+    const rows = buildPostUseCustomerVisitRows([
+      { importMonth: '2026-07', customerName: '甲', customerCode: 'C001', productName: '云主机' },
+      { importMonth: '2026-08', customerName: '甲', customerCode: 'C001', productName: '云主机' },
+    ], recommendations)
+    expect(rows[0]['7分以下总次数']).toBe(3)
+    expect(rows[0].建议触发类型).toBe('高频低分客户')
+    expect(rows[1]['7分以下总次数']).toBe(1)
+    expect(rows[1].建议触发类型).toBe('')
+  })
+
+  it('D30：回访记录月份取 importMonth，为空时取 visitMonth', () => {
+    const recommendations = [
+      { customerName: '甲', productName: '云主机', importMonths: ['2026-08'], lowScoreLt7Count: 1 },
+      { customerName: '甲', productName: '云主机', importMonths: ['2026-09'], lowScoreLt7Count: 5 },
+    ]
+    const [row] = buildPostUseCustomerVisitRows(
+      [{ visitMonth: '2026-09', customerName: '甲', productName: '云主机' }],
+      recommendations,
+    )
+    expect(row['7分以下总次数']).toBe(5)
+  })
+
+  it('D30 兼容：回访记录无月份且条目也无月份（未按月分行的旧形态）时仍按客户 × 产品匹配', () => {
+    const [row] = buildPostUseCustomerVisitRows(
+      [{ customerName: '甲', productName: '云主机' }],
+      [{ customerName: '甲', productName: '云主机', lowScoreLt7Count: 2, triggerType: '重点客户' }],
+    )
+    expect(row['7分以下总次数']).toBe(2)
+    expect(row.建议触发类型).toBe('重点客户')
   })
 })

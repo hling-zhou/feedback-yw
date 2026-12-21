@@ -27,6 +27,8 @@ function triggerDownload(blob, filename) {
  *   reasons?: string[]
  *   feedbackReasons?: string[]
  *   feedbackReasonSummary?: string
+ *   channel?: 'console' | 'sms'
+ *   scenes?: string[]
  * }>} recommendations
  */
 export function buildPostUseCallbackRecommendationRows(recommendations) {
@@ -75,10 +77,32 @@ export function buildPostUseCallbackNonTenRows(rows) {
 }
 
 /**
+ * 短信渠道 sheet 的行（2026-12-20 设计 D7 修订）：输入为独立的短信条目（channel 'sms'），
+ * 字段与官网条目同构，只含短信记录——读通用字段，不再有 sms* 专属字段。
+ * @param {Parameters<typeof buildPostUseCallbackRecommendationRows>[0]} smsEntries
+ */
+export function buildPostUseCallbackSmsRows(smsEntries) {
+  return (smsEntries || []).map((item) => ({
+    数据月份: (item.importMonths || []).filter(Boolean).join('、'),
+    客户名称: item.customerName || '',
+    客户编码: item.customerCode || '',
+    产品名称: item.productName || '',
+    建议触发类型: item.triggerType || '',
+    短信低分次数: item.lowScoreLt7Count || 0,
+    短信分数分布: item.scoreBreakdown || '',
+    问卷场景: (item.scenes || []).filter(Boolean).join('；'),
+    // 短信条目只含短信记录，条目级 feedbackReasonSummary 即短信反馈原因
+    反馈原因: item.feedbackReasonSummary || '',
+    建议回访原因: item.recommendedReason || '',
+  }))
+}
+
+/**
  * @param {Parameters<typeof buildPostUseCallbackRecommendationRows>[0]} recommendations
  * @param {Parameters<typeof buildPostUseCallbackNonTenRows>[0]} callbackNonTenRows
+ * @param {Parameters<typeof buildPostUseCallbackRecommendationRows>[0]} [smsEntries]
  */
-export function buildPostUseCallbackWorkbook(recommendations, callbackNonTenRows) {
+export function buildPostUseCallbackWorkbook(recommendations, callbackNonTenRows, smsEntries = []) {
   const recommendationRows = buildPostUseCallbackRecommendationRows(recommendations)
   const callbackRows = buildPostUseCallbackNonTenRows(callbackNonTenRows)
   const wb = XLSX.utils.book_new()
@@ -96,6 +120,14 @@ export function buildPostUseCallbackWorkbook(recommendations, callbackNonTenRows
     ),
     '投诉回访非10分',
   )
+  const smsRows = buildPostUseCallbackSmsRows(smsEntries)
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      smsRows.length ? smsRows : [{ 提示: '当前范围内暂无短信渠道建议回访记录' }],
+    ),
+    '短信渠道',
+  )
   return wb
 }
 
@@ -103,13 +135,15 @@ export function buildPostUseCallbackWorkbook(recommendations, callbackNonTenRows
  * @param {Parameters<typeof buildPostUseCallbackRecommendationRows>[0]} recommendations
  * @param {Parameters<typeof buildPostUseCallbackNonTenRows>[0]} callbackNonTenRows
  * @param {string} [scopeLabel]
+ * @param {Parameters<typeof buildPostUseCallbackRecommendationRows>[0]} [smsEntries]
  */
 export function downloadPostUseCallbackRecommendationsExcel(
   recommendations,
   callbackNonTenRows,
   scopeLabel = '当前范围',
+  smsEntries = [],
 ) {
-  const wb = buildPostUseCallbackWorkbook(recommendations, callbackNonTenRows)
+  const wb = buildPostUseCallbackWorkbook(recommendations, callbackNonTenRows, smsEntries)
   const buffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' })
   const datePart = new Date().toISOString().slice(0, 10)
   const safeScope = String(scopeLabel || '当前范围').replace(/[\\/:*?"<>|]+/g, '-')

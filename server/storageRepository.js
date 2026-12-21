@@ -294,6 +294,25 @@ export const storageRepository = {
     return records
   },
 
+  /**
+   * 按省代表回访记录 id 反查用后即评明细（2026-12-18 设计 D22 删除联动）。
+   * 走 payload JSON 字段查询，不依赖全表 listRecords 扫描；只返回 post_use_rating 明细。
+   * @param {string} customerVisitId
+   * @returns {string[]} 明细 id 列表
+   */
+  listRecordIdsByCustomerVisitId(customerVisitId) {
+    const target = String(customerVisitId ?? '').trim()
+    if (!target) return []
+    const db = getDb()
+    const rows = db
+      .prepare(
+        `SELECT id FROM records
+         WHERE data_source_type = 'post_use_rating' AND json_extract(payload, '$.customerVisitId') = ?`,
+      )
+      .all(target)
+    return rows.map((row) => String(row.id || '')).filter(Boolean)
+  },
+
   listTicketRecordsForFollowUpImport() {
     const db = getDb()
     const rows = db

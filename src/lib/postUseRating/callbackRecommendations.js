@@ -4,9 +4,10 @@ import {
 } from '../../domain/postUseRatingImport.js'
 import { getEffectiveRootCauseReview } from '../../domain/rootCauseReview.js'
 import { POST_USE_RATING_PRODUCT_NAMES } from '../productCatalog/postUseRatingProducts.js'
-import { FEEDBACK_REASON_PLACEHOLDERS, isSubstantiveFeedbackReason, splitFeedbackReasonPieces } from './reasonTaxonomy.js'
+import { FEEDBACK_REASON_PLACEHOLDERS, isSubstantiveFeedbackReason, isValidCustomerText, splitFeedbackReasonPieces } from './reasonTaxonomy.js'
 import { normalizeTicketId } from '../desensitize.js'
 import { buildTicketRecordIndex } from '../followUpSatisfactionImport.js'
+import { mergeWebSurveyRecords } from './feedbackMerger.js'
 import { normalizePostUseKeyCustomers } from '../storage.js'
 import { getDisplayCustomerRequest } from '../ticketAnalysis/ticketAnalysisSources.js'
 
@@ -42,10 +43,6 @@ const CHANNEL_DISPLAY_NAMES = {
 
 const CHANNEL_DISPLAY_ORDER = ['官网评分类', '选项类', '短信渠道', '投诉回访']
 
-function channelDisplayName(record) {
-  return CHANNEL_DISPLAY_NAMES[normalizeChannel(record)] || ''
-}
-
 function sortChannelLabels(labels) {
   const set = labels instanceof Set ? labels : new Set(labels || [])
   return CHANNEL_DISPLAY_ORDER.filter((name) => set.has(name)).concat(
@@ -79,11 +76,6 @@ function getTouchpointPageName(record) {
     normalizeText(record.touchpointPageName) ||
     normalizeText(record.sourceColumns?.['触点页面名称'])
   )
-}
-
-function relatedGroupKey(record) {
-  const productName = normalizeText(record.productName || record.product)
-  return `${normalizeCustomerKey(record)}\u0000${productName}`
 }
 
 function pickLatestSurveyRecord(records) {
@@ -160,6 +152,12 @@ export function isKeyCustomerName(customerName, keyCustomers = []) {
 export const EMPTY_SURVEY_NAME_LABEL = '未填写问卷名'
 
 function surveyNameForBreakdown(record) {
+  // 2026-12-19 设计 D5：短信记录的分布键标为「短信·问卷场景」；问卷场景为空或占位词时标为「短信」
+  if (normalizeChannel(record) === 'sms') {
+    const scene = normalizeText(record.scene)
+    const label = scene && !FEEDBACK_REASON_PLACEHOLDERS.has(scene) ? `短信·${scene}` : '短信渠道'
+    return label
+  }
   return getSurveyName(record) || EMPTY_SURVEY_NAME_LABEL
 }
 
@@ -210,6 +208,25 @@ export function questionnaireCallbackItemKey(item) {
     .sort()
   const monthPart = months.length ? `:${months.join('|')}` : ''
   return `q:${code || name}:${product}${monthPart}`
+}
+
+/**
+ * 短信条目键（2026-12-20 设计 D7 修订）：短信与官网在清单中是两类独立条目，前缀 s: 区分。
+ * 客户、产品、月份段与 questionnaireCallbackItemKey 同形态——发送/存档合并时只需把
+ * 前缀 s: 换成 q: 即得到合并后记录的身份（见 callbackFollowupTables.mergeFollowupEntries）。
+ * @param {object} item 短信条目（字段同官网条目）
+ */
+export function smsCallbackItemKey(item) {
+  return `s:${questionnaireCallbackItemKey(item).slice(2)}`
+}
+
+/**
+ * 短信条目键 → 合并记录身份键（q: 前缀）。非 s: 键原样返回。
+ * @param {string} itemKey
+ */
+export function toMergedFollowupKey(itemKey) {
+  const key = String(itemKey || '')
+  return key.startsWith('s:') ? `q:${key.slice(2)}` : key
 }
 
 export function callbackNonTenItemKey(item) {
@@ -274,14 +291,26 @@ function buildRecommendedReason(group, lowScoreLt7Count, scoreBreakdown, feedbac
 
 function isCallbackTriggerChannel(record) {
   const channel = normalizeChannel(record)
-  return channel === 'console' || channel === 'option'
+  // 2026-12-20 设计 D7 修订：短信进入清单，但与官网分成两类独立条目（分组键带渠道段，见下方 groups）
+  return channel === 'console' || channel === 'option' || channel === 'sms'
 }
 
 /**
- * 建议回访：官网评分类或选项类 + 云网产品，且满足任一路径：
- * - 低于7分 + 重点客户 或 同一客户单月低分至少2次（2026-11-04 口径修正：按客户×自然月
- *   跨产品累计，未达标月份不入选；重点客户/负面反馈路径不看频次）
- * - 反馈原因含实质负面表述（不看分数，不要重点/高频）
+ * 短信记录的归属主体是否有效（2026-12-20 拍板）：客户名称或产品名称为空、或为占位词
+ * （无/不涉及 等）时不入选——没有可回访的客户或产品。判据单源 reasonTaxonomy.isValidCustomerText。
+ * 仅用于短信记录；官网记录保持原口径（匿名客户允许进入清单）。
+ * @param {object} record
+ */
+function hasValidSmsSubject(record) {
+  return isValidCustomerText(record?.customerName) && isValidCustomerText(record?.productName || record?.product)
+}
+
+/**
+ * 建议回访清单（官网评分类 / 选项类 / 短信渠道 + 云网产品）。
+ * 入选规则（2026-12-19 设计 D34）：反馈原因含实质负面表述，或低于 7 分——二者满足其一即入选。
+ * 重点客户、高频低分（同一客户单月低分 ≥2 次）不再决定入选，只作为「建议触发类型」的标记。
+ * 官网行与选项行先按 D32 合并成一条反馈，再做入选判定与低分计数（一次反馈只判定、计数一次）。
+ * 清单按「渠道 × 客户 × 产品 × 月份」分行（D27）。
  * @param {import('../types.js').FeedbackRecord[]} records
  * @param {string[]} keyCustomers
  * @param {{ productNames?: string[] }} [opts]
@@ -289,24 +318,26 @@ function isCallbackTriggerChannel(record) {
 export function buildPostUseCallbackRecommendations(records, keyCustomers = [], opts = {}) {
   const keywords = normalizePostUseKeyCustomers(keyCustomers)
   const productNames = resolveProductNames(opts.productNames)
-  const channelScoped = (records || [])
-    .filter((record) => isPostUseRatingLibraryRecord(record))
-    .filter((record) => isCallbackTriggerChannel(record))
-    .filter((record) => productNames.has(normalizeText(record.productName || record.product)))
+  const channelScoped = mergeWebSurveyRecords(
+    (records || [])
+      .filter((record) => isPostUseRatingLibraryRecord(record))
+      .filter((record) => isCallbackTriggerChannel(record))
+      .filter((record) => productNames.has(normalizeText(record.productName || record.product)))
+      // 2026-12-20 拍板：短信记录客户/产品为空或占位词时不入选（不进入低分计数，也不进入清单）
+      .filter((record) => normalizeChannel(record) !== 'sms' || hasValidSmsSubject(record)),
+  )
   const scoped = channelScoped.filter(
     (record) => isLowScoreRecord(record) || recordHasNegativeFeedback(record),
   )
 
   /**
-   * 2026-11-04 需求6（口径修正，用户拍板）：低分计数按「客户 × 自然月」分别累计，跨产品合并
-   * （key = customerCountKey\u0000importMonth）；记录入选仅看其所在月份的计数是否达阈值，
-   * 未达标月份的低分记录不再因「范围内累计达标」被全量带入。
-   * importMonth 为导入管线注入的动态字段（FeedbackRecord 类型未声明，运行时恒存在），
-   * 此处局部放宽类型避免 TS2339 新增。
+   * 低分计数按「客户 × 自然月」分别累计，跨产品合并（key = customerCountKey\u0000importMonth），
+   * 跨渠道合计（官网 + 短信，2026-12-20 设计 D7）；计数对象是 D32 合并后的反馈，一次反馈只计一次。
+   * 该计数自 2026-12-19 设计 D34 起不再决定入选，只用于「高频低分客户」标记（同一客户单月 ≥2 次）。
    */
   /** @type {Map<string, number>} */
   const customerLowScoreCounts = new Map()
-  for (const record of /** @type {typeof channelScoped & { importMonth?: string }[]} */ (channelScoped)) {
+  for (const record of channelScoped) {
     if (!isLowScoreRecord(record)) continue
     const customerKey = normalizeText(record.customerName) || normalizeText(record.customerCode)
     if (!customerKey) continue
@@ -316,7 +347,7 @@ export function buildPostUseCallbackRecommendations(records, keyCustomers = [], 
   }
 
   const groups = new Map()
-  for (const record of /** @type {typeof scoped & { importMonth?: string }[]} */ (scoped)) {
+  for (const record of scoped) {
     const customerName = normalizeText(record.customerName) || '匿名客户'
     const customerCode = normalizeText(record.customerCode)
     const productName = normalizeText(record.productName || record.product)
@@ -328,12 +359,19 @@ export function buildPostUseCallbackRecommendations(records, keyCustomers = [], 
     const isHighFrequency = Number(customerLowScoreCounts.get(monthCountKey) || 0) >= 2
     const hasNegative = recordHasNegativeFeedback(record)
     const isLowScore = isLowScoreRecord(record)
-    // 重点客户 / 负面反馈路径无月计数门槛（2026-11-04 6c 拍板：保持不看频次的既有语义）
-    if (!hasNegative && !(isLowScore && (isKeyCustomer || isHighFrequency))) continue
+    // 2026-12-19 设计 D34（入选规则简化）：低于 7 分或反馈原因含实质负面表述即入选。
+    // 重点客户 / 高频低分不再决定入选，只作为「建议触发类型」的标记（isKeyCustomer / isHighFrequency 照常计算）。
+    if (!hasNegative && !isLowScore) continue
 
-    const key = `${normalizeCustomerKey(record)}\u0000${productName}`
+    // 2026-12-20 设计 D7 修订：分组键带渠道段——短信与官网同客户同产品同月是两条独立条目
+    // 2026-12-19 设计 D27：分组键再带月份段——清单按「客户 × 产品 × 月份」分行，每月一行；
+    // 条目键随之恒为单月形式 q:客户:产品:月份（importMonths 恒为单元素）
+    const channel = normalizeChannel(record) === 'sms' ? 'sms' : 'console'
+    const importMonth = normalizeText(record.importMonth)
+    const key = `${channel}\u0000${normalizeCustomerKey(record)}\u0000${productName}\u0000${importMonth}`
     const group = groups.get(key) || {
       key,
+      channel,
       customerName,
       customerCode,
       productName,
@@ -341,6 +379,7 @@ export function buildPostUseCallbackRecommendations(records, keyCustomers = [], 
       evidenceRecordIds: [],
       triggerRecords: [],
       scoreBreakdown: new Map(),
+      scenes: new Set(),
       latestFeedbackAt: '',
       isKeyCustomer: false,
       isHighFrequency: false,
@@ -348,8 +387,14 @@ export function buildPostUseCallbackRecommendations(records, keyCustomers = [], 
     }
     const score = Number(record.ratingScore)
     group.importMonths.add(normalizeText(record.importMonth))
-    group.evidenceRecordIds.push(String(record.id))
+    // D32：合并后的反馈带 sourceRecordIds（官网行 + 选项行全部原始 id）；未合并的记录（短信等）只有自身 id
+    const sourceRecordIds = 'sourceRecordIds' in record ? record.sourceRecordIds : undefined
+    group.evidenceRecordIds.push(...(sourceRecordIds || [String(record.id)]))
     group.triggerRecords.push(record)
+    if (channel === 'sms') {
+      const scene = normalizeText(record.scene)
+      if (scene) group.scenes.add(scene)
+    }
     if (isLowScore) {
       const breakdownKey = scoreBreakdownKey(record, score)
       group.scoreBreakdown.set(breakdownKey, (group.scoreBreakdown.get(breakdownKey) || 0) + 1)
@@ -363,18 +408,8 @@ export function buildPostUseCallbackRecommendations(records, keyCustomers = [], 
     groups.set(key, group)
   }
 
-  /** @type {Map<string, import('../types.js').FeedbackRecord[]>} */
-  const relatedByKey = new Map()
-  for (const record of records || []) {
-    if (!isPostUseRatingRecord(record)) continue
-    const productName = normalizeText(record.productName || record.product)
-    if (!productName || !productNames.has(productName)) continue
-    const key = relatedGroupKey(record)
-    const list = relatedByKey.get(key) || []
-    list.push(record)
-    relatedByKey.set(key, list)
-  }
-
+  // 2026-12-19 设计 D28：涉及渠道 / 问卷名改取「该条目的入选记录」，不再按客户 × 产品
+  // 从全部原始记录里拉相关记录（旧 relatedByKey 已删除）——未入选的记录不再影响条目展示。
   return [...groups.values()]
     .map((group) => {
       const lowScoreLt7Count = group.triggerRecords.filter(isLowScoreRecord).length
@@ -398,23 +433,31 @@ export function buildPostUseCallbackRecommendations(records, keyCustomers = [], 
         feedbackReasonsAll.filter((text) =>
           splitFeedbackReasonPieces(text).some((piece) => isSubstantiveFeedbackReason(piece))),
       )
-      const related = relatedByKey.get(group.key) || group.triggerRecords
+      const related = group.triggerRecords
       const latestSurveyRecord = pickLatestSurveyRecord(related)
+      // 涉及渠道 = 该条目入选记录的渠道集合；D32 合并成对的反馈带 mergedChannels（官网评分类 + 选项类）
       const channelLabels = new Set()
       for (const record of related) {
-        const label = channelDisplayName(record)
-        if (label) channelLabels.add(label)
+        for (const channel of record.mergedChannels || [normalizeChannel(record)]) {
+          const label = CHANNEL_DISPLAY_NAMES[channel] || ''
+          if (label) channelLabels.add(label)
+        }
       }
-      if (!channelLabels.size) channelLabels.add('官网评分类')
+      if (!channelLabels.size) channelLabels.add(group.channel === 'sms' ? '短信渠道' : '官网评分类')
       return {
-        itemKey: questionnaireCallbackItemKey(group),
+        // 2026-12-20 设计 D7 修订：短信条目键前缀 s:，官网条目 q:；两类条目字段同构，
+        // 各自只含本渠道的记录（triggerRecords / lowScoreLt7Count / scoreBreakdown / 反馈原因等）
+        itemKey: group.channel === 'sms' ? smsCallbackItemKey(group) : questionnaireCallbackItemKey(group),
         sourceType: 'questionnaire',
+        channel: group.channel,
         customerName: group.customerName,
         customerCode: group.customerCode,
         productName: group.productName,
         importMonths: [...group.importMonths].filter(Boolean).sort(),
         triggerType: buildTriggerType(group.isKeyCustomer, group.isHighFrequency, group.isNegativeFeedback),
         lowScoreLt7Count,
+        // 仅短信条目有值：该条目下短信的问卷场景集合（去重排序）
+        scenes: [...group.scenes].sort((a, b) => a.localeCompare(b, 'zh')),
         scoreBreakdown,
         quoteCount: quotes.length,
         reasonCount: reasons.length,
@@ -472,6 +515,8 @@ export function buildPostUseCallbackNonTenRecords(records, opts = {}) {
         id: String(record.id || record.originalTicketId || `${record.customerName || ''}-${record.productName || record.product || ''}`),
         productName: normalizeText(record.productName || record.product),
         originalTicketId,
+        // 12-19 设计方案 4：回访工单编号（来源列「回访工单编号」）透传到清单条目，投诉回访 tab 新增列展示
+        followUpTicketId: normalizeText(record.followUpTicketId),
         score,
         customerName: normalizeText(record.customerName),
         customerCode: normalizeText(record.customerCode),

@@ -36,6 +36,30 @@ export const WEB_CALLBACK_SHEET = '投诉处理-电话回访'
 const SCORE_COL_CALLBACK = '请您对本次投诉的整体服务情况进行评价'
 
 /**
+ * 短信表五道题各自的得分列。原始表头重名都叫「得分」，解析时按出现顺序改名为
+ * 得分 / 得分_2 ~ 得分_5（parseFile.js sheetToRows 的重名规则）。
+ */
+const SMS_ITEM_SCORE_COLUMNS = ['得分', '得分_2', '得分_3', '得分_4', '得分_5']
+const SMS_WEIGHTED_SCORE_HEADER = '得分（加权）'
+
+/**
+ * 短信行得分：加权列有值用它；空白时取五道题得分列中有值列的均值（两位小数，
+ * 与加权分口径一致）；五列全空返回 null（该行不入库）。
+ * @param {Record<string, string>} row
+ * @returns {number | null}
+ */
+export function resolveSmsScore(row) {
+  const weighted = parseScore(row[SMS_WEIGHTED_SCORE_HEADER])
+  if (weighted != null) return weighted
+  const itemScores = SMS_ITEM_SCORE_COLUMNS
+    .map((column) => parseScore(row[column]))
+    .filter((score) => score != null)
+  if (!itemScores.length) return null
+  const sum = itemScores.reduce((total, score) => total + Number(score), 0)
+  return Math.round((sum / itemScores.length) * 100) / 100
+}
+
+/**
  * @param {string | undefined | null} text
  */
 function cell(text) {
@@ -178,7 +202,7 @@ export function normalizeSmsRows(rows) {
   const out = []
   for (const row of rows) {
     if (cell(row[SMS_STATUS_HEADER]) !== '客户已反馈') continue
-    const score = parseScore(row['得分（加权）'] ?? row['得分'])
+    const score = resolveSmsScore(row)
     if (score == null) continue
     out.push({
       channel: 'sms',

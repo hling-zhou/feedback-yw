@@ -338,6 +338,68 @@ describeApi('mail API', () => {
     expect(postUseVisitDispatchRepository.list()).toHaveLength(2)
   })
 
+  it('2026-12-18 D9：dispatchItems 带 sourceRecordIds 被接受并写入标记 payload；不带该字段的旧形态照常通过', async () => {
+    const { postUseVisitDispatchRepository } = await import('../postUseVisitDispatchRepository.js')
+    // beforeEach 会清空发信通道与公网地址：本用例自备前提（不依赖其他用例留下的状态）
+    await app.inject({
+      method: 'PUT',
+      url: '/api/mail/public-url',
+      headers: authHeader('admin'),
+      payload: { publicAppUrl: 'https://insights.example.com' },
+    })
+    await app.inject({
+      method: 'POST',
+      url: '/api/mail/channels',
+      headers: authHeader('admin'),
+      payload: {
+        name: '用后即评来源记录标记',
+        dataSourceType: 'post_use_rating',
+        host: 'smtp.d9.example',
+        fromAddress: 'd9@example.com',
+        password: 'd9-secret',
+      },
+    })
+    const sendWith = (dispatchItems) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/mail/send',
+        headers: authHeader('editor'),
+        payload: {
+          templateId: 'callback_visit_list',
+          dataSourceType: 'post_use_rating',
+          periodLabel: '2026年10月',
+          linkKind: 'workbench',
+          to: ['visit-team@example.com'],
+          attachment: {
+            filename: '待省代表回访表-d9.xlsx',
+            mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml-sheet',
+            contentBase64: Buffer.from('xlsx').toString('base64'),
+          },
+          dispatchItems,
+        },
+      })
+
+    // schema 是 additionalProperties: false——漏声明该字段会让整个请求被 400 拒绝
+    const send = await sendWith([
+      {
+        itemKey: 'q:D9MAIL:弹性公网IP:2026-10',
+        sourceType: 'questionnaire',
+        customerName: '丁',
+        productName: '弹性公网IP',
+        importMonth: '2026-10',
+        sourceRecordIds: ['r-mail-1', 'r-mail-2'],
+      },
+      { itemKey: 'c:D9-LEGACY', sourceType: 'callback_non_ten', customerName: '戊', productName: '云监控', importMonth: '2026-10' },
+    ])
+    expect(send.statusCode).toBe(200)
+    expect(send.json().marked).toBe(2)
+
+    const items = postUseVisitDispatchRepository.list()
+    expect(items.find((item) => item.itemKey === 'q:D9MAIL:弹性公网IP:2026-10')?.sourceRecordIds).toEqual(['r-mail-1', 'r-mail-2'])
+    // 旧形态（不带该字段）：payload 里归一为 []，不影响标记成功
+    expect(items.find((item) => item.itemKey === 'c:D9-LEGACY')?.sourceRecordIds).toEqual([])
+  })
+
   it('keeps the report attachment when sending with the callback template', async () => {
     await app.inject({
       method: 'PUT',

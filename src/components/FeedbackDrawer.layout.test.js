@@ -118,4 +118,15 @@ describe('FeedbackDrawer layout', () => {
     // 旧形态禁回潮：重开不再恒置 null（兜底误落「新增」的根因形态）
     expect(src).not.toContain('setEstablishedMode(null)\n    setNewActionProductKey')
   })
+
+  it('12-18 设计 D22（D8）：「省代表回访」块按 customerVisitId 取回访记录，不再直读 feedback.customerVisit', () => {
+    // 解析入口：resolveCustomerVisit(feedback, customerVisitById)，有 id 走索引、无 id 回退旧快照
+    expect(src).toContain("import { resolveCustomerVisit } from '../lib/postUseRating/visitRecords.js'")
+    expect(src).toContain('() => resolveCustomerVisit(feedback, customerVisitById)')
+    // 块内全部消费局部变量 customerVisit；直读旧快照的形态不再出现（回潮即红）
+    expect(src).not.toContain('feedback.customerVisit')
+    // 块本身仍在，且以解析结果为门控（带 id 但找不到记录 → 不显示该块）
+    expect(src).toContain('{customerVisit ? (')
+    expect(src).toContain('page-card-title">省代表回访</span>')
+  })
 })

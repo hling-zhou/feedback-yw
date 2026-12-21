@@ -11,6 +11,9 @@ import PostUseReportIssueLinker from './PostUseReportIssueLinker.jsx'
 import PostUseAttachments from './PostUseAttachments.jsx'
 import FieldEditorMeta from './FieldEditorMeta.jsx'
 import PostUseOptimizationSection from './PostUseOptimizationSection.jsx'
+import PostUseFeedbackText from './PostUseFeedbackText.jsx'
+import PostUseSourceRecordList from './PostUseSourceRecordList.jsx'
+import { resolveVisitSourceLabel } from '../../lib/postUseRating/sourceRecordDetails.js'
 import ActionCopyIcon from '../common/ActionCopyIcon.jsx'
 
 /** @typedef {import('../../lib/postUseRating/visitRecords.js').PostUseVisitRecord} PostUseVisitRecord */
@@ -42,6 +45,13 @@ export default function PostUseVisitDrawer({ record, open, onClose, onSaved, onP
     if (evaluation) return '评估中'
     return '待评估'
   }, [record?.internalEvaluationDetail, record?.internalConclusion, record?.evaluationSubmitted])
+
+  // 2026-12-19 设计 E4：来源标签优先按来源记录分组取，未加载时回退 originalTicketId / scoreSource
+  const [sourceGroups, setSourceGroups] = useState(/** @type {import('../../lib/postUseRating/sourceRecordDetails.js').SourceRecordGroup[]} */ ([]))
+  const sourceLabel = useMemo(
+    () => resolveVisitSourceLabel(record, sourceGroups),
+    [record, sourceGroups],
+  )
 
   useEffect(() => {
     if (!open) return
@@ -172,14 +182,28 @@ export default function PostUseVisitDrawer({ record, open, onClose, onSaved, onP
               <Descriptions.Item label="客户编码">{record.customerCode || '—'}<ActionCopyIcon value={record.customerCode || ''} /></Descriptions.Item>
               <Descriptions.Item label="登录账号名称">{record.loginAccountName || '—'}<ActionCopyIcon value={record.loginAccountName || ''} /></Descriptions.Item>
               <Descriptions.Item label="产品名称">{record.productName || '—'}</Descriptions.Item>
-              <Descriptions.Item label="用户反馈原文">{record.userFeedbackText ? <span>【原话】{record.userFeedbackText}</span> : '—'}</Descriptions.Item>
+              <Descriptions.Item label="用户反馈原文">
+                {record.userFeedbackText
+                  ? <PostUseFeedbackText text={record.userFeedbackText} sourceLabel={sourceLabel} />
+                  : '—'}
+              </Descriptions.Item>
               <Descriptions.Item label="回访结果">{record.visitResult || '—'}</Descriptions.Item>
-              {record.scoreSource === '投诉回访' && (
-                <Descriptions.Item label="相应投诉工单">{record.originalTicketId || '—'}</Descriptions.Item>
-              )}
+              {/* 12-19 设计 §3.1：相应投诉工单有值即显示，不再按 scoreSource 门控 */}
+              {record.originalTicketId ? (
+                <Descriptions.Item label="相应投诉工单">{record.originalTicketId}</Descriptions.Item>
+              ) : null}
               <Descriptions.Item label="涉及评价">{record.ratingText || '—'}</Descriptions.Item>
               <Descriptions.Item label="更新时间">{record.updatedAt || '—'}</Descriptions.Item>
             </Descriptions>
+            {/* 12-19 设计 §3.2（批次 E4）：来源记录展开列表挂在基础信息列表下方（不占列表行），
+                隶属基础信息板块，默认收起；存量记录无 sourceRecordIds 时显示空态提示。
+                preload：抽屉打开即取来源分组，供上方「用户反馈原文」显示来源标签 */}
+            <PostUseSourceRecordList
+              className="mt-2"
+              sourceRecordIds={record.sourceRecordIds}
+              preload
+              onGroupsLoaded={setSourceGroups}
+            />
           </div>
 
           {/* 2026-11-19 优化建议（自动生成）：基础信息下方、经办人/评估表单之前（共享组件两抽屉同源） */}

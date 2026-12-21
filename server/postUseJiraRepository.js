@@ -46,6 +46,38 @@ function normalizeItemKey(value) {
 }
 
 /**
+ * 来源原始记录 id 归一化（2026-12-18 设计 D9）：去空、转字符串、去重，保持首次出现顺序。
+ * 非数组输入归一为 []（方案 6 之前的存档没有该字段）。
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function normalizeSourceRecordIds(value) {
+  const ids = []
+  const seen = new Set()
+  for (const raw of Array.isArray(value) ? value : []) {
+    const text = String(raw ?? '').trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    ids.push(text)
+  }
+  return ids
+}
+
+/**
+ * 再次存档同一 itemKey 时 sourceRecordIds 取并集：保留原有顺序，新 id 追加在后。
+ * 不能用「有值才覆盖」——后一次的 id 列表会整体替换前一次（设计 §3.6 溯源存档链）。
+ * @param {unknown} existingIds
+ * @param {unknown} incomingIds
+ * @returns {string[]}
+ */
+function mergeSourceRecordIds(existingIds, incomingIds) {
+  return normalizeSourceRecordIds([
+    ...normalizeSourceRecordIds(existingIds),
+    ...normalizeSourceRecordIds(incomingIds),
+  ])
+}
+
+/**
  * @param {Record<string, unknown>} raw
  */
 export function normalizeDecision(raw) {
@@ -81,6 +113,8 @@ export function normalizeJiraItem(raw) {
     recommendedReason: String(raw?.recommendedReason || '').trim(),
     originalTicketId: String(raw?.originalTicketId || '').trim(),
     scoreSource: String(raw?.scoreSource || '').trim(),
+    // 2026-12-18 设计 D9：来源原始记录 id（用后即评明细 id）；方案 6 之前的存档为 []
+    sourceRecordIds: normalizeSourceRecordIds(raw?.sourceRecordIds),
     jiraTicket: String(raw?.jiraTicket || '').trim(),
     status,
     progress: String(raw?.progress || '').trim(),
@@ -244,6 +278,8 @@ export const postUseJiraRepository = {
               recommendedReason: incoming.recommendedReason || existing.recommendedReason,
               originalTicketId: incoming.originalTicketId || existing.originalTicketId,
               scoreSource: incoming.scoreSource || existing.scoreSource,
+              // D9：取并集（保留原顺序、新 id 追加在后），不用「有值才覆盖」
+              sourceRecordIds: mergeSourceRecordIds(existing.sourceRecordIds, incoming.sourceRecordIds),
               sourceType: incoming.sourceType || existing.sourceType,
               assigneeId: incoming.assigneeId || existing.assigneeId,
               assigneeName: incoming.assigneeName || existing.assigneeName,
@@ -638,13 +674,28 @@ export const postUseJiraRepository = {
 
   /**
    * 2026-11-10 需求③（用户拍板）：删除省代表回访记录 → 联动重置建议回访清单勾选。
-   * 按被删回访的身份三元组（月+产品+客户）拼出 q: 前缀，把同前缀且月份包含的决策
-   * needCustomerVisit 置 false（清单恢复未勾选态）。判定模式与 clearTraceDecisionsForDeletedItem
-   * 同款（前缀相同 + 存储键月份 ⊆ 被删月份，或存储键无月份段=旧格式兜底）。
-   * @param {{ month: string, productName: string, customerCode?: string, customerName?: string }} identity
+   * 2026-12-18 设计 D19（批次 D6）：清单是一条条目一条回访记录，删除联动改为按被删记录的
+   * sourceItemKey 精确匹配（q:/c:/s: 三类键都适用）。存量回访记录没有 sourceItemKey 时，
+   * 沿用旧逻辑：按身份三元组（月+产品+客户）拼 q: 前缀匹配，判定模式与
+   * clearTraceDecisionsForDeletedItem 同款（前缀相同 + 存储键月份 ⊆ 被删月份，或存储键无月份段=旧格式兜底）。
+   * @param {{ month: string, productName: string, customerCode?: string, customerName?: string, sourceItemKey?: string }} identity
    * @returns {number} 重置勾选的决策条数
    */
   clearVisitDecisionsForDeletedVisit(identity) {
+    const sourceItemKey = String(identity?.sourceItemKey || '').trim()
+    if (sourceItemKey) {
+      const row = getDb()
+        .prepare(`SELECT item_key, payload FROM post_use_callback_decisions WHERE item_key = ?`)
+        .get(sourceItemKey)
+      if (!row) return 0
+      const decision = normalizeDecision(parseJson(row.payload))
+      if (!decision.needCustomerVisit) return 0
+      getDb()
+        .prepare(`UPDATE post_use_callback_decisions SET payload = ? WHERE item_key = ?`)
+        .run(stringifyJson({ ...decision, needCustomerVisit: false, updatedAt: nowIso() }), row.item_key)
+      bumpDataRevision()
+      return 1
+    }
     const month = String(identity?.month || '').trim()
     const productName = String(identity?.productName || '').trim()
     const customerCode = String(identity?.customerCode || '').trim()

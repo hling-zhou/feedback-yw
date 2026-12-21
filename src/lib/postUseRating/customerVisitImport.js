@@ -1,7 +1,7 @@
 /**
- * 省代表回访 Excel 导入：解析、软匹配用后即评明细、双写 visit_records + customerVisit
+ * 省代表回访 Excel 导入：解析、按四步查找更新回访记录（2026-12-19 设计 §3.8）。
+ * 导入只回写省代表填写的回访结果，不改来源信息；挂接用后即评明细已挪到预导入接口（D22）。
  */
-import { isPostUseRatingLibraryRecord } from '../../domain/postUseRatingImport.js'
 import { normalizePostUseActionIds } from '../../domain/postUseActions.js'
 import {
   loadVisitRecords,
@@ -18,13 +18,6 @@ export const INTERNAL_CONCLUSIONS = [
   '无需优化（其他产品问题）',
   '待客户反馈',
 ]
-
-/** @type {Record<string, 'console' | 'sms' | 'callback'>} */
-export const SCORE_SOURCE_TO_CHANNEL = {
-  控制台评分: 'console',
-  短信评分: 'sms',
-  投诉回访: 'callback',
-}
 
 /**
  * @param {string | null | undefined} ratingText e.g. "1分*1"
@@ -53,28 +46,21 @@ function hashVisitKey(parts) {
 }
 
 /**
- * 历史稳定 id：数据月份 + 产品 + 客户。仅用于对齐已入库的单条旧记录。
+ * 稳定 id：数据月份 + 产品 + 客户（+ sourceItemKey）。
+ * 2026-12-19 设计 D21：预导入新产生的记录带上第 4 项 sourceItemKey（对应的清单条目键），
+ * 同客户同产品同月的两条记录（官网条目 / 投诉回访条目）id 因此不同。
+ * 不传 sourceItemKey 时结果与旧算法（三项）完全一致——落地前已存在的记录 id 不改写；
+ * 导入回访结果时新增的记录（来源信息为空，设计 §3.8 D19.5）也按三项生成。
  * @param {string} visitMonth
  * @param {string} productName
  * @param {string} customerKey
+ * @param {string} [sourceItemKey]
  */
-export function stableVisitRecordId(visitMonth, productName, customerKey) {
-  return hashVisitKey([visitMonth, productName, customerKey])
-}
-
-/**
- * 同一客户、产品、月份的多行各自成条。内容与文件内出现次序都参与 id，
- * 再次导入同一份文件时更新原记录，不额外复制。
- * @param {string} visitMonth
- * @param {string} productName
- * @param {string} customerKey
- * @param {string} visitResult
- * @param {string} internalConclusion
- * @param {string} remark
- * @param {number} occurrence
- */
-export function visitContentRecordId(visitMonth, productName, customerKey, visitResult, internalConclusion, remark, occurrence) {
-  return hashVisitKey([visitMonth, productName, customerKey, visitResult, internalConclusion, remark, occurrence])
+export function stableVisitRecordId(visitMonth, productName, customerKey, sourceItemKey) {
+  const source = String(sourceItemKey ?? '').trim()
+  return source
+    ? hashVisitKey([visitMonth, productName, customerKey, source])
+    : hashVisitKey([visitMonth, productName, customerKey])
 }
 
 /**
@@ -108,7 +94,6 @@ export function normalizeCustomerVisitRow(mappedRow) {
   const jiraId = ''
   const ratingRecordId = ''
   const ratingScore = parseRatingScoreFromText(ratingText)
-  const channel = SCORE_SOURCE_TO_CHANNEL[scoreSource] || ''
 
   return {
     visitMonth,
@@ -133,22 +118,7 @@ export function normalizeCustomerVisitRow(mappedRow) {
     jiraId,
     ratingRecordId,
     ratingScore: Number.isFinite(ratingScore) ? ratingScore : undefined,
-    channel,
   }
-}
-
-/**
- * @param {import('../types.js').FeedbackRecord | Record<string, unknown>} record
- */
-function recordRecencyKey(record) {
-  return String(record.createdAt || record.importedAt || record.updatedAt || '')
-}
-
-/**
- * @param {Array<import('../types.js').FeedbackRecord | Record<string, unknown>>} list
- */
-function pickMostRecent(list) {
-  return [...list].sort((a, b) => recordRecencyKey(b).localeCompare(recordRecencyKey(a)))[0]
 }
 
 /**
@@ -164,118 +134,94 @@ export function buildCustomerKey(visit) {
 }
 
 /**
- * @param {import('../types.js').FeedbackRecord | Record<string, unknown>} record
- * @param {ReturnType<typeof normalizeCustomerVisitRow>} visit
+ * 官网条目的清单条目键（导入查找第 1 步用，2026-12-19 设计 §3.8）。
+ * 格式与 callbackRecommendations.questionnaireCallbackItemKey 同构：
+ * `q:` + 客户段（编码优先，回退名称，再回退「匿名客户」）+ `:` + 产品名称 + `:` + 月份。
+ * 注意客户段不带 `code:` / `name:` 前缀——那是 normalizeCustomerKey 的形态，只用于内部分组键，不进 itemKey。
+ * 条目按月分行后（D27）月份段恒为单月，这里直接用 Excel 行的数据月份。
+ * 两个函数必须保持一致——customerVisitImport.test.js 有同构用例锁定。
+ * @param {{ customerCode?: unknown, customerName?: unknown, productName?: unknown, visitMonth?: unknown }} visit
+ * @returns {string}
  */
-function recordMatchesCustomer(record, visit) {
-  const recordCode = String(record.customerCode || '').trim()
-  const recordName = String(record.customerName || '').trim()
-  const visitCode = String(visit.customerCode || '').trim()
-  const visitName = String(visit.customerName || '').trim()
-  const visitUserInfo = String(visit.userInfo || '').trim()
-
-  if (visitCode && recordCode) return recordCode === visitCode
-  if (visitName && recordName) return recordName === visitName
-  if (visitCode && visitUserInfo && recordCode && visitUserInfo.includes(recordCode)) return true
-  if (visitName && visitUserInfo && recordName && visitUserInfo.includes(recordName)) return true
-  return false
+export function buildQuestionnaireSourceItemKey(visit) {
+  const code = String(visit.customerCode || '').trim()
+  const name = String(visit.customerName || '').trim() || '匿名客户'
+  return `q:${code || name}:${String(visit.productName || '').trim()}:${String(visit.visitMonth || '').trim()}`
 }
 
 /**
- * 软匹配 library 用后即评明细
- * 优先级：ratingRecordId > channel+product+customerCode/Name > score+visitMonth
- * @param {Array<import('../types.js').FeedbackRecord | Record<string, unknown>>} candidates
- * @param {ReturnType<typeof normalizeCustomerVisitRow>} visit
- * @returns {{
- *   record: (import('../types.js').FeedbackRecord | Record<string, unknown>) | null
- *   matchedBy: string | null
- *   multiMatch: boolean
- *   skipAttach: boolean
- * }}
+ * 身份键：月份 + 产品 + 客户（编码优先）。四步查找的第 2、3 步按它缩小范围。
+ * @param {import('./visitRecords.js').PostUseVisitRecord} record
+ * @returns {string}
  */
-export function matchLibraryRecord(candidates, visit) {
-  const library = (candidates || []).filter((r) => isPostUseRatingLibraryRecord(r))
-  const channel = visit.channel || SCORE_SOURCE_TO_CHANNEL[visit.scoreSource] || ''
-
-  if (channel === 'callback') {
-    return { record: null, matchedBy: null, multiMatch: false, skipAttach: true }
-  }
-
-  if (visit.ratingRecordId) {
-    const hit = library.find(
-      (r) => r.id === visit.ratingRecordId || r.ratingId === visit.ratingRecordId,
-    )
-    if (hit) {
-      return { record: hit, matchedBy: 'ratingRecordId', multiMatch: false, skipAttach: false }
-    }
-  }
-
-  let pool = library
-  if (channel === 'sms' || channel === 'console') {
-    pool = pool.filter((r) => r.channel === channel)
-  }
-
-  const product = String(visit.productName || '').trim()
-  if (product) {
-    pool = pool.filter((r) => String(r.productName || r.product || '').trim() === product)
-  }
-
-  const withCustomer = pool.filter((r) => recordMatchesCustomer(r, visit))
-
-  /** @param {typeof pool} list @param {string} by */
-  const finish = (list, by) => {
-    if (!list.length) return { record: null, matchedBy: null, multiMatch: false, skipAttach: false }
-    let narrowed = list
-    if (Number.isFinite(visit.ratingScore)) {
-      const byScore = narrowed.filter((r) => Number(r.ratingScore) === visit.ratingScore)
-      if (byScore.length) narrowed = byScore
-    }
-    if (visit.visitMonth) {
-      const byMonth = narrowed.filter((r) => String(r.importMonth || '') === visit.visitMonth)
-      if (byMonth.length) narrowed = byMonth
-    }
-    return {
-      record: pickMostRecent(narrowed),
-      matchedBy: by,
-      multiMatch: narrowed.length > 1,
-      skipAttach: false,
-    }
-  }
-
-  if (withCustomer.length) {
-    return finish(withCustomer, 'channel+product+customer')
-  }
-
-  if (pool.length && (Number.isFinite(visit.ratingScore) || visit.visitMonth)) {
-    return finish(pool, 'channel+product+score+month')
-  }
-
-  return { record: null, matchedBy: null, multiMatch: false, skipAttach: false }
+function identityOf(record) {
+  return [
+    record.importMonth || record.visitMonth || '',
+    record.productName || '',
+    buildCustomerKey(record),
+  ].join('\0')
 }
 
 /**
+ * 导入查找（2026-12-19 设计 §3.8 四步）。返回找到的已有记录，四步都不中返回 null（由调用方新增）。
+ *   1. 按 sourceItemKey 找：Excel 行带「相应投诉工单」用 `c:工单号`，否则用 `q:` 键
+ *   2. 第 1 步没找到、且行带工单号：在身份相同的记录里按 originalTicketId 找
+ *      （落地前预导入的旧记录没有 sourceItemKey）
+ *   3. 第 2 步没找到、且行不带工单号：按身份找，先新后旧——先 sourceItemKey 以 `q:` 开头的记录，
+ *      没有再找 sourceItemKey 为空的记录
+ *   4. 都没有 → 新增（来源信息为空，D19.5）
+ * 不带工单号的行（官网 + 短信合并条目）：发送省代表回访时，勾选的官网行与短信行已按
+ * 「客户 × 产品 × 月份」合并成一条，身份固定为 q: 键（callbackFollowupTables.mergeFollowupEntries，
+ * 2026-12-20 设计 D7）——只勾选短信行时产生的也是 q: 键记录。因此省代表回填的每一行都能由
+ * 第 1 步（或第 3 步）命中合并后的那条记录，与官网/短信无关，导出表不需要区分渠道的列。
+ * 第 1、3 步不认 s: 键：若库内存在 s: 键的回访记录（发送链路不会产生，只有历史数据或其他
+ * 写入路径才可能有），这类记录不会被导入更新，同身份的 q: 记录会被更新。
+ * @param {import('./visitRecords.js').PostUseVisitRecord[]} existing 库内全部回访记录
+ * @param {{ originalTicketId?: unknown, customerCode?: unknown, customerName?: unknown, productName?: unknown }} visit
+ *   导入行（或 dry-run 产出的记录）——本函数只读这四个字段，取值时都做 String(x || '') 兜底
+ * @param {string} month 月份（importMonth 优先，回退 visitMonth）
+ * @returns {import('./visitRecords.js').PostUseVisitRecord | null}
+ */
+export function findExistingVisitRecord(existing, visit, month) {
+  const ticket = String(visit.originalTicketId || '').trim()
+  const sourceItemKey = ticket
+    ? `c:${ticket}`
+    : buildQuestionnaireSourceItemKey({ ...visit, visitMonth: month })
+  const byKey = existing.find((record) => String(record.sourceItemKey || '').trim() === sourceItemKey)
+  if (byKey) return byKey
+
+  const identity = [month, visit.productName, buildCustomerKey(visit)].join('\0')
+  const sameIdentity = existing.filter((record) => identityOf(record) === identity)
+  if (ticket) {
+    return sameIdentity.find((record) => String(record.originalTicketId || '').trim() === ticket) || null
+  }
+
+  // 不带工单号的行只更新不带工单号的记录：投诉回访条目（带 originalTicketId）只能由带工单号的行更新
+  const withoutTicket = sameIdentity.filter((record) => !String(record.originalTicketId || '').trim())
+  const newest = withoutTicket.find((record) => String(record.sourceItemKey || '').trim().startsWith('q:'))
+  if (newest) return newest
+  return withoutTicket.find((record) => !String(record.sourceItemKey || '').trim()) || null
+}
+
+/**
+ * 只做解析与必填校验，不查库。每行产出一条待写入的回访记录（id 由 execute 阶段按查找结果决定）。
+ * unmatched 只剩「必填缺失」一种原因（2026-12-19 设计 §3.8：导入不再要求匹配到明细）。
  * @param {{
  *   rows: Record<string, unknown>[]
- *   libraryRecords: Array<import('../types.js').FeedbackRecord | Record<string, unknown>>
  *   importBatchId?: string
  *   importMonth?: string
  * }} input
  */
-export function runCustomerVisitImportDryRun({ rows, libraryRecords, importBatchId, importMonth }) {
+export function runCustomerVisitImportDryRun({ rows, importBatchId, importMonth }) {
   const importedAt = new Date().toISOString()
   /** @type {import('./visitRecords.js').PostUseVisitRecord[]} */
   const visitRecords = []
-  /** @type {Array<{ id: string; visitRecordIndex: number; customerVisit: Record<string, unknown> }>} */
-  const recordPatches = []
-  /** @type {Array<{ rowIndex: number; reason: string; visit: ReturnType<typeof normalizeCustomerVisitRow> }>} */
+  /** @type {Array<{ rowIndex: number; reason: string, visit: ReturnType<typeof normalizeCustomerVisitRow> }>} */
   const unmatched = []
   /** @type {Array<{ rowIndex: number; message: string }>} */
   const warnings = []
-  let matchedCount = 0
-  let metaOnlyCount = 0
   let detailedFieldMissingCount = 0
   let detailedFieldCompleteCount = 0
-  const contentCounts = new Map()
 
   ;(rows || []).forEach((raw, i) => {
     const rowIndex = i + 1
@@ -287,30 +233,9 @@ export function runCustomerVisitImportDryRun({ rows, libraryRecords, importBatch
       return
     }
 
-    const customerKey = buildCustomerKey(visit)
     const month = importMonth || visit.visitMonth
-    const contentKey = [
-      month,
-      visit.productName,
-      customerKey,
-      visit.visitResult,
-      visit.internalConclusion,
-      visit.remark,
-    ].join('\0')
-    const occurrence = contentCounts.get(contentKey) || 0
-    contentCounts.set(contentKey, occurrence + 1)
-    const id = visitContentRecordId(
-      month,
-      visit.productName,
-      customerKey,
-      visit.visitResult,
-      visit.internalConclusion,
-      visit.remark,
-      occurrence,
-    )
     const visitMeta = {
-      id,
-      importContentId: id,
+      id: '',
       visitMonth: visit.visitMonth,
       importMonth: month,
       productName: visit.productName,
@@ -351,65 +276,12 @@ export function runCustomerVisitImportDryRun({ rows, libraryRecords, importBatch
     } else {
       detailedFieldMissingCount += 1
     }
-
-    const match = matchLibraryRecord(libraryRecords, visit)
-    if (match.skipAttach || visit.channel === 'callback') {
-      metaOnlyCount += 1
-      return
-    }
-
-    if (!match.record?.id) {
-      unmatched.push({ rowIndex, reason: '未匹配到短信/控制台评价明细', visit })
-      return
-    }
-
-    matchedCount += 1
-    if (match.multiMatch) {
-      warnings.push({ rowIndex, message: '多条候选，已取最近一条并标记 multiMatch' })
-    }
-
-    recordPatches.push({
-      id: String(match.record.id),
-      visitRecordIndex: visitRecords.length - 1,
-      customerVisit: {
-        visitMonth: visit.visitMonth,
-        importMonth: importMonth || visit.visitMonth,
-        productName: visit.productName,
-        customerName: visit.customerName,
-        customerCode: visit.customerCode,
-        groupName: visit.groupName,
-        loginAccountName: visit.loginAccountName,
-        originalTicketId: visit.originalTicketId,
-        feedbackSummary: visit.feedbackSummary,
-        userFeedbackText: visit.userFeedbackText,
-        assigneeName: visit.assigneeName || '',
-        scoreSource: visit.scoreSource,
-        ratingText: visit.ratingText,
-        userInfo: visit.userInfo,
-        userInfoDetail: visit.userInfoDetail || visit.userInfo,
-        visitResult: visit.visitResult,
-        visitFeedbackDetail: visit.visitFeedbackDetail || visit.visitResult,
-        internalConclusion: visit.internalConclusion,
-        internalEvaluationDetail: visit.internalEvaluationDetail || visit.internalConclusion,
-        // 2026-11-09：与 visitMeta 同口径——内部评估有值即已评估
-        evaluationSubmitted: Boolean(visit.internalEvaluationDetail || visit.internalConclusion),
-        remark: visit.remark,
-        jiraId: visit.jiraId || undefined,
-        importBatchId: importBatchId || '',
-        importedAt,
-        matchedBy: match.matchedBy,
-        multiMatch: match.multiMatch,
-      },
-    })
   })
 
   return {
     visitRecords,
-    recordPatches,
     unmatched,
     warnings,
-    matchedCount,
-    metaOnlyCount,
     visitMetaCount: visitRecords.length,
     detailedFieldMissingCount,
     detailedFieldCompleteCount,
@@ -417,79 +289,39 @@ export function runCustomerVisitImportDryRun({ rows, libraryRecords, importBatch
 }
 
 /**
+ * 来源字段：发送省代表回访时写入，导入回访结果时保留原值（2026-12-19 设计 §3.8 D19.2、D19.3）。
+ * Excel 的「客户反馈」「评分来源」两列不读——更新已有记录时即使表里填了值也不覆盖。
+ */
+const SOURCE_FIELDS_PRESERVED_ON_UPDATE = ['sourceItemKey', 'sourceRecordIds', 'userFeedbackText', 'scoreSource']
+
+/**
+ * 导入回访结果：四步查找已有记录并更新；找不到的行新增（来源信息为空）。
+ * 只写回访记录本身，不挂接用后即评明细（挂接已在预导入接口写入省代表回访记录时做，D22）。
  * @param {{
- *   adapter: { getMeta: (k: string) => Promise<unknown>; putMeta: (k: string, v: unknown) => Promise<void>; putRecords?: (records: unknown[]) => Promise<void> }
+ *   adapter: { getMeta: (k: string) => Promise<unknown>; putMeta: (k: string, v: unknown) => Promise<void> }
  *   rows: Record<string, unknown>[]
- *   libraryRecords: Array<import('../types.js').FeedbackRecord | Record<string, unknown>>
  *   importBatchId?: string
  *   importMonth?: string
- *   updateRecords?: (records: unknown[]) => Promise<void>
- *   putRecords?: (records: unknown[]) => Promise<void>
  * }} input
  */
-export async function executeCustomerVisitImport({
-  adapter,
-  rows,
-  libraryRecords,
-  importBatchId,
-  importMonth,
-  updateRecords,
-  putRecords,
-}) {
-  const dry = runCustomerVisitImportDryRun({ rows, libraryRecords, importBatchId, importMonth })
+export async function executeCustomerVisitImport({ adapter, rows, importBatchId, importMonth }) {
+  const dry = runCustomerVisitImportDryRun({ rows, importBatchId, importMonth })
 
   let visits = await loadVisitRecords(adapter)
-  /** @param {import('./visitRecords.js').PostUseVisitRecord} record */
-  const identityOf = (record) => [
-    record.importMonth || record.visitMonth || '',
-    record.productName || '',
-    buildCustomerKey(record),
-  ].join('\0')
-  /** @type {Map<string, import('./visitRecords.js').PostUseVisitRecord[]>} */
-  const existingByIdentity = new Map()
-  /** @type {Map<string, import('./visitRecords.js').PostUseVisitRecord[]>} */
-  const incomingByIdentity = new Map()
-  for (const record of visits) {
-    const identity = identityOf(record)
-    const group = existingByIdentity.get(identity) || []
-    group.push(record)
-    existingByIdentity.set(identity, group)
-  }
-  for (const item of dry.visitRecords) {
-    const identity = identityOf(item)
-    const group = incomingByIdentity.get(identity) || []
-    group.push(item)
-    incomingByIdentity.set(identity, group)
-  }
-  /** @type {Map<import('./visitRecords.js').PostUseVisitRecord, import('./visitRecords.js').PostUseVisitRecord>} */
-  const matchedVisits = new Map()
-  for (const [identity, incoming] of incomingByIdentity) {
-    const existing = existingByIdentity.get(identity) || []
-    const taken = new Set()
-    // 多行同身份时先匹配内容 id，避免文件调序把人工信息挪到另一行。
-    for (const item of incoming) {
-      const exact = existing.find((record) =>
-        (record.importContentId || record.id) === item.importContentId && !taken.has(record.id))
-      if (exact) {
-        matchedVisits.set(item, exact)
-        taken.add(exact.id)
-      }
-    }
-    // 内容变化的行按未匹配的原有顺序覆盖，沿用旧 id 以保留附件关联。
-    for (const item of incoming) {
-      if (matchedVisits.has(item)) continue
-      const previous = existing.find((record) => !taken.has(record.id))
-      if (previous) {
-        matchedVisits.set(item, previous)
-        taken.add(previous.id)
-      }
-    }
-  }
+  // 查找只在导入前的快照上做：同一次导入内的行互相看不见（设计 §3.8「现状如此」），
+  // 否则第 1 行新增后会被第 2 行查到而并成一条。
+  const existingBefore = visits
+  /** 同一次导入内已占用的新增 id（同身份多行同时新增时按次序区分） @type {Map<string, number>} */
+  const addedIdCounts = new Map()
 
   for (const item of dry.visitRecords) {
-    const previous = matchedVisits.get(item)
+    const previous = findExistingVisitRecord(existingBefore, item, item.importMonth)
     if (previous) {
       item.id = previous.id
+      // 来源字段保留原值，不被 Excel 覆盖
+      for (const field of SOURCE_FIELDS_PRESERVED_ON_UPDATE) {
+        item[field] = previous[field]
+      }
       const manual = new Set(
         Array.isArray(previous.manualEditedFields) ? previous.manualEditedFields : [],
       )
@@ -503,7 +335,7 @@ export async function executeCustomerVisitImport({
       if (manual.has('remark')) item.remark = String(previous.remark || '')
       // 2026-11-19 优化建议（自动生成）重导保留（DESIGN-用后即评抽屉优化建议 §8）：
       // 优化三字段只由生成链路写入（导入表即使带列也不回写，§7），重导按模板列重建
-      // 对象时若不显式保留会把已生成建议静默清掉——对齐 actionIds 保留先例。
+      // 对象时若不显式保留会把已生成建议静默清掉——对 actionIds 保留先例。
       if (previous.optimizationProduct || previous.optimizationService) {
         item.optimizationProduct = String(previous.optimizationProduct || '')
         item.optimizationService = String(previous.optimizationService || '')
@@ -526,53 +358,22 @@ export async function executeCustomerVisitImport({
           item.fieldEditMeta.actionIds = item.fieldEditMeta.actionId
         }
       }
+      // 预导入态标记随记录保留（dispatchPreloadedAt 是发送时写入的来源信息的一部分）
+      if (previous.dispatchPreloadedAt) item.dispatchPreloadedAt = previous.dispatchPreloadedAt
+    } else {
+      // 新增记录的来源信息为空（D19.5）：不取 Excel 的「评分来源」；客户反馈取 Excel 的值
+      item.sourceItemKey = ''
+      item.sourceRecordIds = []
+      item.scoreSource = ''
+      // id 按 §3.6 三项算法生成，与落地前的记录同一算法；同一次导入内同身份多行同时新增时按次序区分
+      const baseId = stableVisitRecordId(item.importMonth, item.productName, buildCustomerKey(item))
+      const occurrence = addedIdCounts.get(baseId) || 0
+      addedIdCounts.set(baseId, occurrence + 1)
+      item.id = occurrence ? `${baseId}-${occurrence + 1}` : baseId
     }
     visits = upsertVisitRecord(visits, item)
   }
   await saveVisitRecords(adapter, visits)
-
-  if (dry.recordPatches.length) {
-    const byId = new Map((libraryRecords || []).map((r) => [String(r.id), r]))
-    const updated = dry.recordPatches
-      .map((p) => {
-        const base = byId.get(p.id)
-        if (!base) return null
-        const snapshot = { ...p.customerVisit }
-        const current = dry.visitRecords[p.visitRecordIndex]
-        if (current) {
-          const manual = new Set(Array.isArray(current.manualEditedFields) ? current.manualEditedFields : [])
-          if (manual.has('internalEvaluation')) {
-            snapshot.internalEvaluationDetail = current.internalEvaluationDetail
-            snapshot.internalConclusion = current.internalConclusion
-            snapshot.evaluationSubmitted = current.evaluationSubmitted
-          }
-          if (manual.has('assigneeName')) snapshot.assigneeName = current.assigneeName
-          if (manual.has('remark')) snapshot.remark = current.remark
-          if (manual.has('actionId') || manual.has('actionIds')) {
-            snapshot.actionIds = normalizePostUseActionIds(current.actionIds, current.actionId)
-            snapshot.actionId = snapshot.actionIds[0] || ''
-          }
-          if (manual.size) {
-            snapshot.manualEditedFields = [...manual]
-            snapshot.fieldEditMeta = current.fieldEditMeta || {}
-          }
-        }
-        return { ...base, customerVisit: snapshot }
-      })
-      .filter(Boolean)
-
-    const writer =
-      typeof updateRecords === 'function'
-        ? updateRecords
-        : typeof putRecords === 'function'
-          ? putRecords
-          : adapter?.putRecords
-            ? (recs) => adapter.putRecords(recs)
-            : null
-    if (writer && updated.length) {
-      await writer(updated)
-    }
-  }
 
   return dry
 }

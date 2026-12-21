@@ -48,6 +48,15 @@ describeApi('post-use jira API', () => {
     })
     tokens = { editor: signAccessToken(editor) }
 
+    // E1：来源记录接口按 view 权限开放，viewer 可读
+    const viewer = await createUser({
+      username: 'jira_viewer',
+      password: 'ViewerPass12345!',
+      team: '产品运营组',
+      role: 'viewer',
+    })
+    tokens.viewer = signAccessToken(viewer)
+
     const { registerAuthHooks } = await import('../middleware.js')
     const { registerPostUseJiraRoutes } = await import('./postUseJira.js')
     app = Fastify()
@@ -160,6 +169,59 @@ describeApi('post-use jira API', () => {
       headers: authHeader('editor'),
     })
     expect(listed.json().total).toBe(1)
+  })
+
+  it('D9 存档带 sourceRecordIds：同一 itemKey 再次存档取并集（保留原顺序、新 id 追加在后）', async () => {
+    const itemKey = 'q:D9CUST:弹性公网IP:2026-07'
+    const base = {
+      itemKey,
+      sourceType: 'questionnaire',
+      importMonth: '2026-07',
+      customerName: 'D9来源客户',
+      customerCode: 'D9CUST',
+      productName: '弹性公网IP',
+      customerFeedback: '7分以下分布：D9*5分*1次',
+    }
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/post-use-jira',
+      headers: authHeader('editor'),
+      payload: { items: [{ ...base, sourceRecordIds: ['r-d9-a', 'r-d9-b'] }] },
+    })
+    expect(first.statusCode).toBe(200)
+    expect(first.json().items[0].sourceRecordIds).toEqual(['r-d9-a', 'r-d9-b'])
+
+    // 第二次存档：带一个重复 id 和一个新 id → 并集，不能整体替换成 ['r-d9-b', 'r-d9-c']
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/post-use-jira',
+      headers: authHeader('editor'),
+      payload: { items: [{ ...base, sourceRecordIds: ['r-d9-b', 'r-d9-c'] }] },
+    })
+    expect(second.statusCode).toBe(200)
+    expect(second.json().items[0]).toMatchObject({
+      id: first.json().items[0].id,
+      sourceRecordIds: ['r-d9-a', 'r-d9-b', 'r-d9-c'],
+    })
+
+    // 第三次存档不带该字段（旧形态客户端）→ 已有 id 不丢
+    const third = await app.inject({
+      method: 'POST',
+      url: '/api/post-use-jira',
+      headers: authHeader('editor'),
+      payload: { items: [base] },
+    })
+    expect(third.json().items[0].sourceRecordIds).toEqual(['r-d9-a', 'r-d9-b', 'r-d9-c'])
+
+    // 列表读出的是落库 payload；归一化对非数组/空值归一为 []
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/post-use-jira',
+      headers: authHeader('editor'),
+    })
+    const saved = listed.json().items.find((item) => item.itemKey === itemKey)
+    expect(saved?.sourceRecordIds).toEqual(['r-d9-a', 'r-d9-b', 'r-d9-c'])
+    expect(listed.json().items.find((item) => item.itemKey === 'q:C1:弹性公网IP')?.sourceRecordIds).toEqual([])
   })
 
   it('需求8：visit dispatch 标记不可逆且幂等（重复标记保留首次时间与来源）', async () => {
@@ -439,5 +501,53 @@ describeApi('post-use jira API', () => {
     const matches = listed.json().items.filter((item) => item.customerCode === 'C-LEGACY-IMPORT')
     expect(matches).toHaveLength(1)
     expect(matches[0]).toMatchObject({ id: oldId, itemKey: 'q:C-LEGACY-IMPORT:云监控', status: '已处理' })
+  })
+
+  describe('E1 来源记录接口 POST /api/post-use-source-records/resolve（设计 §5.3）', () => {
+    /** @param {string[]} recordIds @param {string} [role] */
+    const resolve = (recordIds, role = 'editor') =>
+      app.inject({ method: 'POST', url: '/api/post-use-source-records/resolve', headers: authHeader(role), payload: { recordIds } })
+
+    it('① 按 id 取到并按来源分三组；viewer 可读；响应不含 rawText 等大字段', async () => {
+      const { storageRepository } = await import('../storageRepository.js')
+      const base = { importMonth: '2026-10', dataSourceType: 'post_use_rating', productName: '云监控', customerName: 'E1客户', customerCode: 'E1C', tenantId: 'default' }
+      storageRepository.putRecord({ ...base, id: 'e1-web', channel: 'console', createdAt: '2026-10-01 09:00:00', surveyName: '控制台评分', feedbackReasonTexts: ['卡顿'], rawText: 'RAW-TEXT-MUST-LEAK' })
+      storageRepository.putRecord({ ...base, id: 'e1-cb', channel: 'callback', followUpTicketId: 'FH-E1', originalTicketId: 'GD-E1', lowScoreReason: '处理慢', rawText: 'RAW-TEXT-MUST-LEAK' })
+      storageRepository.putRecord({ ...base, id: 'e1-sms', channel: 'sms', scene: '使用', commentText: '短信原话', rawText: 'RAW-TEXT-MUST-LEAK' })
+
+      const res = await resolve(['e1-web', 'e1-cb', 'e1-sms'], 'viewer')
+      expect(res.statusCode).toBe(200)
+      const { groups } = res.json()
+      expect(groups.map((g) => g.sourceType)).toEqual(['questionnaire', 'callback', 'sms'])
+      expect(groups[0].records[0]).toMatchObject({ id: 'e1-web', channel: 'console', surveyName: '控制台评分', feedbackReasons: ['卡顿'] })
+      expect(groups[1].records[0]).toMatchObject({ followUpTicketId: 'FH-E1', originalTicketId: 'GD-E1', lowScoreReason: '处理慢' })
+      expect(groups[2].records[0]).toMatchObject({ channel: 'sms', scene: '使用' })
+      expect(res.body).not.toContain('RAW-TEXT-MUST-LEAK')
+    })
+
+    it('② id 不存在时该 id 不出现（其余照常返回）；全部不存在则返回空分组', async () => {
+      const { storageRepository } = await import('../storageRepository.js')
+      storageRepository.putRecord({ id: 'e1-exist', importMonth: '2026-10', dataSourceType: 'post_use_rating', productName: '云监控', customerName: 'E1客户', channel: 'console' })
+      const partial = await resolve(['e1-exist', 'e1-missing'])
+      expect(partial.statusCode).toBe(200)
+      const ids = partial.json().groups.flatMap((g) => g.records.map((r) => r.id))
+      expect(ids).toEqual(['e1-exist'])
+      const none = await resolve(['e1-missing-a', 'e1-missing-b'])
+      expect(none.statusCode).toBe(200)
+      expect(none.json()).toEqual({ groups: [] })
+    })
+
+    it('③ recordIds 为空 / 缺失 / 非数组 → 返回空分组且不查库', async () => {
+      for (const payload of [{ recordIds: [] }, { recordIds: ['', '  '] }, {}, { recordIds: 'not-an-array' }]) {
+        const res = await app.inject({ method: 'POST', url: '/api/post-use-source-records/resolve', headers: authHeader('editor'), payload })
+        expect(res.statusCode).toBe(200)
+        expect(res.json()).toEqual({ groups: [] })
+      }
+    })
+
+    it('④ 权限：未登录 → 401（四个角色都有 view，故 403 只出现在 API Key 访问路径）', async () => {
+      const anonymous = await app.inject({ method: 'POST', url: '/api/post-use-source-records/resolve', payload: { recordIds: ['e1-exist'] } })
+      expect(anonymous.statusCode).toBe(401)
+    })
   })
 })

@@ -175,7 +175,7 @@ export default function PostUseJiraTab({ months = [], periodLabel = '', onStartO
       // 变色锚在 td（feedback-hover-cell）：antd ellipsis 的省略号用 td 自身 color 渲染，
       // 只染内层 span 会出"蓝字+灰省略号"割裂（用户拍板：省略号也要蓝）。
       { title: '客户反馈', dataIndex: 'customerFeedback', ellipsis: true, className: 'feedback-hover-cell',
-        render: (value) => value ? <span>【原话】{value}</span> : '—' },
+        render: (value) => value || '—' },
       { title: '经办人', dataIndex: 'assigneeName', width: 120, ellipsis: true,
         render: (v, row) => v || assigneeMap.get(row.assigneeId) || '—' },
       {

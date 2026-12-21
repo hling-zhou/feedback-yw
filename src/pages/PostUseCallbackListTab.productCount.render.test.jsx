@@ -102,8 +102,10 @@ describe('PostUseCallbackListTab 产品下拉计数口径守卫（计数 = 清�
 
   it('源码层：计数随 Checkbox 快捷筛选联动（12-12 同型修复，计数源与表格行同口径）', () => {
     // countSourceFilter 必须消费两个 Checkbox 快捷开关（消费链断裂即红）
-    expect(source).toContain('if (filterArchivedOnly && !isArchived(item.itemKey')
-    expect(source).toContain('if (filterDispatchedOnly && !isDispatched(item.itemKey')
+    // 12-20 设计 D7：「已纳入」改按合并后的 q: 键判定（inclusionKeyOf），官网行与短信行同组同状态
+    expect(source).toContain('const key = inclusionKeyOf(item)')
+    expect(source).toContain('if (filterArchivedOnly && !isArchived(key)) return false')
+    expect(source).toContain('if (filterDispatchedOnly && !isDispatched(key)) return false')
     // 产品计数与「全部产品」计数共用同一过滤源（两套口径即红）
     expect(source).toContain('const productOptions = useMemo')
     expect(source).toContain('}, [allLists, countSourceFilter])')

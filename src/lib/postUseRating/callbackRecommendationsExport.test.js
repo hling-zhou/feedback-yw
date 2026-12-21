@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import * as XLSX from 'xlsx'
 import {
   buildPostUseCallbackNonTenRows,
   buildPostUseCallbackRecommendationRows,
+  buildPostUseCallbackSmsRows,
   buildPostUseCallbackWorkbook,
 } from './callbackRecommendationsExport.js'
 
@@ -106,12 +108,48 @@ describe('callbackRecommendationsExport', () => {
     ])
   })
 
-  it('builds workbook with two sheets', () => {
+  it('builds workbook with three sheets (12-19 设计 D18：短信渠道)', () => {
     const wb = buildPostUseCallbackWorkbook(
       [{ customerName: '中国铁塔', productName: '弹性公网IP', recommendedReason: '建议回访' }],
       [{ productName: '弹性公网IP', score: 8, customerName: '客户A' }],
     )
 
-    expect(wb.SheetNames).toEqual(['官网问卷类建议回访', '投诉回访非10分'])
+    expect(wb.SheetNames).toEqual(['官网问卷类建议回访', '投诉回访非10分', '短信渠道'])
+    // 未传 smsEntries 时短信 sheet 只有空表提示行
+    const smsSheet = wb.Sheets['短信渠道']
+    expect(XLSX.utils.sheet_to_json(smsSheet)).toEqual([{ 提示: '当前范围内暂无短信渠道建议回访记录' }])
+  })
+
+  it('exports sms rows reading the generic entry fields (B7，12-20 修订：短信条目与官网条目同构)', () => {
+    const rows = buildPostUseCallbackSmsRows([
+      {
+        importMonths: ['2026-06'],
+        customerName: '普通客户',
+        customerCode: 'C2',
+        productName: '弹性公网IP',
+        channel: 'sms',
+        triggerType: '高频低分客户；负面反馈',
+        lowScoreLt7Count: 1,
+        scoreBreakdown: '短信·移动云产品使用场景*4分*1次',
+        scenes: ['移动云产品使用场景'],
+        // 短信条目只含短信记录，条目级 feedbackReasonSummary 即短信原因
+        feedbackReasonSummary: '短信客户回复原话（1）',
+        recommendedReason: '普通客户 在弹性公网IP下有 1 次7分以下反馈，建议省代表回访。',
+      },
+    ])
+    expect(rows).toEqual([
+      {
+        数据月份: '2026-06',
+        客户名称: '普通客户',
+        客户编码: 'C2',
+        产品名称: '弹性公网IP',
+        建议触发类型: '高频低分客户；负面反馈',
+        短信低分次数: 1,
+        短信分数分布: '短信·移动云产品使用场景*4分*1次',
+        问卷场景: '移动云产品使用场景',
+        反馈原因: '短信客户回复原话（1）',
+        建议回访原因: '普通客户 在弹性公网IP下有 1 次7分以下反馈，建议省代表回访。',
+      },
+    ])
   })
 })

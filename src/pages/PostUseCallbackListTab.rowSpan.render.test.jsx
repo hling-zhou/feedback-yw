@@ -69,6 +69,8 @@ vi.mock('../lib/postUseRating/callbackListModel.js', async () => {
         { ...base('中测试客户乙', 'E00020221031002', '产品E'), itemKey: 'post_use_rating::中测试客户乙::产品E::2026-06', productName: '产品E' },
       ],
       nonTenRecords: [],
+      // 12-19 设计 D7：短信渠道 tab 的数据源；本用例不覆盖短信，给空数组保持真实返回形态
+      smsEntries: [],
     }),
   }
 })

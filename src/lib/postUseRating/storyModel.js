@@ -11,10 +11,6 @@ import { buildPostUseInsightBundle } from './insights.js'
 import { buildPostUseActionSignals } from './actionSignals.js'
 import { evaluateActionRecovery } from './actionRecovery.js'
 import {
-  buildPostUseCallbackNonTenRecords,
-  buildPostUseCallbackRecommendations,
-} from './callbackRecommendations.js'
-import {
   buildFocusSatisfactionTrendChartModel,
   buildFocusScoreTrendChartModel,
 } from './trendStore.js'
@@ -341,13 +337,8 @@ export function buildPostUseStoryModel(input) {
     .sort((a, b) => ({ not_recovered: 0, pending: 1, recovered: 2, not_applicable: 3 }[a.validation.status] - ({ not_recovered: 0, pending: 1, recovered: 2, not_applicable: 3 }[b.validation.status])))
 
   const filteredTrend = trend ? filterPostUseTrendForPeriod(trend, period) : null
-  const callbackRecommendations = buildPostUseCallbackRecommendations(records, settings?.postUseKeyCustomers, {
-    productNames,
-  })
-  const callbackNonTenRecords = buildPostUseCallbackNonTenRecords(records, {
-    productNames,
-    ticketRecords,
-  })
+  // 2026-12-19 设计 §3.5：建议回访清单不再由故事模型计算（callbackRecommendations / callbackNonTenRecords
+  // 已从返回值移除）。清单的唯一来源是 buildPostUseCallbackLists（callbackListModel.js）。
   const scoreTrend = filteredTrend
     ? buildFocusScoreTrendChartModel(filteredTrend, focusNames, 'internal_experience')
     : { data: [], areas: [] }
@@ -428,8 +419,6 @@ export function buildPostUseStoryModel(input) {
     actionsAndRecovery: { triggerGroups, rows: actionRows, recoveryRows, unlinkedRecommendations, notRecovered },
     quality: analysisQuality,
     scoredRows,
-    callbackRecommendations,
-    callbackNonTenRecords,
     insightBundle: { ...currentInsights, issueChanges: changes },
   }
 }

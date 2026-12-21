@@ -143,7 +143,7 @@ import {
 } from '../lib/postUseRating/enrichPostUseJourney.js'
 import { getCatalogProducts } from '../lib/productCatalogLoader.js'
 import { scopePostUseRatingRecords } from '../lib/productCatalog/postUseRatingProducts.js'
-import { customerVisitProductName, filterCustomerVisitRecords, loadVisitRecords } from '../lib/postUseRating/visitRecords.js'
+import { customerVisitProductName, filterCustomerVisitRecords, indexVisitsById, loadVisitRecords } from '../lib/postUseRating/visitRecords.js'
 import { deletePostUseVisit, deletePostUseVisits } from '../lib/postUseVisitClient.js'
 import { buildPostUseCallbackRecommendations } from '../lib/postUseRating/callbackRecommendations.js'
 import {
@@ -605,6 +605,8 @@ export default function Feedbacks() {
       isImportMonthInPeriod(record.importMonth || record.visitMonth || '', activePeriod),
     )
   }, [customerVisitRecords, activePeriod])
+  // 2026-12-18 设计 D22：反馈库「省代表回访」列/块按明细 customerVisitId 取回访记录，按 id 建索引
+  const customerVisitById = useMemo(() => indexVisitsById(customerVisitRecords), [customerVisitRecords])
 
   const callbackRecommendationPool = useMemo(
     () =>
@@ -1890,6 +1892,7 @@ export default function Feedbacks() {
               stickyOffset={stickyChromeHeight}
               keyCustomers={isPostUseLane ? settings?.postUseKeyCustomers : undefined}
               resize={feedbackTableResize}
+              customerVisitById={customerVisitById}
             />
         ) : (
           <CardGrid
@@ -1910,6 +1913,7 @@ export default function Feedbacks() {
           onClose={requestCloseDrawer}
           onSavedClose={closeDrawer}
           onDirtyChange={onDrawerDirtyChange}
+          customerVisitById={customerVisitById}
         />
       ) : null}
 
@@ -2020,12 +2024,6 @@ function CustomerVisitTable({ rows, onSelect, stickyOffset = 0, canDelete = fals
       { title: '数据月份', dataIndex: '数据月份', width: 100, fixed: 'left' },
       // 2026-11-09 用户拍板：产品名称前置到数据月份后一列；评估状态/数据月份/产品名称/客户名称 4 列固定
       { title: '产品名称', dataIndex: '产品名称', width: 150, fixed: 'left', ellipsis: true },
-      // 2026-11-20 拍板：客户反馈列统一放在产品名称后（与产品部回溯 tab 同序）；
-      // 行 hover 时文字变蓝（含截断省略号），进一步提示行可点击打开详情。
-      // 变色锚在 td（feedback-hover-cell）：antd ellipsis 省略号用 td 自身 color 渲染，
-      // 只染内层 span 会出"蓝字+灰省略号"割裂。
-      { title: '客户反馈', dataIndex: '客户反馈', width: 260, ellipsis: true, className: 'feedback-hover-cell',
-        render: (value) => value ? <span>【原话】{value}</span> : '—' },
       // 2026-11-10 拍板：截断列 hover 气泡显示完整（参考投诉咨询工单列表 Tooltip 形态）；
       // 客户编码主流 20 字符（E+19 位数字）→ 宽 220 保完整不截断
       {
@@ -2040,6 +2038,12 @@ function CustomerVisitTable({ rows, onSelect, stickyOffset = 0, canDelete = fals
           </Tooltip>
         ),
       },
+      // 2026-12-21 拍板：客户名称列排到客户反馈列前面（源码顺序与 4 个 fixed left 列的视觉顺序对齐）。
+      // 行 hover 时文字变蓝（含截断省略号），进一步提示行可点击打开详情。
+      // 变色锚在 td（feedback-hover-cell）：antd ellipsis 省略号用 td 自身 color 渲染，
+      // 只染内层 span 会出"蓝字+灰省略号"割裂。
+      { title: '客户反馈', dataIndex: '客户反馈', width: 260, ellipsis: true, className: 'feedback-hover-cell',
+        render: (value) => value || '—' },
       // ↓ 以下按导入模板列序原样（客户编码/登录账号名称/相应投诉工单/回访结果/内部评估/备注/经办人）
       // 2026-11-10 拍板：集团名称列从列表与模板一并去掉；列宽优化（内容长列加宽/短列收窄）
       { title: '客户编码', dataIndex: '客户编码', width: 220 },

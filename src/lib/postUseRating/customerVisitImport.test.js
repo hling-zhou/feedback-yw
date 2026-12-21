@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildQuestionnaireSourceItemKey,
   executeCustomerVisitImport,
-  matchLibraryRecord,
+  findExistingVisitRecord,
   parseRatingScoreFromText,
   normalizeCustomerVisitRow,
   runCustomerVisitImportDryRun,
   stableVisitRecordId,
 } from './customerVisitImport.js'
+import { questionnaireCallbackItemKey } from './callbackRecommendations.js'
 import { loadVisitRecords, META_KEY_POST_USE_VISITS } from './visitRecords.js'
 
 describe('customerVisitImport', () => {
@@ -17,61 +19,87 @@ describe('customerVisitImport', () => {
     expect(parseRatingScoreFromText('')).toBeNaN()
   })
 
-  it('matchLibraryRecord soft-matches by channel+product+customer', () => {
-    const candidates = [
-      {
-        id: 'old',
-        dataSourceType: 'post_use_rating',
-        channel: 'console',
-        productName: '弹性公网IP',
-        customerName: '甲公司',
-        customerCode: 'C001',
-        ratingScore: 1,
-        importMonth: '2026-05',
-        createdAt: '2026-05-01',
-      },
-      {
-        id: 'hit',
-        dataSourceType: 'post_use_rating',
-        channel: 'console',
-        productName: '弹性公网IP',
-        customerName: '甲公司',
-        customerCode: 'C001',
-        ratingScore: 1,
-        importMonth: '2026-05',
-        createdAt: '2026-05-20',
-      },
-      {
-        id: 'cb',
-        dataSourceType: 'post_use_rating',
-        channel: 'callback',
-        productName: '弹性公网IP',
-        customerName: '甲公司',
-        ratingScore: 1,
-      },
-    ]
+  // 2026-12-19 设计 §3.8：导入查找第 1 步拼的 q: 键必须与清单条目键同构，否则永远查不到
+  it('buildQuestionnaireSourceItemKey 与 questionnaireCallbackItemKey 同构', () => {
+    const withCode = { customerCode: 'C001', customerName: '客户A', productName: '弹性公网IP', importMonths: ['2026-07'] }
+    expect(buildQuestionnaireSourceItemKey(normalizeCustomerVisitRow({
+      数据月份: '2026-07', 产品名称: '弹性公网IP', 客户名称: '客户A', 客户编码: 'C001',
+    }))).toBe(questionnaireCallbackItemKey(withCode))
 
-    const visit = normalizeCustomerVisitRow({
-      visitMonth: '2026-05',
-      productName: '弹性公网IP',
-      customerName: '甲公司',
-      customerCode: 'C001',
+    const nameOnly = { customerCode: '', customerName: '客户B', productName: '云专线', importMonths: ['2026-08'] }
+    expect(buildQuestionnaireSourceItemKey(normalizeCustomerVisitRow({
+      数据月份: '2026-08', 产品名称: '云专线', 客户名称: '客户B', 客户编码: '',
+    }))).toBe(questionnaireCallbackItemKey(nameOnly))
+
+    // 两端空白：清单键经 normalizeText 去空白，导入键同样
+    expect(buildQuestionnaireSourceItemKey(normalizeCustomerVisitRow({
+      数据月份: ' 2026-07 ', 产品名称: ' 弹性公网IP ', 客户名称: '客户A', 客户编码: ' C001 ',
+    }))).toBe(questionnaireCallbackItemKey({ ...withCode, importMonths: ['2026-07'] }))
+  })
+
+  /**
+   * 构造一条回访记录（与预导入接口写入的形态一致）
+   * @param {Partial<import('./visitRecords.js').PostUseVisitRecord>} [overrides]
+   * @returns {import('./visitRecords.js').PostUseVisitRecord}
+   */
+  const makeVisit = (overrides = {}) => ({
+    id: 'visit-x',
+    visitMonth: '2026-07',
+    importMonth: '2026-07',
+    productName: '弹性公网IP',
+    customerName: '客户A',
+    customerCode: 'C001',
+    feedbackSummary: '',
+    ratingText: '',
+    userInfo: '客户A / C001',
+    internalConclusion: '',
+    updatedAt: '2026-07-01T00:00:00.000Z',
+    originalTicketId: '',
+    sourceItemKey: '',
+    sourceRecordIds: [],
+    userFeedbackText: '',
+    scoreSource: '',
+    visitResult: '',
+    ...overrides,
+  })
+
+  /** @param {Record<string, unknown>} [extra] */
+  const rowOf = (extra = {}) => normalizeCustomerVisitRow({
+    数据月份: '2026-07', 产品名称: '弹性公网IP', 客户名称: '客户A', 客户编码: 'C001', 回访结果: '已回访',
+    ...extra,
+  })
+
+  // 2026-12-19 设计 §3.8 四步查找：每一步各命中一次；四步都不中返回 null（由 execute 新增）
+  it('findExistingVisitRecord 四步查找：每步各命中一次，都不中返回 null', () => {
+    const legacyByTicket = makeVisit({ id: 'legacy-ticket', originalTicketId: 'T-001' })
+    const legacyByKey = makeVisit({ id: 'legacy-key' })
+    const freshByKey = makeVisit({ id: 'fresh-key', sourceItemKey: 'q:C001:弹性公网IP:2026-07' })
+    const freshByTicket = makeVisit({
+      id: 'fresh-ticket', originalTicketId: 'T-001', sourceItemKey: 'c:T-001',
     })
+    const otherMonth = makeVisit({ id: 'other-month', visitMonth: '2026-06', importMonth: '2026-06', sourceItemKey: 'q:C001:弹性公网IP:2026-06' })
+    const all = [legacyByTicket, legacyByKey, freshByKey, freshByTicket, otherMonth]
 
-    const result = matchLibraryRecord(candidates, visit)
-    expect(result.record?.id).toBe('hit')
-    expect(result.matchedBy).toBe('channel+product+customer')
-    expect(result.multiMatch).toBe(true)
-    expect(result.skipAttach).toBe(false)
-
-    const callbackVisit = {
-      ...visit,
-      scoreSource: '投诉回访',
-      channel: 'callback',
-    }
-    const cb = matchLibraryRecord(candidates, callbackVisit)
-    expect(cb.skipAttach).toBe(true)
-    expect(cb.record).toBeNull()
+    // 第 1 步 a：行带工单号 → c: 键
+    expect(findExistingVisitRecord(all, rowOf({ 相应投诉工单: 'T-001' }), '2026-07')?.id).toBe('fresh-ticket')
+    // 第 1 步 b：行不带工单号 → q: 键
+    expect(findExistingVisitRecord(all, rowOf(), '2026-07')?.id).toBe('fresh-key')
+    // 第 2 步：行带工单号、c: 键没找到 → 按 originalTicketId 找旧记录
+    expect(findExistingVisitRecord(
+      [legacyByTicket, legacyByKey, freshByKey],
+      rowOf({ 相应投诉工单: 'T-001' }),
+      '2026-07',
+    )?.id).toBe('legacy-ticket')
+    // 第 3 步：行不带工单号、q: 键没找到 → 同身份里 sourceItemKey 为空的旧记录
+    expect(findExistingVisitRecord(
+      [legacyByTicket, legacyByKey],
+      rowOf(),
+      '2026-07',
+    )?.id).toBe('legacy-key')
+    // 第 4 步：四步都不中 → null（身份不同/月份不同都不算命中）
+    expect(findExistingVisitRecord([], rowOf(), '2026-07')).toBeNull()
+    expect(findExistingVisitRecord([otherMonth], rowOf(), '2026-07')).toBeNull()
+    expect(findExistingVisitRecord([freshByKey], rowOf(), '2026-06')).toBeNull()
   })
 
   it('stableVisitRecordId is deterministic for same keys', () => {
@@ -81,6 +109,24 @@ describe('customerVisitImport', () => {
     expect(stableVisitRecordId('2026-05', '云专线', '客户A/C001')).not.toBe(
       stableVisitRecordId('2026-05', '云专线', '客户B/C002'),
     )
+  })
+
+  // 2026-12-19 设计 D21：新记录 id 加入 sourceItemKey；不传时与旧算法（三项）一致
+  it('D21 stableVisitRecordId：sourceItemKey 不同则 id 不同；不传 sourceItemKey 与旧算法一致', () => {
+    const legacy = stableVisitRecordId('2026-07', '弹性公网IP', '客户A/C001')
+    // 旧算法基线：FNV-1a(m\0p\0c)，三项——不传 / 传空串 / 传空白都必须等于它
+    expect(stableVisitRecordId('2026-07', '弹性公网IP', '客户A/C001', undefined)).toBe(legacy)
+    expect(stableVisitRecordId('2026-07', '弹性公网IP', '客户A/C001', '')).toBe(legacy)
+    expect(stableVisitRecordId('2026-07', '弹性公网IP', '客户A/C001', '   ')).toBe(legacy)
+
+    const consoleId = stableVisitRecordId('2026-07', '弹性公网IP', '客户A/C001', 'q:C001:弹性公网IP:2026-07')
+    const callbackId = stableVisitRecordId('2026-07', '弹性公网IP', '客户A/C001', 'c:T-001')
+    // 同客户同产品同月：官网条目与投诉回访条目是两条记录，id 必须不同
+    expect(consoleId).not.toBe(callbackId)
+    // 新算法与旧算法不同：旧记录删除后重新发送产生的是另一条记录（设计 §3.6 预期行为）
+    expect(consoleId).not.toBe(legacy)
+    // 确定性 + sourceItemKey 两端空白不参与（与 hashVisitKey 的 trim 一致）
+    expect(stableVisitRecordId('2026-07', '弹性公网IP', '客户A/C001', ' c:T-001 ')).toBe(callbackId)
   })
 
   it('normalizes customer visit fields from the new template', () => {
@@ -147,35 +193,27 @@ describe('customerVisitImport', () => {
         },
       ],
       importMonth: '2026-10',
-      libraryRecords: [],
-      updateRecords: async () => {},
     })
     expect(result.visitRecords).toHaveLength(1)
-    // 第 1 行缺回访结果被必填校验拒绝；第 2 行因空库软匹配不到明细进 unmatched（正常路径，原因不同）
-    expect(result.unmatched.length).toBeGreaterThanOrEqual(1)
+    // 2026-12-19 设计 §3.8：unmatched 只剩「必填缺失」一种原因——第 2 行不再因匹配不到明细被拒
+    expect(result.unmatched).toHaveLength(1)
     expect(result.unmatched[0].rowIndex).toBe(1)
     expect(result.unmatched[0].reason).toContain('回访结果')
   })
 
-  it('attaches imported customer visit to the matched post-use rating', async () => {
+  // 2026-12-19 设计 §3.8 F4：导入不再挂接用后即评明细——原挂接断言删除，回访记录本身的断言保留。
+  // adapter.putRecords 是旧实现写 records 表的兜底出口，用 spy 锁定它不再被调用（挂接回潮即红）
+  it('imports the customer visit record without attaching it to a rating record', async () => {
     const storedMeta = new Map()
-    const updates = []
-    const libraryRecords = [
-      {
-        id: 'rating-1',
-        dataSourceType: 'post_use_rating',
-        channel: 'sms',
-        productName: '云专线',
-        customerName: '客户A',
-        ratingScore: 8,
-        importMonth: '2026-06',
-      },
-    ]
+    let putRecordsCalls = 0
+    // putRecords 是旧实现写 records 表的兜底出口：当前 adapter 契约里没有它，这里故意挂上以锁定它不再被调用
+    const adapter = /** @type {any} */ ({
+      getMeta: async (key) => storedMeta.get(key),
+      putMeta: async (key, value) => { storedMeta.set(key, value) },
+      putRecords: async () => { putRecordsCalls += 1 },
+    })
     const result = await executeCustomerVisitImport({
-      adapter: {
-        getMeta: async (key) => storedMeta.get(key),
-        putMeta: async (key, value) => { storedMeta.set(key, value) },
-      },
+      adapter,
       rows: [
         {
           数据月份: '2026-06',
@@ -188,23 +226,20 @@ describe('customerVisitImport', () => {
         },
       ],
       importMonth: '2026-06',
-      libraryRecords,
-      updateRecords: async (records) => { updates.push(...records) },
     })
 
-    expect(result.matchedCount).toBe(1)
+    expect(putRecordsCalls).toBe(0)
     expect(result.visitRecords[0].importMonth).toBe('2026-06')
     expect(result.detailedFieldMissingCount).toBe(0)
-    expect(updates).toHaveLength(1)
-    expect(updates[0].id).toBe('rating-1')
-    expect(updates[0].customerVisit.feedbackSummary).toBe('客户确认当前方案无法满足')
-    expect(updates[0].customerVisit.customerName).toBe('客户A')
-    expect(updates[0].customerVisit.customerCode).toBe('C001')
-    expect(updates[0].customerVisit.internalEvaluationDetail).toBe('建议进入需求池')
-    expect(updates[0].customerVisit.remark).toBe('下月再联系')
-    // 2026-11-09：导入时内部评估有值 → 评估状态直接为已评估（两处写入点同口径）
-    expect(updates[0].customerVisit.evaluationSubmitted).toBe(true)
-    expect(result.visitRecords[0].evaluationSubmitted).toBe(true)
+    expect(result.unmatched).toHaveLength(0)
+    const saved = await loadVisitRecords({ getMeta: async (key) => storedMeta.get(key), putMeta: async () => {} })
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({
+      visitResult: '客户确认当前方案无法满足',
+      internalEvaluationDetail: '建议进入需求池',
+      remark: '下月再联系',
+      evaluationSubmitted: true,
+    })
   })
 
   it('marks evaluationSubmitted=false when 内部评估 column is empty on import', () => {
@@ -219,14 +254,17 @@ describe('customerVisitImport', () => {
           内部评估: '',
         },
       ],
-      libraryRecords: [],
       importMonth: '2026-10',
     })
     expect(dry.visitRecords[0].evaluationSubmitted).toBe(false)
     expect(dry.visitRecords[0].internalEvaluationDetail).toBe('')
   })
 
-  it('keeps every row for the same customer, product, and month, and reimport does not duplicate them', async () => {
+  // 2026-12-19 设计 §3.8 改写：三行都不带「相应投诉工单」，全部走第 3 步查找。
+  // 首次导入：三行各自新增（同一次导入内的行互相看不见），来源信息都为空。
+  // 重导：三行都查到同一条，后一行覆盖前一行——用例只验证「重导不新增记录」。
+  // 这种数据只用于验证查找规则本身，实际导入中不会出现（D33：一行对应一条回访记录）。
+  it('keeps every row for the same customer, product, and month on first import, and reimport does not duplicate them', async () => {
     const storedMeta = new Map()
     const adapter = {
       getMeta: async (key) => storedMeta.get(key),
@@ -265,75 +303,31 @@ describe('customerVisitImport', () => {
       adapter,
       rows,
       importMonth: '2026-06',
-      libraryRecords: [],
-      updateRecords: async () => {},
     })
 
     expect(first.visitRecords).toHaveLength(3)
-    expect(new Set(first.visitRecords.map((item) => item.id)).size).toBe(3)
-    expect(first.visitRecords.map((item) => item.remark)).toEqual(['甲', '甲', '乙'])
-    const secondId = first.visitRecords[1].id
-    storedMeta.set(META_KEY_POST_USE_VISITS, {
-      version: 1,
-      records: first.visitRecords.map((item, index) => index === 1 ? {
-        ...item,
-        internalEvaluationDetail: '',
-        internalConclusion: '',
-        manualEditedFields: ['internalEvaluation'],
-        fieldEditMeta: {
-          internalEvaluation: { userId: 'u2', username: 'second_editor', editedAt: '2026-06-08T10:00:00.000Z' },
-        },
-      } : item),
-    })
+    const savedFirst = await loadVisitRecords(adapter)
+    expect(savedFirst).toHaveLength(3)
+    expect(new Set(savedFirst.map((item) => item.id)).size).toBe(3)
+    // 新增记录的来源信息为空（D19.5）
+    for (const record of savedFirst) {
+      expect(record.sourceItemKey || '').toBe('')
+      expect(record.scoreSource || '').toBe('')
+    }
 
     await executeCustomerVisitImport({
       adapter,
       rows,
       importMonth: '2026-06',
-      libraryRecords: [],
-      updateRecords: async () => {},
     })
     const saved = await loadVisitRecords(adapter)
+    // 重导不新增记录
     expect(saved).toHaveLength(3)
-    expect(saved.map((item) => item.visitResult)).toEqual(['第一次回访', '第一次回访', '第二次回访'])
-    expect(saved.find((item) => item.id === secondId)).toMatchObject({
-      internalEvaluationDetail: '',
-      fieldEditMeta: { internalEvaluation: { username: 'second_editor' } },
-    })
-
-    const changedRows = rows.map((row, index) => index === 0
-      ? { ...row, 回访结果: '修改后的第一条回访' }
-      : index === 1 ? { ...row, 回访结果: '修改后的第二条回访' } : row)
-    await executeCustomerVisitImport({
-      adapter,
-      rows: changedRows,
-      importMonth: '2026-06',
-      libraryRecords: [],
-      updateRecords: async () => {},
-    })
-    const savedAfterChange = await loadVisitRecords(adapter)
-    expect(savedAfterChange).toHaveLength(3)
-    expect(savedAfterChange.find((item) => item.id === secondId)).toMatchObject({
-      visitResult: '修改后的第二条回访',
-      internalEvaluationDetail: '',
-      fieldEditMeta: { internalEvaluation: { username: 'second_editor' } },
-    })
-    await executeCustomerVisitImport({
-      adapter,
-      rows: [changedRows[1], changedRows[0], changedRows[2]],
-      importMonth: '2026-06',
-      libraryRecords: [],
-      updateRecords: async () => {},
-    })
-    const savedAfterReorder = await loadVisitRecords(adapter)
-    expect(savedAfterReorder.find((item) => item.id === secondId)).toMatchObject({
-      visitResult: '修改后的第二条回访',
-      internalEvaluationDetail: '',
-      fieldEditMeta: { internalEvaluation: { username: 'second_editor' } },
-    })
   })
 
-  it('updates a previously stored single visit and appends additional rows', async () => {
+  // 2026-12-19 设计 §3.8 改写：旧的一条 + 新增两行。两行都不带工单号，都走第 3 步查到同一条旧记录，
+  // 后一行覆盖前一行——结果仍为 1 条。这种数据只用于验证查找规则，实际导入中不会出现（D33）。
+  it('updates a previously stored single visit; rows without a ticket all resolve to it', async () => {
     const legacyId = stableVisitRecordId('2026-06', '云专线', 'C001')
     const storedMeta = new Map([
       [META_KEY_POST_USE_VISITS, {
@@ -376,17 +370,12 @@ describe('customerVisitImport', () => {
         },
       ],
       importMonth: '2026-06',
-      libraryRecords: [],
-      updateRecords: async () => {},
     })
 
     const saved = await loadVisitRecords(adapter)
-    expect(saved).toHaveLength(2)
-    expect(saved.find((item) => item.id === legacyId)).toMatchObject({
-      visitResult: '更正后的回访',
-      remark: '甲',
-    })
-    expect(saved.some((item) => item.id !== legacyId && item.visitResult === '第二条回访')).toBe(true)
+    expect(saved).toHaveLength(1)
+    expect(saved[0].id).toBe(legacyId)
+    expect(saved[0].visitResult).toBe('第二条回访')
   })
 
   // 2026-11-10 覆盖语义（用户拍板）：身份键 = 同月+同产品+同客户（不含内容/次序）；
@@ -401,8 +390,6 @@ describe('customerVisitImport', () => {
       adapter,
       rows: [{ 数据月份: '2026-10', 产品名称: '云专线', 客户名称: '客户A', 客户编码: 'C1', 回访结果: '第一次回访' }],
       importMonth: '2026-10',
-      libraryRecords: [],
-      updateRecords: async () => {},
     })
     const originalId = (await loadVisitRecords(adapter))[0].id
     // 内容变化（旧 bug：id 含内容与次序 → 再导变第二条）
@@ -410,8 +397,6 @@ describe('customerVisitImport', () => {
       adapter,
       rows: [{ 数据月份: '2026-10', 产品名称: '云专线', 客户名称: '客户A', 客户编码: 'C1', 回访结果: '第一次回访（更新）' }],
       importMonth: '2026-10',
-      libraryRecords: [],
-      updateRecords: async () => {},
     })
     const saved = await loadVisitRecords(adapter)
     expect(saved).toHaveLength(1)
@@ -467,8 +452,6 @@ describe('customerVisitImport', () => {
         { 数据月份: '2026-10', 产品名称: '云专线', 客户名称: '客户C', 客户编码: 'C3', 回访结果: '新回访C', 内部评估: '导入评估C', 经办人: '李四', 备注: '导入备注C' },
       ],
       importMonth: '2026-10',
-      libraryRecords: [],
-      updateRecords: async () => {},
     })
     const saved = await loadVisitRecords(adapter)
     const a = saved.find((item) => item.id === 'manual-id')
@@ -543,8 +526,6 @@ describe('customerVisitImport', () => {
         { 数据月份: '2026-10', 产品名称: '云专线', 客户名称: '客户B', 客户编码: 'C2', 回访结果: '新回访B' },
       ],
       importMonth: '2026-10',
-      libraryRecords: [],
-      updateRecords: async () => {},
     })
     const saved = await loadVisitRecords(adapter)
     const a = saved.find((item) => item.id === 'with-opt')
@@ -554,12 +535,14 @@ describe('customerVisitImport', () => {
     expect(a.optimizationSource).toBe('llm')
     // 模板列正常被导入值覆盖
     expect(a.visitResult).toBe('新回访A')
-    expect(a.userFeedbackText).toBe('新客户反馈')
+    // 2026-12-19 设计 §3.8 D19.2：客户反馈属于来源字段，更新时保留原值，不被 Excel 的「客户反馈」列覆盖
+    expect(a.userFeedbackText).toBe('客户反馈原文')
     const b = saved.find((item) => item.id === 'no-opt')
     expect(b.optimizationProduct || '').toBe('')
   })
 
-  it('keeps manual evaluation and editor metadata in the linked rating snapshot on reimport', async () => {
+  // 2026-12-19 设计 §3.8：导入不挂接明细——原「挂接快照里保留人工评估」用例只保留回访记录部分的断言
+  it('keeps manual evaluation and editor metadata on the visit record on reimport', async () => {
     /** @type {Map<string, unknown>} */
     const storedMeta = new Map([
       [META_KEY_POST_USE_VISITS, {
@@ -583,7 +566,6 @@ describe('customerVisitImport', () => {
         }],
       }],
     ])
-    const updates = []
     await executeCustomerVisitImport({
       adapter: {
         getMeta: async (key) => storedMeta.get(key),
@@ -599,17 +581,6 @@ describe('customerVisitImport', () => {
         经办人: '导入经办人',
       }],
       importMonth: '2026-07',
-      libraryRecords: [{
-        id: 'rating-snapshot-1',
-        dataSourceType: 'post_use_rating',
-        channel: 'sms',
-        productName: '云专线',
-        customerName: '快照客户',
-        customerCode: 'SNAP-1',
-        ratingScore: 8,
-        importMonth: '2026-07',
-      }],
-      updateRecords: async (records) => { updates.push(...records) },
     })
     const visits = await loadVisitRecords({
       getMeta: async (key) => storedMeta.get(key),
@@ -621,65 +592,172 @@ describe('customerVisitImport', () => {
       internalEvaluationDetail: '人工结论',
       assigneeName: '人工经办人',
     })
-    expect(updates).toHaveLength(1)
-    expect(updates[0].customerVisit).toMatchObject({
-      visitResult: '新回访结果',
-      internalEvaluationDetail: '人工结论',
-      assigneeName: '人工经办人',
-      fieldEditMeta: { internalEvaluation: { username: 'reviewer' } },
-    })
   })
 
-  it('keeps each linked snapshot with its own visit when one customer has multiple rows', async () => {
-    /** @type {Map<string, unknown>} */
-    const storedMeta = new Map([[META_KEY_POST_USE_VISITS, {
-      version: 1,
-      records: [{
-        id: 'multi-first', visitMonth: '2026-08', importMonth: '2026-08',
-        productName: '云专线', customerName: '多行客户', customerCode: 'MULTI-1',
-        visitResult: '旧回访一', internalEvaluationDetail: '导入一',
-      }, {
-        id: 'multi-second', visitMonth: '2026-08', importMonth: '2026-08',
-        productName: '云专线', customerName: '多行客户', customerCode: 'MULTI-1',
-        visitResult: '旧回访二', internalEvaluationDetail: '人工二', internalConclusion: '人工二',
-        manualEditedFields: ['internalEvaluation'],
-        fieldEditMeta: {
-          internalEvaluation: { userId: 'u2', username: 'second_reviewer', editedAt: '2026-08-08T10:00:00.000Z' },
-        },
+
+  // 2026-12-19 设计 §3.8「需要新增的用例」① + ②
+  it('导入不覆盖客户反馈，且忽略 Excel 的「评分来源」列', async () => {
+    const storedMeta = new Map([
+      [META_KEY_POST_USE_VISITS, {
+        version: 1,
+        records: [
+          makeVisit({
+            id: 'existing-q',
+            sourceItemKey: 'q:C001:弹性公网IP:2026-07',
+            sourceRecordIds: ['rec-1', 'rec-2'],
+            userFeedbackText: '发送时写入的客户反馈',
+            scoreSource: '',
+          }),
+        ],
       }],
-    }]])
-    const updates = []
+    ])
+    const adapter = {
+      getMeta: async (key) => storedMeta.get(key),
+      putMeta: async (key, value) => { storedMeta.set(key, value) },
+    }
     await executeCustomerVisitImport({
-      adapter: {
-        getMeta: async (key) => storedMeta.get(key),
-        putMeta: async (key, value) => { storedMeta.set(key, value) },
-      },
+      adapter,
       rows: [{
-        数据月份: '2026-08', 产品名称: '云专线', 客户名称: '多行客户', 客户编码: 'MULTI-1',
-        评分来源: '控制台评分', 回访结果: '新回访一', 内部评估: '新导入一',
-      }, {
-        数据月份: '2026-08', 产品名称: '云专线', 客户名称: '多行客户', 客户编码: 'MULTI-1',
-        评分来源: '短信评分', 回访结果: '新回访二', 内部评估: '新导入二',
+        数据月份: '2026-07', 产品名称: '弹性公网IP', 客户名称: '客户A', 客户编码: 'C001',
+        回访结果: '已回访', 客户反馈: 'Excel 里手改的客户反馈', 评分来源: '投诉回访',
       }],
-      importMonth: '2026-08',
-      libraryRecords: [{
-        id: 'rating-multi-console', dataSourceType: 'post_use_rating', channel: 'console',
-        productName: '云专线', customerName: '多行客户', customerCode: 'MULTI-1', importMonth: '2026-08',
-      }, {
-        id: 'rating-multi-sms', dataSourceType: 'post_use_rating', channel: 'sms',
-        productName: '云专线', customerName: '多行客户', customerCode: 'MULTI-1', importMonth: '2026-08',
+      importMonth: '2026-07',
+    })
+    const saved = await loadVisitRecords(adapter)
+    expect(saved).toHaveLength(1)
+    // 更新已有记录：四个来源字段全部保留原值
+    expect(saved[0]).toMatchObject({
+      id: 'existing-q',
+      sourceItemKey: 'q:C001:弹性公网IP:2026-07',
+      sourceRecordIds: ['rec-1', 'rec-2'],
+      userFeedbackText: '发送时写入的客户反馈',
+      scoreSource: '',
+      visitResult: '已回访',
+    })
+
+    // 四步都不中 → 新增记录：来源信息为空，scoreSource 不取 Excel 的值
+    await executeCustomerVisitImport({
+      adapter,
+      rows: [{
+        数据月份: '2026-09', 产品名称: '弹性公网IP', 客户名称: '新客户', 客户编码: 'NEW-1',
+        回访结果: '新记录', 评分来源: '投诉回访',
       }],
-      updateRecords: async (records) => { updates.push(...records) },
+      importMonth: '2026-09',
     })
-    expect(updates).toHaveLength(2)
-    expect(updates.find((item) => item.id === 'rating-multi-console').customerVisit).toMatchObject({
-      visitResult: '新回访一', internalEvaluationDetail: '新导入一',
+    const added = (await loadVisitRecords(adapter)).find((item) => item.customerCode === 'NEW-1')
+    expect(added).toMatchObject({
+      scoreSource: '',
+      visitResult: '新记录',
     })
-    expect(updates.find((item) => item.id === 'rating-multi-sms').customerVisit).toMatchObject({
-      visitResult: '新回访二', internalEvaluationDetail: '人工二',
-      fieldEditMeta: { internalEvaluation: { username: 'second_reviewer' } },
+    // 来源信息为空：没有清单条目键、没有来源记录（用解析后的实际值断言，避免 toMatchObject 对 undefined 的宽松匹配）
+    expect(added?.sourceItemKey || '').toBe('')
+    expect(added?.sourceRecordIds || []).toHaveLength(0)
+    // 新增记录的 id 按三项算法（与落地前的记录同一算法）
+    expect(added?.id).toBe(stableVisitRecordId('2026-09', '弹性公网IP', 'NEW-1'))
+  })
+
+  // 2026-12-19 设计 §3.8「需要新增的用例」③
+  // 官网行只能由第 1 步（q: 键）命中：同身份下没有第 3 步能兜底的记录（短信 s: 键、投诉回访带工单号
+  // 都被排除），第 1 步失效时它会变成新增 → 记录数变 4，用例即红。
+  it('同身份三条记录（官网 / 短信 / 投诉回访）：带键的行各自更新，不串', async () => {
+    const consoleKey = 'q:C001:弹性公网IP:2026-07'
+    const storedMeta = new Map([
+      [META_KEY_POST_USE_VISITS, {
+        version: 1,
+        records: [
+          makeVisit({ id: 'visit-q', sourceItemKey: consoleKey, userFeedbackText: '官网的客户反馈' }),
+          makeVisit({ id: 'visit-s', sourceItemKey: 's:C001:弹性公网IP:2026-07', userFeedbackText: '短信的客户反馈' }),
+          makeVisit({ id: 'visit-c', sourceItemKey: 'c:T-100', originalTicketId: 'T-100', userFeedbackText: '投诉回访的客户反馈' }),
+        ],
+      }],
+    ])
+    const adapter = {
+      getMeta: async (key) => storedMeta.get(key),
+      putMeta: async (key, value) => { storedMeta.set(key, value) },
+    }
+    await executeCustomerVisitImport({
+      adapter,
+      rows: [
+        // 官网行：不带工单号 → 第 1 步 q: 键命中
+        { 数据月份: '2026-07', 产品名称: '弹性公网IP', 客户名称: '客户A', 客户编码: 'C001', 回访结果: '官网行的回访结果' },
+        // 投诉回访行：带工单号 → 第 1 步 c: 键命中
+        { 数据月份: '2026-07', 产品名称: '弹性公网IP', 客户名称: '客户A', 客户编码: 'C001', 回访结果: '投诉回访行的回访结果', 相应投诉工单: 'T-100' },
+      ],
+      importMonth: '2026-07',
     })
-    const saved = await loadVisitRecords({ getMeta: async (key) => storedMeta.get(key), putMeta: async () => {} })
-    expect(saved.find((item) => item.id === 'multi-second').fieldEditMeta.internalEvaluation.username).toBe('second_reviewer')
+    const saved = await loadVisitRecords(adapter)
+    expect(saved).toHaveLength(3)
+    expect(saved.find((item) => item.id === 'visit-q')).toMatchObject({
+      visitResult: '官网行的回访结果',
+      originalTicketId: '',
+      userFeedbackText: '官网的客户反馈',
+    })
+    expect(saved.find((item) => item.id === 'visit-c')).toMatchObject({
+      visitResult: '投诉回访行的回访结果',
+      originalTicketId: 'T-100',
+      userFeedbackText: '投诉回访的客户反馈',
+    })
+    // 已知限制（设计 §3.8 未覆盖 12-20 短信独立条目）：Excel 行没有能区分官网/短信的列，
+    // 短信记录不会被任何行更新——这里锁定现状，口径变更时本断言需同步
+    expect(saved.find((item) => item.id === 'visit-s')?.visitResult).toBe('')
+  })
+
+  // 2026-12-19 设计 §3.8「需要新增的用例」④
+  it('第 3 步先新后旧：同身份下优先更新 q: 键的新记录；新记录删除后才更新旧记录', async () => {
+    const storedMeta = new Map([
+      [META_KEY_POST_USE_VISITS, {
+        version: 1,
+        records: [
+          makeVisit({ id: 'legacy-blank', sourceItemKey: '', visitResult: '旧记录原值' }),
+          makeVisit({ id: 'fresh-q', sourceItemKey: 'q:C001:弹性公网IP:2026-07', visitResult: '新记录原值' }),
+        ],
+      }],
+    ])
+    const adapter = {
+      getMeta: async (key) => storedMeta.get(key),
+      putMeta: async (key, value) => { storedMeta.set(key, value) },
+    }
+    const row = { 数据月份: '2026-07', 产品名称: '弹性公网IP', 客户名称: '客户A', 客户编码: 'C001', 回访结果: '导入的回访结果' }
+
+    await executeCustomerVisitImport({ adapter, rows: [row], importMonth: '2026-07' })
+    let saved = await loadVisitRecords(adapter)
+    expect(saved.find((item) => item.id === 'fresh-q')?.visitResult).toBe('导入的回访结果')
+    expect(saved.find((item) => item.id === 'legacy-blank')?.visitResult).toBe('旧记录原值')
+
+    // 删掉新记录后再导入，才轮到旧记录
+    storedMeta.set(META_KEY_POST_USE_VISITS, {
+      version: 1,
+      records: [makeVisit({ id: 'legacy-blank', sourceItemKey: '', visitResult: '旧记录原值' })],
+    })
+    await executeCustomerVisitImport({ adapter, rows: [row], importMonth: '2026-07' })
+    saved = await loadVisitRecords(adapter)
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({ id: 'legacy-blank', visitResult: '导入的回访结果' })
+  })
+
+  // 2026-12-19 设计 §3.8 第 2 步：行带工单号但 c: 键没找到 → 按 originalTicketId 找到落地前预导入的旧记录
+  it('行带工单号、无 sourceItemKey 的旧记录按 originalTicketId 更新', async () => {
+    const legacyId = stableVisitRecordId('2026-07', '弹性公网IP', 'C001')
+    const storedMeta = new Map([
+      [META_KEY_POST_USE_VISITS, {
+        version: 1,
+        records: [makeVisit({ id: legacyId, originalTicketId: 'T-200', sourceItemKey: '', visitResult: '旧回访' })],
+      }],
+    ])
+    const adapter = {
+      getMeta: async (key) => storedMeta.get(key),
+      putMeta: async (key, value) => { storedMeta.set(key, value) },
+    }
+    await executeCustomerVisitImport({
+      adapter,
+      rows: [{
+        数据月份: '2026-07', 产品名称: '弹性公网IP', 客户名称: '客户A', 客户编码: 'C001',
+        回访结果: '按工单号更新', 相应投诉工单: 'T-200',
+      }],
+      importMonth: '2026-07',
+    })
+    const saved = await loadVisitRecords(adapter)
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({ id: legacyId, visitResult: '按工单号更新' })
   })
 })

@@ -19,7 +19,7 @@ import { parseEmailList } from '../../domain/mail.js'
  *   buildAttachment: () => Promise<{ filename: string, mime: string, contentBase64: string } | null>
  *   onSent?: () => void | Promise<void>  // 2026-11-04 需求8：发送成功后回调；回调异常不影响发送成功语义
  *   dispatchSummary?: string  // 2026-11-24：弹窗顶部数量提示（如「本次将发送待省代表回访清单 12 条」）
- *   buildDispatchItems?: () => Array<{ itemKey: string; sourceType?: string; customerName?: string; productName?: string; importMonth?: string }>  // 2026-11-24 原子标记：随发送请求提交，服务端发送成功后同请求写"已纳入"
+ *   buildDispatchItems?: () => Array<{ itemKey: string; sourceType?: string; customerName?: string; productName?: string; importMonth?: string; sourceRecordIds?: string[] }>  // 2026-11-24 原子标记：随发送请求提交，服务端发送成功后同请求写"已纳入"
  *   onMarkOnly?: () => Promise<void>  // 2026-11-24 场景 2 补标：邮件已发但标记写失败时，弹窗露出补标按钮调用（只写标记不重发邮件）
  *   defaultGroupKeyword?: string  // 2026-11-24：默认选中的群组名称关键词（如「用后即评回访」）；无匹配退回首组
  * }} props

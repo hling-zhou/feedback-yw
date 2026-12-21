@@ -54,6 +54,7 @@ import {
   isLegacyPostUseKeywordJourney,
   needsPostUseJourney,
 } from '../lib/postUseRating/enrichPostUseJourney.js'
+import { resolveCustomerVisit } from '../lib/postUseRating/visitRecords.js'
 import {
   extractHandlingOriginalTextForRecord } from '../lib/taggingText.js'
 import {
@@ -897,9 +898,10 @@ function TicketDetailDrawerTitle({ metaLine, ticketId, postUse = false }) {
  *   onClose: () => void
  *   onSavedClose?: () => void
  *   onDirtyChange?: (dirty: boolean) => void
+ *   customerVisitById?: Map<string, import('../lib/postUseRating/visitRecords.js').PostUseVisitRecord>
  * }} props
  */
-export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClose, onDirtyChange }) {
+export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClose, onDirtyChange, customerVisitById }) {
   const {
     feedbacks,
     adapter,
@@ -961,6 +963,11 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
     }
     return fullFeedback
   }, [cachedFeedback, fullFeedback])
+  // 2026-12-18 设计 D22：按明细的 customerVisitId 取省代表回访记录；无 id 的存量明细回退读旧 customerVisit 快照
+  const customerVisit = useMemo(
+    () => resolveCustomerVisit(feedback, customerVisitById),
+    [feedback, customerVisitById],
+  )
   const isPostUseLibrary = isPostUseRatingLibraryRecord(feedback)
   const canEnrichPostUseJourney = useMemo(() => {
     if (!isPostUseRatingLibraryRecord(feedback)) return false
@@ -1905,25 +1912,25 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                 </Typography.Text>
               ) : null}
             </div>
-            {feedback.customerVisit ? (
+            {customerVisit ? (
               <div className="page-card-sm"><div className="page-card-header"><span className="page-card-title">省代表回访</span></div>
                 <div className="space-y-3">
                   {/* ① 谁：短字段横排（ActionCopyIcon：value 为空自动不渲染，复制入参=展示值回退链） */}
                   <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs">
                     <span className="inline-flex items-center gap-1">
                       <Typography.Text type="secondary">客户名称：</Typography.Text>
-                      <Typography.Text>{feedback.customerVisit.groupName || feedback.customerVisit.customerName || feedback.customerVisit.userInfoDetail || feedback.customerVisit.userInfo || '—'}</Typography.Text>
-                      <ActionCopyIcon value={feedback.customerVisit.groupName || feedback.customerVisit.customerName || feedback.customerVisit.userInfoDetail || feedback.customerVisit.userInfo || ''} />
+                      <Typography.Text>{customerVisit.groupName || customerVisit.customerName || customerVisit.userInfoDetail || customerVisit.userInfo || '—'}</Typography.Text>
+                      <ActionCopyIcon value={customerVisit.groupName || customerVisit.customerName || customerVisit.userInfoDetail || customerVisit.userInfo || ''} />
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Typography.Text type="secondary">客户编码：</Typography.Text>
-                      <Typography.Text>{feedback.customerVisit.customerCode || '—'}</Typography.Text>
-                      <ActionCopyIcon value={feedback.customerVisit.customerCode || ''} />
+                      <Typography.Text>{customerVisit.customerCode || '—'}</Typography.Text>
+                      <ActionCopyIcon value={customerVisit.customerCode || ''} />
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Typography.Text type="secondary">登录账号名称：</Typography.Text>
-                      <Typography.Text>{feedback.customerVisit.loginAccountName || '—'}</Typography.Text>
-                      <ActionCopyIcon value={feedback.customerVisit.loginAccountName || ''} />
+                      <Typography.Text>{customerVisit.loginAccountName || '—'}</Typography.Text>
+                      <ActionCopyIcon value={customerVisit.loginAccountName || ''} />
                     </span>
                   </div>
                   {/* ② 说了什么 */}
@@ -1932,7 +1939,7 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                       回访反馈信息
                     </Typography.Text>
                     <Typography.Paragraph className="!mb-0 whitespace-pre-wrap text-[13px]">
-                      {feedback.customerVisit.visitFeedbackDetail || feedback.customerVisit.visitResult || '—'}
+                      {customerVisit.visitFeedbackDetail || customerVisit.visitResult || '—'}
                     </Typography.Paragraph>
                   </div>
                   {/* ③ 内部判断 */}
@@ -1942,7 +1949,7 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                         回访反馈信息-内部评估
                       </Typography.Text>
                       <Typography.Paragraph className="!mb-0 whitespace-pre-wrap text-[13px]">
-                        {feedback.customerVisit.internalEvaluationDetail || feedback.customerVisit.internalConclusion || '—'}
+                        {customerVisit.internalEvaluationDetail || customerVisit.internalConclusion || '—'}
                       </Typography.Paragraph>
                     </div>
                     <div>
@@ -1950,11 +1957,12 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                         内部结论
                       </Typography.Text>
                       <Typography.Paragraph className="!mb-0 whitespace-pre-wrap text-[13px]">
-                        {feedback.customerVisit.internalConclusion || '—'}
+                        {customerVisit.internalConclusion || '—'}
                       </Typography.Paragraph>
-                      {feedback.customerVisit.scoreSource === '投诉回访' ? (
+                      {/* 12-19 设计 §3.1：相应投诉工单有值即显示，不再按 scoreSource 门控 */}
+                      {customerVisit.originalTicketId ? (
                         <Typography.Text type="secondary" className="mt-1 block text-xs">
-                          相应投诉工单：{feedback.customerVisit.originalTicketId || '—'}
+                          相应投诉工单：{customerVisit.originalTicketId}
                         </Typography.Text>
                       ) : null}
                     </div>
@@ -1965,7 +1973,7 @@ export default function FeedbackDrawer({ feedback: selected, onClose, onSavedClo
                       反馈摘要
                     </Typography.Text>
                     <Typography.Paragraph className="!mb-0 whitespace-pre-wrap text-[13px]">
-                      {feedback.customerVisit.feedbackSummary || '—'}
+                      {customerVisit.feedbackSummary || '—'}
                     </Typography.Paragraph>
                   </div>
                 </div>

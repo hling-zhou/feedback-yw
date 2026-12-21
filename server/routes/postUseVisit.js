@@ -45,56 +45,46 @@ function mutateVisitRecord(id, mutator) {
 }
 
 /**
- * 编辑回访后，把 records 表中挂接该回访的 customerVisit 快照同步更新。
- * 匹配：数据月份 + 产品 + 客户（编码/名称），且快照当前内部评估/备注与编辑前旧值一致
- * （旧值一致才回写，避免误伤同客户多条不同挂接）。
- * @param {any} before 编辑前回访记录
- * @param {any} after 编辑后回访记录
- * @returns {number} 回写条数
+ * 按来源记录 id 精确改写用后即评明细上的 customerVisitId（2026-12-18 设计 D22）。
+ * 明细只存回访记录 id，不复制回访内容；展示时按 id 读回访记录。
+ * 只动 customerVisitId 一个字段：存量明细自带的旧 customerVisit 快照不在这里摘除
+ * （展示层保留「无 id 时读旧快照」回退，设计 D8）。
+ * @param {string[]} recordIds 来源原始记录 id
+ * @param {string} visitId 要写入的回访记录 id；传空串即摘除该字段
+ * @returns {number} 实际改写的明细条数
  */
-function syncCustomerVisitSnapshots(before, after) {
-  const visitMonth = String(before?.visitMonth || '')
-  const month = String(before?.importMonth || visitMonth || '')
-  const productName = String(before?.productName || '').trim()
-  const customerCode = String(before?.customerCode || '').trim()
-  const customerName = String(before?.customerName || '').trim()
-  const oldEvaluation = String(before?.internalEvaluationDetail || before?.internalConclusion || '')
-  const oldRemark = String(before?.remark || '')
-  if (!month || !productName) return 0
-  // 双空守卫：编辑前评估与备注均为空时，空字符串对「月+产品+客户+旧内容」
-  // 匹配零区分力，会批量误伤同月同产品同客户的所有空快照（无挂接关系的记录
-  // 也会被写入）。空快照的更新走重新导入的主路径，不做编辑回写。
-  if (!oldEvaluation && !oldRemark) return 0
-
-  const list = storageRepository.listRecords({
-    dataSourceTypes: ['post_use_rating'],
-    limit: 100000,
-  })
-  const candidates = (list?.records || []).filter((record) => {
-    const cv = record?.customerVisit
-    if (!cv || typeof cv !== 'object') return false
-    const cvMonth = String(cv.importMonth || cv.visitMonth || '')
-    if (cvMonth !== month) return false
-    if (String(cv.productName || '').trim() !== productName) return false
-    if (customerCode && String(cv.customerCode || '').trim() !== customerCode) return false
-    if (!customerCode && customerName && String(cv.customerName || '').trim() !== customerName) return false
-    const cvEvaluation = String(cv.internalEvaluationDetail || cv.internalConclusion || '')
-    const cvRemark = String(cv.remark || '')
-    return cvEvaluation === oldEvaluation && cvRemark === oldRemark
-  })
-
-  for (const record of candidates) {
-    storageRepository.putRecord({
-      ...record,
-      customerVisit: {
-        ...record.customerVisit,
-        internalEvaluationDetail: after.internalEvaluationDetail || '',
-        internalConclusion: after.internalConclusion || '',
-        remark: after.remark || '',
-      },
-    })
+function assignCustomerVisitIdToRecords(recordIds, visitId) {
+  const ids = [...new Set((recordIds || []).map((id) => String(id ?? '').trim()).filter(Boolean))]
+  if (!ids.length) return 0
+  const target = String(visitId ?? '').trim()
+  const records = storageRepository.listRecordsByIds(ids, 'full')
+  let changed = 0
+  for (const record of records) {
+    const current = String(record?.customerVisitId || '')
+    if (current === target) continue
+    const next = target ? { ...record, customerVisitId: target } : omitCustomerVisitId(record)
+    storageRepository.putRecord(next)
+    changed += 1
   }
-  return candidates.length
+  return changed
+}
+
+/** 摘除明细上的 customerVisitId（不改其他字段）。@param {Record<string, any>} record */
+function omitCustomerVisitId(record) {
+  if (!record || !('customerVisitId' in record)) return record
+  const { customerVisitId: _removed, ...rest } = record
+  return rest
+}
+
+/**
+ * 删除回访记录时，摘掉明细上指向它的 customerVisitId（2026-12-18 设计 D22）。
+ * 按 id 反查明细后逐条改写；只动 customerVisitId 一个字段，存量旧 customerVisit 快照不动。
+ * @param {string} visitId 被删回访记录 id
+ * @returns {number} 摘除的明细条数
+ */
+function detachCustomerVisitIdFromRecords(visitId) {
+  const recordIds = storageRepository.listRecordIdsByCustomerVisitId(visitId)
+  return assignCustomerVisitIdToRecords(recordIds, '')
 }
 
 /**
@@ -128,14 +118,11 @@ export function registerPostUseVisitRoutes(app) {
       request.body || {}
     )
 
-    /** @type {any} */
-    let before = null
     const result = mutateVisitRecord(id, (record) => {
       const baseUpdatedAt = String(body.baseUpdatedAt || '').trim()
       if (baseUpdatedAt && String(record?.updatedAt || '') !== baseUpdatedAt) {
         return null
       }
-      before = record
       const now = new Date().toISOString()
       const next = { ...record }
       const manualEdited = new Set(Array.isArray(record?.manualEditedFields) ? record.manualEditedFields : [])
@@ -208,18 +195,11 @@ export function registerPostUseVisitRoutes(app) {
       return { error: '记录不存在' }
     }
 
-    // 第二批：编辑后同步回写 records 表挂接的 customerVisit 快照
-    let syncedSnapshots = 0
-    try {
-      if (result.changed) syncedSnapshots = syncCustomerVisitSnapshots(before, result.record)
-    } catch (err) {
-      request.log.warn({ err, visitId: id }, 'post_use_visit snapshot sync failed')
-    }
-
+    // 2026-12-18 设计 D22：明细只存回访记录 id，展示时按 id 读回访记录——
+    // 编辑后不再回写 records 表的 customerVisit 快照（旧快照保持原样，仅作存量回退显示）。
     logAuditFromRequest(request, 'post_use_visit.update', {
       id,
       fields: Object.keys(body).filter((k) => k !== 'baseUpdatedAt'),
-      syncedSnapshots,
     })
     // 11-23 拍板：抽屉保存尾部自动刷新 LLM 关联判定（失败静默不阻塞保存主流程；
     // 人工修正保护在共享层——verdictSource='manual' 不覆盖）。
@@ -233,17 +213,16 @@ export function registerPostUseVisitRoutes(app) {
     } catch (err) {
       request.log.warn({ err }, 'post-use-visit save auto-judge failed')
     }
-    return { item: result.record, syncedSnapshots, autoJudged }
+    return { item: result.record, autoJudged }
   })
 
   // 2026-11-10 需求（用户拍板）：建议回访清单勾选行导出/发送成功 → 同步写入回访 tab（预导入态）。
-  // visitResult/内部评估/经办人 初始为空（待后续导入补充）；身份键 = stableVisitRecordId(月,产品,客户)
-  // 与导入链一致 → 后续导入按同身份覆盖更新（人工域保护自动生效）。幂等：同身份已存在则跳过（不覆盖）。
+  // visitResult/内部评估/经办人 初始为空（待后续导入补充）。
+  // 2026-12-18 设计 D17/D19/D21：一条清单条目一条回访记录。查重按 sourceItemKey + 月份，且只在
+  // 双方都有 sourceItemKey 时比较（落地前的旧记录没有该字段，不算重复）；id 由四项算出（D21）。
   app.post('/api/post-use-visits/batch', async (request, reply) => {
     if (!assertEditRecordPermission(request, reply)) return
-    const body = /** @type {{ items?: Array<{ visitMonth?: string, productName?: string, customerName?: string, customerCode?: string, customerFeedback?: string }> }} */ (
-      request.body || {}
-    )
+    const body = /** @type {{ items?: Array<Record<string, unknown>> }} */ (request.body || {})
     const items = Array.isArray(body.items) ? body.items : []
     if (!items.length) {
       reply.code(400)
@@ -258,6 +237,8 @@ export function registerPostUseVisitRoutes(app) {
     const now = new Date().toISOString()
     /** @type {any[]} */
     const created = []
+    /** @type {Array<{ record: any, visitId: string }>} 本批需要写明细 id 的条目（新建取新 id，查重跳过取已存在记录 id） */
+    const toLink = []
     const nextRecords = [...recordList]
     for (const rawItem of items) {
       const visitMonth = String(rawItem?.visitMonth || '').trim()
@@ -266,16 +247,25 @@ export function registerPostUseVisitRoutes(app) {
       const customerCode = String(rawItem?.customerCode || '').trim()
       if (!visitMonth || !productName || (!customerName && !customerCode)) continue
       const customerKey = buildCustomerKey({ customerName, customerCode })
-      const id = stableVisitRecordId(visitMonth, productName, customerKey)
-      // 幂等按身份三元组判定（非 id）：老记录 id 可能是字符串（导入链早期形态）而与
-      // stableId 不同——只查 id 会漏判同身份（测试实测暴露），按 月+产品+客户键 查重
-      const sameIdentity = nextRecords.some(
-        (record) =>
-          String(record?.importMonth || record?.visitMonth || '') === visitMonth &&
-          String(record?.productName || '') === productName &&
-          buildCustomerKey(record) === customerKey,
-      )
-      if (sameIdentity) continue
+      const sourceItemKey = String(rawItem?.sourceItemKey || '').trim()
+      const sourceRecordIds = Array.isArray(rawItem?.sourceRecordIds)
+        ? rawItem.sourceRecordIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+        : []
+      const id = stableVisitRecordId(visitMonth, productName, customerKey, sourceItemKey)
+      // 查重：sourceItemKey + 月份都相同才算重复，且双方都有 sourceItemKey 时才比较。
+      // 旧记录（无 sourceItemKey）与新记录不算重复——同一条清单条目再次发送会新增一条（设计 §3.6）。
+      const existingRecord = sourceItemKey
+        ? nextRecords.find(
+            (record) =>
+              String(record?.sourceItemKey || '').trim() === sourceItemKey &&
+              String(record?.importMonth || record?.visitMonth || '') === visitMonth,
+          )
+        : undefined
+      if (existingRecord) {
+        // D22：记录已存在（查重跳过）时，明细上的 id 指向已存在的那条记录
+        toLink.push({ visitId: String(existingRecord.id || ''), sourceRecordIds })
+        continue
+      }
       const record = {
         id,
         visitMonth,
@@ -285,13 +275,18 @@ export function registerPostUseVisitRoutes(app) {
         customerCode,
         groupName: '',
         loginAccountName: '',
-        originalTicketId: '',
+        // D19.1：投诉回访条目的原工单编号（「相应投诉工单」）；官网/短信条目为空串
+        originalTicketId: String(rawItem?.originalTicketId || '').trim(),
         feedbackSummary: '',
         // 2026-11-10 拍板：客户反馈列带入清单行的客户反馈内容（与导出待省代表回访表同款文本）；
-        // 后续导入同身份时按导入值覆盖（非人工编辑域，导入值优先语义自动成立）
+        // 2026-12-19 设计 §3.8 D19.3：导入回访结果时保留原值——Excel「客户反馈」列不读，不覆盖
         userFeedbackText: String(rawItem?.customerFeedback || '').trim(),
         assigneeName: '',
         scoreSource: '',
+        // D19：对应的清单条目键（只用于查重与导入时查找记录，界面不显示）
+        sourceItemKey,
+        // D9：来源原始记录 id（清单条目的入选记录）
+        sourceRecordIds,
         ratingText: '',
         userInfo: [customerName, customerCode].filter(Boolean).join(' / '),
         userInfoDetail: [customerName, customerCode].filter(Boolean).join(' / '),
@@ -307,6 +302,7 @@ export function registerPostUseVisitRoutes(app) {
       }
       nextRecords.push(record)
       created.push(record)
+      toLink.push({ visitId: id, sourceRecordIds })
     }
     if (created.length) {
       storageRepository.putMeta(META_KEY_POST_USE_VISITS, {
@@ -315,11 +311,26 @@ export function registerPostUseVisitRoutes(app) {
         records: nextRecords,
       })
     }
+    // D22：把回访记录 id 写到来源明细的 customerVisitId 上（新建与查重跳过都写，
+    // 保证重复提交后明细上的 id 不变）。三类清单条目都写；写入失败不阻断预导入主流程。
+    let linkedRecords = 0
+    let linkError = null
+    try {
+      for (const entry of toLink) {
+        if (!entry.visitId) continue
+        linkedRecords += assignCustomerVisitIdToRecords(entry.sourceRecordIds, entry.visitId)
+      }
+    } catch (err) {
+      linkError = String(err?.message || err)
+      request.log.warn({ err }, 'post_use_visit batch link customerVisitId failed')
+    }
     logAuditFromRequest(request, 'post_use_visit.batch_preload', {
       requested: items.length,
       created: created.length,
+      linkedRecords,
+      linkError,
     })
-    return { created: created.map((record) => record.id), items: created }
+    return { created: created.map((record) => record.id), items: created, linkedRecords, linkError }
   })
 
   // 2026-11-10 需求③（用户拍板，常驻功能）：删除回访记录（权限对齐产品部回溯 tab = editRecord）。
@@ -351,40 +362,24 @@ export function registerPostUseVisitRoutes(app) {
     const customerCode = String(target.customerCode || '').trim()
     const customerName = String(target.customerName || '').trim()
 
-    // 联动 ①：摘除 records 表挂接的该回访快照（匹配：月+产品+客户）
-    let detached = 0
-    if (month && productName) {
-      const list = storageRepository.listRecords({
-        dataSourceTypes: ['post_use_rating'],
-        limit: 100000,
-      })
-      const candidates = (list?.records || []).filter((record) => {
-        const cv = record?.customerVisit
-        if (!cv || typeof cv !== 'object') return false
-        if (String(cv.importMonth || cv.visitMonth || '') !== month) return false
-        if (String(cv.productName || '').trim() !== productName) return false
-        if (customerCode && String(cv.customerCode || '').trim() !== customerCode) return false
-        if (!customerCode && customerName && String(cv.customerName || '').trim() !== customerName) return false
-        return true
-      })
-      for (const record of candidates) {
-        const { customerVisit: _removed, ...rest } = record
-        storageRepository.putRecord(rest)
-        detached += 1
-      }
-    }
+    // 联动 ①：按 id 摘除明细上的 customerVisitId（2026-12-18 设计 D22：明细只存 id，
+    // 不再按「月+产品+客户」匹配 customerVisit 快照——同身份另一条清单条目的明细不受影响）。
+    // 存量明细上的旧 customerVisit 快照按设计保持原样，不在这里摘除。
+    const detached = detachCustomerVisitIdFromRecords(String(target.id || ''))
 
     // 联动 ②③：清单 dispatch 标记清理 + decisions 勾选重置
     // 2026-11-10 复盘补丁：联动失败错误外显（linkageError）而非只 log——吞错会让
     // "联动不生效"表现为成功响应里的 0（本次测试踩坑：解构 undefined 被吞成 cleared=0）
+    // 2026-12-18 设计 D19（D6）：被删记录带 sourceItemKey 时只清这一条清单条目自己的标记与勾选
+    const sourceItemKey = String(target.sourceItemKey || '')
     let clearedDispatch = 0
     let clearedDecisions = 0
     let linkageError = null
     try {
       const { postUseJiraRepository } = await import('../postUseJiraRepository.js')
-      clearedDecisions = postUseJiraRepository.clearVisitDecisionsForDeletedVisit({ month, productName, customerCode, customerName })
+      clearedDecisions = postUseJiraRepository.clearVisitDecisionsForDeletedVisit({ month, productName, customerCode, customerName, sourceItemKey })
       const { postUseVisitDispatchRepository } = await import('../postUseVisitDispatchRepository.js')
-      clearedDispatch = postUseVisitDispatchRepository.deleteByIdentity({ month, productName, customerCode, customerName })
+      clearedDispatch = postUseVisitDispatchRepository.deleteByIdentity({ month, productName, customerCode, customerName, sourceItemKey })
     } catch (err) {
       linkageError = String(err?.message || err)
       request.log.warn({ err, visitId: id }, 'post_use_visit delete linkage failed')
@@ -446,28 +441,12 @@ export function registerPostUseVisitRoutes(app) {
         const productName = String(target.productName || '').trim()
         const customerCode = String(target.customerCode || '').trim()
         const customerName = String(target.customerName || '').trim()
-        if (month && productName) {
-          const recList = storageRepository.listRecords({
-            dataSourceTypes: ['post_use_rating'],
-            limit: 100000,
-          })
-          const candidates = (recList?.records || []).filter((record) => {
-            const cv = record?.customerVisit
-            if (!cv || typeof cv !== 'object') return false
-            if (String(cv.importMonth || cv.visitMonth || '') !== month) return false
-            if (String(cv.productName || '').trim() !== productName) return false
-            if (customerCode && String(cv.customerCode || '').trim() !== customerCode) return false
-            if (!customerCode && customerName && String(cv.customerName || '').trim() !== customerName) return false
-            return true
-          })
-          for (const record of candidates) {
-            const { customerVisit: _removed, ...rest } = record
-            storageRepository.putRecord(rest)
-            detached += 1
-          }
-        }
-        clearedDecisions += postUseJiraRepository.clearVisitDecisionsForDeletedVisit({ month, productName, customerCode, customerName })
-        clearedDispatch += postUseVisitDispatchRepository.deleteByIdentity({ month, productName, customerCode, customerName })
+        // 联动 ①：按 id 摘除明细上的 customerVisitId（D22）；不再按「月+产品+客户」匹配快照
+        detached += detachCustomerVisitIdFromRecords(String(target.id || ''))
+        // 联动 ②③：带 sourceItemKey 时只清这一条清单条目自己的标记与勾选（D6）
+        const sourceItemKey = String(target.sourceItemKey || '')
+        clearedDecisions += postUseJiraRepository.clearVisitDecisionsForDeletedVisit({ month, productName, customerCode, customerName, sourceItemKey })
+        clearedDispatch += postUseVisitDispatchRepository.deleteByIdentity({ month, productName, customerCode, customerName, sourceItemKey })
       }
     } catch (err) {
       linkageError = String(err?.message || err)

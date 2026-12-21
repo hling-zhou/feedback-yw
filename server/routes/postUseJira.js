@@ -11,6 +11,7 @@ import { postUseVisitDispatchRepository } from '../postUseVisitDispatchRepositor
 import { deleteAttachmentsForOwner } from '../postUseAttachmentRepository.js'
 import { loadManagedProductCatalog } from '../../src/storage/productCatalogStore.js'
 import { storageRepository } from '../storageRepository.js'
+import { buildSourceRecordGroups } from '../../src/lib/postUseRating/sourceRecordDetails.js'
 
 /**
  * 溯源导入前从 DB 刷新服务端产品目录缓存（11-18，refreshProductCatalogForReminder 先例）。
@@ -87,6 +88,18 @@ export function registerPostUseJiraRoutes(app) {
       count: marked.length,
     })
     return { items: marked }
+  })
+
+  // 2026-12-19 设计 §5.3（批次 E1）：按 id 精确取存档记录的来源原始记录，按来源分组返回展示字段。
+  // 只读；不做反查（D24）；recordIds 为空直接返回空分组，不查库。
+  app.post('/api/post-use-source-records/resolve', { preHandler: requirePermission('view') }, async (request) => {
+    const body = /** @type {{ recordIds?: unknown }} */ (request.body || {})
+    const recordIds = Array.isArray(body.recordIds)
+      ? body.recordIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+      : []
+    if (!recordIds.length) return { groups: [] }
+    const records = storageRepository.listRecordsByIds(recordIds, 'full')
+    return { groups: buildSourceRecordGroups(recordIds, records) }
   })
 
   app.get('/api/post-use-jira', { preHandler: requirePermission('view') }, async (request) => {

@@ -91,6 +91,8 @@ export const mailSendBodySchema = {
           customerName: { type: 'string', maxLength: 200 },
           productName: { type: 'string', maxLength: 120 },
           importMonth: { type: 'string', maxLength: 20 },
+          // 2026-12-18 设计 D9：来源原始记录 id（随标记写入 payload）
+          sourceRecordIds: { type: 'array', maxItems: 2000, items: { type: 'string', maxLength: 64 } },
         },
       },
     },

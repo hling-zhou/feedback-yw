@@ -39,6 +39,9 @@ export const META_KEY_POST_USE_VISITS = 'post_use_visit_records_v1'
  * @property {string} [optimizationProduct] 产品/技术优化（自动生成，2026-11-19）
  * @property {string} [optimizationService] 服务/流程改进（自动生成，2026-11-19）
  * @property {'rule' | 'llm' | ''} [optimizationSource] 优化建议来源（如实标注：LLM 失败回退标 rule）
+ * @property {string} [sourceItemKey] 对应的清单条目键（2026-12-18 设计 D19；只用于查重与导入查找，界面不显示；落地前的旧记录没有）
+ * @property {string[]} [sourceRecordIds] 来源原始记录 id，即清单条目的入选记录（2026-12-18 设计 D9）
+ * @property {string} [dispatchPreloadedAt] 预导入（发送省代表回访）写入的时间；导入回访结果时随记录保留
  * @property {string} updatedAt
  */
 
@@ -113,6 +116,37 @@ export function filterCustomerVisitRecords(records, { product = '', customerName
     const name = String(record.customerName || '').trim().toLowerCase()
     return needles.some((needle) => name.includes(needle))
   })
+}
+
+/**
+ * 按 id 建省代表回访记录索引（2026-12-18 设计 D22：明细只存回访记录 id，展示时按 id 取）。
+ * 只依赖 id 一个字段；入参允许只带 id 的最小结构（测试可传最小字面量），返回值与
+ * resolveCustomerVisit 的 visitById 形参、组件 prop 类型一致。
+ * @param {ReadonlyArray<PostUseVisitRecord | { id?: unknown } | null | undefined> | undefined} records
+ * @returns {Map<string, PostUseVisitRecord>}
+ */
+export function indexVisitsById(records) {
+  const index = new Map()
+  for (const record of records || []) {
+    const id = String(record?.id || '').trim()
+    if (id && !index.has(id)) index.set(id, /** @type {PostUseVisitRecord} */ (record))
+  }
+  return index
+}
+
+/**
+ * 取明细要展示的省代表回访内容。
+ * 优先按明细的 customerVisitId 到索引里找；明细没有 id（落地前的存量数据）时读自带的旧
+ * customerVisit 快照，保证存量显示不变。带 id 但找不到回访记录（已删除）→ 返回 null，不显示。
+ * @param {{ customerVisitId?: string, customerVisit?: unknown } | null | undefined} record 用后即评明细
+ * @param {Map<string, PostUseVisitRecord> | undefined} visitById indexVisitsById 的产物
+ * @returns {PostUseVisitRecord | null}
+ */
+export function resolveCustomerVisit(record, visitById) {
+  const visitId = String(record?.customerVisitId || '').trim()
+  if (visitId) return visitById?.get(visitId) || null
+  const legacy = record?.customerVisit
+  return legacy && typeof legacy === 'object' ? /** @type {PostUseVisitRecord} */ (legacy) : null
 }
 
 /**

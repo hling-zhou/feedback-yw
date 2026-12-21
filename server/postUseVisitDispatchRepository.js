@@ -66,6 +66,10 @@ export const postUseVisitDispatchRepository = {
             customerName: String(raw?.customerName || ''),
             productName: String(raw?.productName || ''),
             importMonth: String(raw?.importMonth || ''),
+            // 2026-12-18 设计 D9：来源原始记录 id（非数组/空 → []）
+            sourceRecordIds: Array.isArray(raw?.sourceRecordIds)
+              ? raw.sourceRecordIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+              : [],
           }),
         )
         if (result.changes) marked.push({ itemKey })
@@ -78,11 +82,22 @@ export const postUseVisitDispatchRepository = {
 
   /**
    * 2026-11-10 需求③（用户拍板）：删除省代表回访记录 → 联动清理"已纳入"标记
-   * （清单恢复勾选模式）。匹配：payload 身份三元组 + itemKey 前缀段双保险。
-   * @param {{ month: string, productName: string, customerCode?: string, customerName?: string }} identity
+   * （清单恢复勾选模式）。
+   * 2026-12-18 设计 D19（批次 D6）：被删记录带 sourceItemKey 时按 itemKey 精确删除
+   * （q:/c:/s: 三类键都适用，只清这一条清单条目自己的标记）。
+   * 没有 sourceItemKey 的存量记录沿用旧匹配：payload 身份三元组 + itemKey 前缀段双保险。
+   * @param {{ month: string, productName: string, customerCode?: string, customerName?: string, sourceItemKey?: string }} identity
    * @returns {number} 删除的标记条数
    */
   deleteByIdentity(identity) {
+    const sourceItemKey = String(identity?.sourceItemKey || '').trim()
+    if (sourceItemKey) {
+      const result = getDb()
+        .prepare(`DELETE FROM post_use_visit_dispatch WHERE item_key = ?`)
+        .run(sourceItemKey)
+      if (result.changes) bumpDataRevision()
+      return result.changes
+    }
     const month = String(identity?.month || '').trim()
     const productName = String(identity?.productName || '').trim()
     const customerCode = String(identity?.customerCode || '').trim()

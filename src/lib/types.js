@@ -85,6 +85,25 @@
  * @property {{ userId: string; username: string }} [updatedBy] - 最后一次写入用户
  * @property {{ items: { id: string; text: string; done: boolean; resolution?: 'open' | 'converted_to_action' | 'processed_without_action'; assigneeUserId?: string; assigneeUsername?: string; assignees?: { userId: string; username: string }[]; linkedTicketIds?: string[]; processNote?: string; linkedActionId?: string; createdAt?: string; updatedAt?: string; updatedBy?: { userId: string; username: string } }[]; updatedAt?: string; updatedBy?: { userId: string; username: string } }} [ticketTodo] - 会议待办（与确立举措分离）
  * @property {{ hostRecordId: string; hostTicketId: string; itemId: string; text: string; resolution?: string; assignees?: { userId: string; username: string }[]; linkedTicketIds?: string[] }[]} [ticketTodoIncoming] - 其他工单挂到本工单的会议待办索引
+ * @property {'console' | 'option' | 'sms' | 'callback' | string} [channel] - 用后即评渠道（导入管线写入，见 postUseRating/buildRecords.js；仅 post_use_rating 记录有）
+ * @property {string} [sourceSubType] - 用后即评记录子类型（web_survey / web_option / satisfaction_callback / sms）
+ * @property {number} [ratingScore] - 用后即评评分（1~10；选项行无分数）
+ * @property {string} [commentText] - 客户补充评价原文
+ * @property {string} [customerName] - 客户名称（用后即评导入列「集团客户名称」）
+ * @property {string} [customerCode] - 客户编码（用后即评导入列「集团客户编码」）
+ * @property {string} [lowScoreReason] - 不满原因（官网评分类导入列）
+ * @property {string[]} [feedbackReasonTexts] - 反馈原因选项（去空后的原始顺序）
+ * @property {string} [feedbackReasonPrimary] - 反馈原因第一项
+ * @property {string} [feedbackReasonSecondary] - 反馈原因第二项
+ * @property {string} [feedbackReasonTertiary] - 反馈原因第三项
+ * @property {string} [scene] - 一级场景 / 问卷场景
+ * @property {string} [originalScene] - 场景原始值（空时为「未提供」）
+ * @property {string} [surveyName] - 问卷名
+ * @property {string} [touchpointPageName] - 触点页面名称
+ * @property {string} [followUpTicketId] - 回访工单编号（投诉回访渠道）
+ * @property {string} [originalTicketId] - 原工单编号（投诉回访渠道）
+ * @property {string} [ratingId] - 评分记录 id（与 id 相同）
+ * @property {string} [sourceProductName] - 导入表原始产品名（未经产品目录归一）
  */
 
 const ALL_SOURCES = ['complaint_ticket', 'consultation_ticket', 'post_use_rating', 'user_survey', 'other']
@@ -148,7 +167,6 @@ export const STANDARD_FIELDS = [
   { key: 'customerCode', label: '客户编码', required: false, dataSourceTypes: POST_USE_SOURCES },
   { key: 'feedbackSummary', label: '客户反馈摘要', required: false, dataSourceTypes: POST_USE_SOURCES },
   { key: 'userFeedbackText', label: '用户反馈原文', required: false, dataSourceTypes: POST_USE_SOURCES },
-  { key: 'scoreSource', label: '评分来源', required: false, dataSourceTypes: POST_USE_SOURCES },
   { key: 'ratingText', label: '用后即评评分', required: false, dataSourceTypes: POST_USE_SOURCES },
   { key: 'userInfo', label: '用户信息', required: false, dataSourceTypes: POST_USE_SOURCES },
   { key: 'userInfoDetail', label: '用户信息详情', required: false, dataSourceTypes: POST_USE_SOURCES },

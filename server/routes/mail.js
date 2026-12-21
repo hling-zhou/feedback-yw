@@ -356,6 +356,8 @@ export function registerMailRoutes(app) {
                   customerName: item.customerName || '',
                   productName: item.productName || '',
                   importMonth: item.importMonth || '',
+                  // 2026-12-18 设计 D9：来源原始记录 id 透传到标记 payload
+                  sourceRecordIds: item.sourceRecordIds || [],
                 })),
               ).length
             } catch (markErr) {

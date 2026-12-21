@@ -6,6 +6,7 @@ import {
   normalizeSmsRows,
   normalizeConsoleScoreRows,
   normalizeCallbackRows,
+  resolveSmsScore,
   SMS_SHEET_NAME,
   SMS_STATUS_HEADER,
   WEB_PRODUCT_HEADER,
@@ -119,5 +120,50 @@ describe('parseOfficialChannelWorkbook header detection', () => {
     expect(normalizeCallbackRows(parsed.callback?.rows || [])).toEqual([
       expect.objectContaining({ followUpTicketId: 'T1', productName: '弹性公网IP', score: 10 }),
     ])
+  })
+})
+
+// 2026-12-19 批次 B0：短信得分兜底规则（设计文档「短信分数」节，12-18 拍板）。
+// 表头经真实 xlsx 解析链路生成：五个重名的「得分」列由 sheetToRows 改名为 得分 / 得分_2 ~ 得分_5。
+const SMS_SCORE_HEADER = ['产品名称', SMS_STATUS_HEADER, '得分（加权）', '得分', '得分', '得分', '得分', '得分', '集团客户名称']
+
+/** @param {string[]} cells */
+function smsScoreRow(...cells) {
+  const parsed = parseSmsChannelWorkbook(smsBuffer([SMS_SCORE_HEADER, cells]))
+  expect(parsed.error).toBe('')
+  return normalizeSmsRows(parsed.rows)
+}
+
+describe('短信得分兜底（加权列空白时取五题均值）', () => {
+  it('加权列有值 → 用加权分，不读五题列', () => {
+    const rows = smsScoreRow('弹性公网IP', '客户已反馈', '9.7', '10', '9', '9', '8', '5', '甲公司')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].score).toBe(9.7)
+  })
+
+  it('加权列空白、五列全有 → 取五列均值', () => {
+    const rows = smsScoreRow('弹性公网IP', '客户已反馈', '', '10', '8', '6', '8', '8', '甲公司')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].score).toBe(8)
+  })
+
+  it('加权列空白、只有 2 列有值 → 按这 2 列平均', () => {
+    const rows = smsScoreRow('弹性公网IP', '客户已反馈', '', '', '9', '', '', '6', '甲公司')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].score).toBe(7.5)
+  })
+
+  it('加权列空白、五列全空 → 该行不入库', () => {
+    expect(smsScoreRow('弹性公网IP', '客户已反馈', '', '', '', '', '', '', '甲公司')).toHaveLength(0)
+  })
+
+  it('均值保留两位小数（与加权分口径一致）', () => {
+    expect(resolveSmsScore({ 得分: '10', 得分_2: '9', 得分_3: '9' })).toBe(9.33)
+    expect(resolveSmsScore({ 得分: '10', 得分_2: '9', 得分_3: '', 得分_4: '', 得分_5: '' })).toBe(9.5)
+  })
+
+  it('旧表头（只有一列「得分」、无加权列）→ 仍用该列，行为与改动前一致', () => {
+    expect(resolveSmsScore({ 得分: '8' })).toBe(8)
+    expect(resolveSmsScore({ 得分: '' })).toBeNull()
   })
 })

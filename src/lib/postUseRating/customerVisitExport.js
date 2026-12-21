@@ -19,6 +19,16 @@ function normalizedKey(customerName, customerCode, productName) {
 }
 
 /**
+ * 2026-12-19 设计 D30：清单按月分行后，同客户同产品每个月是一个独立条目，导出表的
+ * 推荐分析段必须匹配「同月」的那一条（否则 8 月的回访会带上 7 月的低分次数）。
+ * 回访记录的月份取 importMonth，为空时取 visitMonth。
+ * @param {{ importMonth?: string, visitMonth?: string }} visit
+ */
+function visitMonthOf(visit) {
+  return String(visit.importMonth || visit.visitMonth || '').trim().slice(0, 7)
+}
+
+/**
  * @typedef {Object} VisitRecord
  * @property {string} [id]
  * @property {string} [importMonth]
@@ -55,17 +65,39 @@ function normalizedKey(customerName, customerCode, productName) {
  */
 export function buildPostUseCustomerVisitRows(visitRecords, recommendations = [], actionItemMap = new Map()) {
   const list = visitRecords || []
-  const recMap = new Map(
-    (recommendations || []).map((item) => [
-      normalizedKey(item.customerName, item.customerCode, item.productName),
-      item,
-    ]),
-  )
+  const baseKey = (item) => normalizedKey(item.customerName, item.customerCode, item.productName)
+  /** 条目的月份（按月分行后恒为单月；无 importMonths 的条目视为不带月份约束） */
+  const itemMonth = (item) => String((item.importMonths || [])[0] || item.importMonth || '').trim().slice(0, 7)
+  /** 客户 × 产品 → 该组合下的条目（保持传入顺序） */
+  const recMap = new Map()
+  /** 客户 × 产品 × 月份 → 条目（D30 月份精确匹配） */
+  const recMapByMonth = new Map()
+  for (const item of recommendations || []) {
+    const key = baseKey(item)
+    if (!recMap.has(key)) recMap.set(key, [])
+    recMap.get(key).push(item)
+    const month = itemMonth(item)
+    if (month && !recMapByMonth.has(`${key}\u0000${month}`)) {
+      recMapByMonth.set(`${key}\u0000${month}`, item)
+    }
+  }
+
+  /**
+   * 匹配顺序（D30）：① 回访月份 × 条目月份精确匹配；② 回访无月份或该月无条目时，退回
+   * 「客户 × 产品」下第一条不带月份的旧形态条目（兼容未按月分行的调用方）。
+   */
+  const matchRecommendation = (visit) => {
+    const key = baseKey(visit)
+    const month = visitMonthOf(visit)
+    if (month) {
+      const exact = recMapByMonth.get(`${key}\u0000${month}`)
+      if (exact) return exact
+    }
+    return (recMap.get(key) || []).find((item) => !itemMonth(item)) || null
+  }
 
   return list.map((visit) => {
-    const matched = recMap.get(
-      normalizedKey(visit.customerName, visit.customerCode, visit.productName),
-    )
+    const matched = matchRecommendation(visit)
     const actions = postUseActionExportCells(visit, actionItemMap)
     // 2026-11-10 用户拍板：导出列按《省代表回访-导出字段.xlsx》21 列序对齐——
     // 模板段（数据月份→备注）+ 抽屉人工段（确立举措/举措详情/排期）+ 推荐分析段（建议触发类型→涉及渠道）。
@@ -78,7 +110,8 @@ export function buildPostUseCustomerVisitRows(visitRecords, recommendations = []
       客户编码: visit.customerCode || '',
       登录账号名称: visit.loginAccountName || '',
       产品名称: visit.productName || '',
-      相应投诉工单: visit.scoreSource === '投诉回访' ? (visit.originalTicketId || '') : '',
+      // 12-19 设计 §3.1：工单号有值即输出，不再按 scoreSource 门控
+      相应投诉工单: visit.originalTicketId || '',
       客户反馈: visit.userFeedbackText || '',
       回访结果: visit.visitResult || '',
       内部评估: visit.internalEvaluationDetail || visit.internalConclusion || '',

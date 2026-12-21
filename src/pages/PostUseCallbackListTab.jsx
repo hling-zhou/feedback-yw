@@ -6,11 +6,13 @@ import {
 } from '../lib/postUseRating/callbackRecommendationsExport.js'
 import {
   buildFollowupTableWorkbook,
+  buildSourceDetailSheetsForRows,
   collectFollowupExportRows,
   followupTableFilename,
   followupWorkbookToBase64,
   toJiraArchivePayload,
 } from '../lib/postUseRating/callbackFollowupTables.js'
+import { resolvePostUseSourceRecords } from '../lib/postUseSourceRecordClient.js'
 import SendMailModal from '../components/mail/SendMailModal.jsx'
 import { MAIL_PRESET_CALLBACK_VISIT } from '../domain/mail.js'
 import KeyCustomerStar from '../components/common/KeyCustomerStar.jsx'
@@ -37,6 +39,7 @@ import {
 } from '../lib/productCatalog/postUseRatingProducts.js'
 import { getCatalogProducts } from '../lib/productCatalogLoader.js'
 import { buildPostUseCallbackLists } from '../lib/postUseRating/callbackListModel.js'
+import { toMergedFollowupKey } from '../lib/postUseRating/callbackRecommendations.js'
 import { buildTicketRecordIndex } from '../lib/followUpSatisfactionImport.js'
 import { normalizeTicketId } from '../lib/desensitize.js'
 import { useColumnResize } from '../hooks/useColumnResize.js'
@@ -51,6 +54,15 @@ function decisionOf(map, itemKey) {
     needCustomerVisit: hits.some((d) => d?.needCustomerVisit),
     needInternalTrace: hits.some((d) => d?.needInternalTrace),
   }
+}
+
+/**
+ * 行的「已纳入」判定键（2026-12-20 设计 D7）：发送/存档时官网行与短信行合并为一条记录，
+ * 身份用 q: 键。因此短信行（s: 键）要按合并后的 q: 键去查已纳入状态——这样同客户同产品同月的
+ * 官网行与短信行在发送/存档后一起显示「已纳入」。勾选状态仍按各自的原键判定（互不联动）。
+ */
+function inclusionKeyOf(row) {
+  return toMergedFollowupKey(row?.itemKey || '')
 }
 
 function EllipsisHover({ value }) {
@@ -158,7 +170,11 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     [scopedItems, selectedProduct],
   )
 
-  const { recommendations, nonTenRecords } = useMemo(
+  // smsEntries（2026-12-20 设计 D7 修订）：独立的短信条目（channel 'sms'，键前缀 s:），供「短信渠道」tab 展示。
+  // 与 recommendations（官网条目，键前缀 q:）不重叠——勾选按各自的键判定、互不联动；
+  // 发送/存档时两者按「客户 × 产品 × 月份」合并成一条（collectFollowupExportRows + mergeFollowupEntries）。
+  // 回落 []：该字段缺失时只是短信 tab 为空，不能让整个清单页崩溃。
+  const { recommendations, nonTenRecords, smsEntries = [] } = useMemo(
     () =>
       selectedProduct
         ? buildPostUseCallbackLists({
@@ -285,8 +301,10 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
   // TDZ：本块必须定义在 isArchived/isDispatched 之后（依赖二者）。
   const countSourceFilter = useCallback(
     (item) => {
-      if (filterArchivedOnly && !isArchived(item.itemKey || '')) return false
-      if (filterDispatchedOnly && !isDispatched(item.itemKey || '')) return false
+      // 「已纳入」按合并后的 q: 键判定（短信行与同组官网行一起显示已纳入，见 inclusionKeyOf）
+      const key = inclusionKeyOf(item)
+      if (filterArchivedOnly && !isArchived(key)) return false
+      if (filterDispatchedOnly && !isDispatched(key)) return false
       return true
     },
     [filterArchivedOnly, filterDispatchedOnly, isArchived, isDispatched],
@@ -303,36 +321,56 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
       const name = String(item.productName || '').trim()
       if (name) counts.set(name, (counts.get(name) || 0) + 1)
     }
+    // 2026-12-20 设计 D7：短信条目是独立条目（键不同），直接相加，不与官网条目重复
+    for (const item of allLists.smsEntries) {
+      if (!countSourceFilter(item)) continue
+      const name = String(item.productName || '').trim()
+      if (name) counts.set(name, (counts.get(name) || 0) + 1)
+    }
     return [...counts].map(([name, count]) => ({ value: name, label: `${name} (${count})` }))
       .sort((a, b) => a.value.localeCompare(b.value, 'zh'))
   }, [allLists, countSourceFilter])
 
   const totalRowCount = allLists.recommendations.filter(countSourceFilter).length
     + allLists.nonTenRecords.filter(countSourceFilter).length
+    + allLists.smsEntries.filter(countSourceFilter).length
 
+  // 勾选计数按各行自己的键（短信行 s: 键、官网行 q: 键各自独立勾选）
   const currentKeys = useMemo(
     () => [
       ...recommendations.map((item) => item.itemKey).filter(Boolean),
       ...nonTenRecords.map((item) => item.itemKey).filter(Boolean),
+      ...smsEntries.map((item) => item.itemKey).filter(Boolean),
     ],
-    [recommendations, nonTenRecords],
+    [recommendations, nonTenRecords, smsEntries],
   )
 
   const visitCount = currentKeys.filter((key) => decisionOf(decisions, key).needCustomerVisit).length
 
+  // 「已纳入」计数按合并后的 q: 键：同客户同产品同月的官网行与短信行只数一次（设计 D7）
+  const inclusionKeys = useMemo(
+    () => [
+      ...recommendations.map((item) => inclusionKeyOf(item)).filter(Boolean),
+      ...nonTenRecords.map((item) => item.itemKey).filter(Boolean),
+      ...smsEntries.map((item) => inclusionKeyOf(item)).filter(Boolean),
+    ],
+    [recommendations, nonTenRecords, smsEntries],
+  )
+
   // 2026-11-24 单一真源：待省代表回访行（勾选且未纳入）——邮件附件 / 原子标记 / 弹窗数量提示
   // 三处共用；曾三处各写一份 collectFollowupExportRows + filter（同源判定纪律）
+  // 2026-12-20 设计 D7：传入 smsEntries，勾选的短信行与同组官网行合并为一条（身份 q: 键）
   const pendingVisitRows = useMemo(
     () =>
-      collectFollowupExportRows(recommendations, nonTenRecords, decisions, 'needCustomerVisit')
+      collectFollowupExportRows(recommendations, nonTenRecords, decisions, 'needCustomerVisit', smsEntries)
         .filter((row) => !isDispatched(row.itemKey)),
-    [recommendations, nonTenRecords, decisions, isDispatched],
+    [recommendations, nonTenRecords, smsEntries, decisions, isDispatched],
   )
 
   const pendingAssigneeQuestionnaire = useMemo(() => {
     return recommendations
       .filter((item) => item.itemKey && decisionOf(decisions, item.itemKey).needInternalTrace && !assigneeOverrides.get(item.itemKey)?.id)
-      .filter((item) => !isArchived(item.itemKey || ''))
+      .filter((item) => !isArchived(inclusionKeyOf(item)))
       .map((item) => ({ itemKey: item.itemKey, customerName: item.customerName || '', productName: item.productName || '' }))
   }, [recommendations, decisions, assigneeOverrides, isArchived])
 
@@ -342,6 +380,14 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
       .filter((item) => !isArchived(item.itemKey || ''))
       .map((item) => ({ itemKey: item.itemKey, customerName: item.customerName || '', productName: item.productName || '', originalTicketId: item.originalTicketId || '' }))
   }, [nonTenRecords, decisions, assigneeOverrides, isArchived])
+
+  // 短信渠道 tab 的「待指定经办人」红点：按短信条目自己的键判定（与官网 tab 互不联动）
+  const pendingAssigneeSms = useMemo(() => {
+    return smsEntries
+      .filter((item) => item.itemKey && decisionOf(decisions, item.itemKey).needInternalTrace && !assigneeOverrides.get(item.itemKey)?.id)
+      .filter((item) => !isArchived(inclusionKeyOf(item)))
+      .map((item) => ({ itemKey: item.itemKey, customerName: item.customerName || '', productName: item.productName || '' }))
+  }, [smsEntries, decisions, assigneeOverrides, isArchived])
 
   // ── 勾选持久化（周期包含同步，与弹窗同源） ──
   const persistDecision = async (itemKey, sourceType, patch) => {
@@ -387,7 +433,8 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     width: 92,
     fixed: 'right',
     render: (_value, row) => {
-      if (flag === 'needCustomerVisit' && isDispatched(row.itemKey)) {
+      // 「已纳入」按合并后的 q: 键判定（短信行与同组官网行一起显示已纳入）；勾选按行自己的键
+      if (flag === 'needCustomerVisit' && isDispatched(inclusionKeyOf(row))) {
         return <Tag color="blue">已纳入</Tag>
       }
       return (
@@ -434,23 +481,29 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     return sorted
   }, [recommendations])
 
+  // 已纳入省代表回访 / 已纳入产品部回溯 两个计数：官网行与短信行都按合并后的 q: 键判定，
+  // 同客户同产品同月的两行只数一次（Set 去重），投诉回访行按自己的键
   const dispatchedCount = useMemo(() => {
-    return (
-      questionnaireRows.filter((row) => isDispatched(row.itemKey || '')).length +
-      nonTenRecords.filter((row) => isDispatched(row.itemKey || '')).length
+    const keys = new Set(
+      [
+        ...questionnaireRows.map((row) => inclusionKeyOf(row)).filter(Boolean),
+        ...smsEntries.map((row) => inclusionKeyOf(row)).filter(Boolean),
+      ].filter((key) => isDispatched(key)),
     )
-  }, [questionnaireRows, nonTenRecords, isDispatched])
+    return keys.size + nonTenRecords.filter((row) => isDispatched(row.itemKey || '')).length
+  }, [questionnaireRows, smsEntries, nonTenRecords, isDispatched])
   const archivedCount = useMemo(
-    () => currentKeys.filter((key) => isArchived(key)).length,
-    [currentKeys, isArchived],
+    () => new Set(inclusionKeys.filter((key) => isArchived(key))).size,
+    [inclusionKeys, isArchived],
   )
 
   const filteredQuestionnaireRows = useMemo(() => {
     if (!filterArchivedOnly && !filterDispatchedOnly) return questionnaireRows
     /** @type {{ itemKey?: string; customerCode?: string; customerName?: string; productName?: string; __groupKeys?: string[]; __isGroupFirst?: boolean; __groupSpan?: number }[]} */
     const kept = /** @type {any[]} */ (questionnaireRows.filter((row) => {
-      if (filterArchivedOnly && !isArchived(row.itemKey || '')) return false
-      if (filterDispatchedOnly && !isDispatched(row.itemKey || '')) return false
+      const key = inclusionKeyOf(row)
+      if (filterArchivedOnly && !isArchived(key)) return false
+      if (filterDispatchedOnly && !isDispatched(key)) return false
       return true
     }))
     const keyOf = (row) => String(row.customerCode || row.customerName || '').trim() || '匿名客户'
@@ -480,6 +533,17 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     })
   }, [nonTenRecords, filterArchivedOnly, filterDispatchedOnly, isArchived, isDispatched])
 
+  // 短信渠道 tab 的行：item 级筛选（勾选按自己的键；「已纳入」按合并后的 q: 键，与同组官网行一致）
+  const filteredSmsRows = useMemo(() => {
+    if (!filterArchivedOnly && !filterDispatchedOnly) return smsEntries
+    return smsEntries.filter((row) => {
+      const key = inclusionKeyOf(row)
+      if (filterArchivedOnly && !isArchived(key)) return false
+      if (filterDispatchedOnly && !isDispatched(key)) return false
+      return true
+    })
+  }, [smsEntries, filterArchivedOnly, filterDispatchedOnly, isArchived, isDispatched])
+
   // 客户级合并单元格 render 包装：仅显示列；非组首行 rowSpan:0 吞行
   const mergedCell = (value, row, render) => {
     if (!row.__isGroupFirst) return { children: '', props: { rowSpan: 0 } }
@@ -491,7 +555,7 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     width: 92,
     fixed: 'right',
     render: (_value, row) => {
-      if (isArchived(row.itemKey)) {
+      if (isArchived(inclusionKeyOf(row))) {
         return <Tag color="blue">已纳入</Tag>
       }
       return (
@@ -528,6 +592,7 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
   // ── 列定义（列宽拖拽：页面持有 override，弹性/操作/fixed 列自动排除） ──
   const questionnaireResize = useColumnResize({ tableKey: 'postUseCallbackQuestionnaire', userId: user?.id })
   const callbackResize = useColumnResize({ tableKey: 'postUseCallbackNonTen', userId: user?.id })
+  const smsResize = useColumnResize({ tableKey: 'postUseCallbackSms', userId: user?.id })
 
   const assigneeColumn = {
     title: '产品部溯源经办人',
@@ -535,8 +600,9 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     width: 120,
     fixed: 'right',
     render: (_v, row) => {
-      if (isArchived(row.itemKey)) {
-        const info = archivedInfoOf(row.itemKey)
+      const inclusionKey = inclusionKeyOf(row)
+      if (isArchived(inclusionKey)) {
+        const info = archivedInfoOf(inclusionKey)
         return <span className="text-ink-600">{info?.assigneeName || '—'}</span>
       }
       if (!decisionOf(decisions, row.itemKey).needInternalTrace) return '—'
@@ -575,6 +641,15 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
       render: (value, row) => mergedCell(<span>{value}<KeyCustomerStar isKeyCustomer={row.isKeyCustomer} /></span>, row),
     },
     {
+      title: '建议回访原因',
+      dataIndex: 'recommendedReason',
+      width: 340,
+      ellipsis: true,
+      // 11-23 需求一步骤 3：recommendedReason 是系统生成的建议文案（非客户原话），
+      // 去掉误标的【原话】前缀。
+      render: (value) => value ? <EllipsisHover value={value} /> : '—',
+    },
+    {
       title: '客户编码',
       dataIndex: 'customerCode',
       width: 140,
@@ -602,15 +677,6 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
       // 不是客户打的原话——去掉误标的【原话】前缀（用户例句现场）。
       render: (value) => value ? <EllipsisHover value={value} /> : '—',
     },
-    {
-      title: '建议回访原因',
-      dataIndex: 'recommendedReason',
-      width: 340,
-      ellipsis: true,
-      // 11-23 需求一步骤 3：recommendedReason 是系统生成的建议文案（非客户原话），
-      // 去掉误标的【原话】前缀。
-      render: (value) => value ? <EllipsisHover value={value} /> : '—',
-    },
     flagColumn('needCustomerVisit', '省代表回访'),
     rowFlagColumn('needInternalTrace', '产品部溯源'),
     assigneeColumn,
@@ -618,6 +684,14 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
 
   const callbackColumns = [
     { title: '具体投诉产品', dataIndex: 'productName', width: 140, ellipsis: true },
+    // 12-19 设计方案 4：回访工单编号列（来源列「回访工单编号」），放在「原工单编号」左边
+    {
+      title: '回访工单编号',
+      dataIndex: 'followUpTicketId',
+      width: 140,
+      ellipsis: true,
+      render: (value) => value || '—',
+    },
     {
       title: '原工单编号',
       dataIndex: 'originalTicketId',
@@ -662,6 +736,55 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     assigneeColumn,
   ]
 
+  // 短信渠道 tab 列（2026-12-20 设计 D7 修订）：行是独立的短信条目，字段与官网条目同构、只含短信记录。
+  // 两个勾选列按短信条目自己的键（s:）判定，与官网 tab 互不联动；「已纳入」按合并后的 q: 键。
+  const smsColumns = [
+    { title: '数据月份', dataIndex: 'importMonths', width: 92, render: (value) => (value || []).filter(Boolean).join('、') },
+    {
+      title: '客户名称',
+      dataIndex: 'customerName',
+      width: 160,
+      ellipsis: true,
+      render: (value, row) => <span>{value}<KeyCustomerStar isKeyCustomer={row.isKeyCustomer} /></span>,
+    },
+    {
+      title: '建议回访原因',
+      dataIndex: 'recommendedReason',
+      width: 340,
+      ellipsis: true,
+      render: (value) => value ? <EllipsisHover value={value} /> : '—',
+    },
+    { title: '客户编码', dataIndex: 'customerCode', width: 140, ellipsis: true },
+    { title: '产品名称', dataIndex: 'productName', width: 110, ellipsis: true },
+    {
+      title: '触发类型',
+      dataIndex: 'triggerType',
+      width: 150,
+      ellipsis: true,
+      render: (value) => value || '—',
+    },
+    { title: '短信低分次数', dataIndex: 'lowScoreLt7Count', width: 110 },
+    { title: '短信分数分布', dataIndex: 'scoreBreakdown', width: 200, ellipsis: true, render: (value) => value || '—' },
+    {
+      title: '问卷场景',
+      dataIndex: 'scenes',
+      width: 180,
+      ellipsis: true,
+      render: (value) => (value || []).length ? (value || []).join('；') : '—',
+    },
+    {
+      // 短信条目只含短信记录，条目级 feedbackReasonSummary 即短信反馈原因
+      title: '反馈原因',
+      dataIndex: 'feedbackReasonSummary',
+      width: 200,
+      ellipsis: true,
+      render: (value) => value ? <EllipsisHover value={value} /> : '—',
+    },
+    flagColumn('needCustomerVisit', '省代表回访'),
+    rowFlagColumn('needInternalTrace', '产品部溯源'),
+    assigneeColumn,
+  ]
+
   // ── 导出/发送/存档（与弹窗同源逻辑） ──
   const markVisitDispatched = async (rows, dispatchedVia) => {
     const pending = rows.filter((row) => row.itemKey && !isDispatched(row.itemKey))
@@ -682,30 +805,26 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
         if (item?.itemKey) next.add(item.itemKey)
       }
       setDispatchedKeys(next)
-      // 预导入写入回访 tab（按 itemKey 拆月份；同身份取信息量最大反馈）
+      // 预导入写入回访 tab（2026-12-18 设计 D17/D19：一条清单条目一条回访记录，不做同身份去重）
       const preloadItems = []
-      const seenIdentity = new Map()
       for (const row of pending) {
         const months = String(row.数据月份 || '').split('、').map((m) => m.trim()).filter(Boolean)
         const feedback = String(row.客户反馈 || '').trim()
+        // 清单条目按月分行（D27）后数据月份恒为单值，这里拆出来只有一项
         for (const month of months) {
-          const identity = [month, row.产品名称, row.客户名称, row.客户编码].join('\0')
-          if (seenIdentity.has(identity)) {
-            const prev = seenIdentity.get(identity)
-            if (feedback.length > String(prev.customerFeedback || '').length) {
-              prev.customerFeedback = feedback
-            }
-            continue
-          }
-          const item = {
+          preloadItems.push({
             visitMonth: month,
             productName: row.产品名称 || '',
             customerName: row.客户名称 || '',
             customerCode: row.客户编码 || '',
             customerFeedback: feedback,
-          }
-          seenIdentity.set(identity, item)
-          preloadItems.push(item)
+            // D19：对应的清单条目键（服务端按 sourceItemKey + 月份查重；只用于查重与查找，界面不显示）
+            sourceItemKey: row.itemKey || '',
+            // D9：该条目的入选记录 id（投诉回访条目 = 它自己的回访工单记录）
+            sourceRecordIds: row.sourceRecordIds || [],
+            // D19.1：投诉回访条目的原工单编号写入回访记录的「相应投诉工单」
+            originalTicketId: row.相应投诉工单 || '',
+          })
         }
       }
       if (preloadItems.length) {
@@ -725,16 +844,21 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
   // 旧导出按钮的缺陷（浏览器下载无成功回调、被吞后标记已写死无解）随入口移除而消解。
 
   const archiveTrace = async () => {
-    const allRows = collectFollowupExportRows(recommendations, nonTenRecords, decisions, 'needInternalTrace')
+    // 2026-12-20 设计 D7：勾选的短信行与同组官网行合并成一条（身份 q: 键）再存档
+    const allRows = collectFollowupExportRows(recommendations, nonTenRecords, decisions, 'needInternalTrace', smsEntries)
     const rows = allRows.filter((row) => !isArchived(row.itemKey))
     if (!rows.length) {
       message.info(allRows.length ? '勾选的记录均已纳入产品部溯源' : '请先勾选需要产品部溯源的记录')
       return
     }
-    const missingAssigneeKeys = rows.filter((row) => !assigneeOverrides.get(row.itemKey)?.id)
+    // 经办人按行自己的键选择（官网行 q:、短信行 s:）；合并记录优先取官网行的经办人，只勾短信行时取短信行的
+    const assigneeOfMergedRow = (row) =>
+      assigneeOverrides.get(row.itemKey) || assigneeOverrides.get(`s:${String(row.itemKey).slice(2)}`)
+    const missingAssigneeKeys = rows.filter((row) => !assigneeOfMergedRow(row)?.id)
     if (missingAssigneeKeys.length) {
       const questionnaireMissing = pendingAssigneeQuestionnaire
       const callbackMissing = pendingAssigneeCallback
+      const smsMissing = pendingAssigneeSms
       const parts = []
       if (questionnaireMissing.length) {
         const detail = questionnaireMissing.slice(0, 3)
@@ -742,6 +866,13 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
           .join('、')
         const more = questionnaireMissing.length > 3 ? `等${questionnaireMissing.length}条` : ''
         parts.push(`官网问卷类 ${questionnaireMissing.length} 条（${detail}${more}）`)
+      }
+      if (smsMissing.length) {
+        const detail = smsMissing.slice(0, 3)
+          .map((m) => `${m.customerName || '—'}-${m.productName || '—'}`)
+          .join('、')
+        const more = smsMissing.length > 3 ? `等${smsMissing.length}条` : ''
+        parts.push(`短信渠道 ${smsMissing.length} 条（${detail}${more}）`)
       }
       if (callbackMissing.length) {
         const detail = callbackMissing.slice(0, 3)
@@ -756,7 +887,9 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
     }
     setArchiving(true)
     try {
-      const saved = await archivePostUseJiraItems(rows.map((row) => toJiraArchivePayload(row, assigneeOverrides)))
+      const saved = await archivePostUseJiraItems(
+        rows.map((row) => toJiraArchivePayload(row, new Map([[row.itemKey, assigneeOfMergedRow(row)]]))),
+      )
       const savedCount = saved?.items?.length || rows.length
       await Promise.all([refreshArchivedItems(), refreshDecisions().catch(() => {})])
       message.success({
@@ -798,11 +931,11 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
             <Button icon={<ReloadOutlined />} onClick={() => void reload()}>
               刷新
             </Button>
-            <Tooltip title="下载当前范围的双表原始清单">
+            <Tooltip title="下载当前范围的三表原始清单">
               <Button
                 icon={<DownloadOutlined />}
                 onClick={() =>
-                  downloadPostUseCallbackRecommendationsExcel(recommendations, nonTenRecords, scopeLabel)
+                  downloadPostUseCallbackRecommendationsExcel(recommendations, nonTenRecords, scopeLabel, smsEntries)
                 }
               >
                 下载原始清单
@@ -901,6 +1034,29 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
               />
             ),
           },
+          {
+            key: 'sms',
+            label: (
+              <Tooltip title="短信渠道的独立建议回访条目；勾选与官网问卷类 tab 互不联动，发送/存档时同客户同产品同月的两行合并为一条">
+                <Badge count={pendingAssigneeSms.length} size="small" offset={[6, 0]}>
+                  <span>短信渠道({filteredSmsRows.length})</span>
+                </Badge>
+              </Tooltip>
+            ),
+            children: (
+              <Table
+                size="small"
+                rowKey={(row) => row.itemKey || `${row.customerCode}-${row.productName}`}
+                loading={loading}
+                pagination={{ pageSize: PAGE_SIZE, showTotal: paginationShowTotal }}
+                scroll={{ x: sumColumnsWidth(smsResize.decorateColumns(smsColumns)) }}
+                sticky={{ offsetHeader: stickyChromeHeight }}
+                dataSource={filteredSmsRows}
+                columns={smsResize.decorateColumns(smsColumns)}
+                locale={{ emptyText: '当前范围内暂无短信渠道建议回访记录' }}
+              />
+            ),
+          },
         ]}
       />
       <SendMailModal
@@ -917,7 +1073,10 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
         buildAttachment={async () => {
           const rows = pendingVisitRows
           if (!rows.length) return null
-          const wb = buildFollowupTableWorkbook(rows, '待省代表回访表')
+          // 2026-12-19 设计 §3.3（批次 E5）：按来源分的明细表。一次请求取全部勾选行的来源记录，
+          // 再按 id 归属到主表行；接口失败不阻塞发送（附件只带主表）。
+          const detailSheets = await buildSourceDetailSheetsForRows(rows, resolvePostUseSourceRecords).catch(() => [])
+          const wb = buildFollowupTableWorkbook(rows, '待省代表回访表', detailSheets)
           return {
             filename: followupTableFilename('待省代表回访表', scopeLabel),
             mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -933,6 +1092,8 @@ export default function PostUseCallbackListTab({ onOpenTicket, onNavigateToTrace
             customerName: row.客户名称 || '',
             productName: row.产品名称 || '',
             importMonth: row.数据月份 || '',
+            // 2026-12-18 设计 D9：来源原始记录 id 随"已纳入"标记落库
+            sourceRecordIds: row.sourceRecordIds || [],
           }))
         }
         onMarkOnly={async () => {

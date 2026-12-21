@@ -66,7 +66,6 @@ import {
   isFollowUpSatisfactionImport,
   isPostUseChannelBundleImport,
   isCustomerVisitImport,
-  isPostUseRatingLibraryRecord,
 } from '../domain/postUseRatingImport.js'
 import {
   FOLLOW_UP_IMPORT_SESSION_LABEL,
@@ -539,7 +538,7 @@ export default function Import({ embedded = false }) {
       if (customerVisitImport) {
         if (!mapping.preset || mapping.preset.id !== POST_USE_CUSTOMER_VISIT_PRESET.id) {
           throw new Error(
-            '表头需包含省代表回访模板列：数据月份、客户名称、客户编码、产品名称、回访结果（其中数据月份/产品名称/客户名称或客户编码/回访结果四项内容必填；登录账号名称、相应投诉工单、内部评估、经办人、备注、集团名称、评分来源为可选列，允许为空）',
+            '表头需包含省代表回访模板列：数据月份、客户名称、客户编码、产品名称、回访结果（其中数据月份/产品名称/客户名称或客户编码/回访结果四项内容必填；登录账号名称、相应投诉工单、内部评估、经办人、备注、集团名称为可选列，允许为空）',
           )
         }
       }
@@ -720,8 +719,7 @@ export default function Import({ embedded = false }) {
             customerVisitPreview &&
               !customerVisitPreviewLoading &&
               !customerVisitPreviewError &&
-              (customerVisitPreview.visitMetaCount > 0 ||
-                customerVisitPreview.matchedCount > 0),
+              customerVisitPreview.visitMetaCount > 0,
           )
         : catalogPartition.inScope.length > 0
 
@@ -1042,16 +1040,9 @@ export default function Import({ embedded = false }) {
     setCustomerVisitPreview(null)
     void (async () => {
       try {
-        let libraryRecords = []
-        if (typeof adapter?.listRecords === 'function') {
-          const listed = await adapter.listRecords({})
-          libraryRecords = (listed?.records || []).filter(isPostUseRatingLibraryRecord)
-        } else {
-          libraryRecords = (feedbacks || []).filter(isPostUseRatingLibraryRecord)
-        }
+        // 2026-12-19 设计 §3.8：预览只做解析与必填校验，不再软匹配用后即评明细（无需拉全库记录）
         const dry = runCustomerVisitImportDryRun({
           rows: mappedAll,
-          libraryRecords,
         })
         if (!cancelled) setCustomerVisitPreview(dry)
       } catch (err) {
@@ -1067,7 +1058,7 @@ export default function Import({ embedded = false }) {
     return () => {
       cancelled = true
     }
-  }, [step, customerVisitImport, mappedAll, adapter, feedbacks, storageReady])
+  }, [step, customerVisitImport, mappedAll, storageReady])
 
   const doFollowUpImport = async () => {
     setLoading(true)
@@ -1179,14 +1170,6 @@ export default function Import({ embedded = false }) {
     })
   }
 
-  const loadPostUseLibraryRecords = async () => {
-    if (typeof adapter?.listRecords === 'function') {
-      const listed = await adapter.listRecords({})
-      return (listed?.records || []).filter(isPostUseRatingLibraryRecord)
-    }
-    return (feedbacks || []).filter(isPostUseRatingLibraryRecord)
-  }
-
   const doCustomerVisitImport = async () => {
     setLoading(true)
     setError('')
@@ -1203,7 +1186,8 @@ export default function Import({ embedded = false }) {
             : '本地数据存储未就绪，请刷新页面后重试',
         )
       }
-      if (!customerVisitPreview?.visitMetaCount && !customerVisitPreview?.matchedCount) {
+      // 2026-12-19 设计 §3.8：导入只更新回访记录，不再挂接明细——能否提交只看回访记录数
+      if (!customerVisitPreview?.visitMetaCount) {
         throw new Error('没有可导入的回访行')
       }
 
@@ -1231,15 +1215,12 @@ export default function Import({ embedded = false }) {
       reportProgress(progress0)
 
       const importBatchId = `visit-${dataMonth}-${Date.now()}`
-      const libraryRecords = await loadPostUseLibraryRecords()
-      reportProgress('正在匹配用后即评明细并写入回访…')
+      reportProgress('正在写入回访记录…')
 
       const dry = await executeCustomerVisitImport({
         adapter,
         rows: mappedAll,
-        libraryRecords,
         importBatchId,
-        putRecords: (recs) => adapter.putRecords(recs),
       })
 
       if (isApiStorageAdapter(adapter)) reportProgress('写盘完成，任务结束后同步变更记录…')
@@ -1247,7 +1228,7 @@ export default function Import({ embedded = false }) {
       notifyImportFinished({
         dataMonth,
         dataSourceType: 'post_use_rating',
-        added: dry.matchedCount,
+        added: dry.visitMetaCount,
         batchName: CUSTOMER_VISIT_IMPORT_SESSION_LABEL,
       })
       importFinishedNotified = true
@@ -1284,10 +1265,9 @@ export default function Import({ embedded = false }) {
       title: '确认导入省代表回访？',
       content: (
         <>
-          将写入回访元数据，并软匹配挂到短信/控制台用后即评明细的 <code>customerVisit</code> 字段。
+          将写入回访元数据（只更新回访记录本身，不改动来源信息）。
           <br />
-          回访元数据 <strong>{customerVisitPreview?.visitMetaCount ?? 0}</strong> 条 · 匹配挂接{' '}
-          <strong>{customerVisitPreview?.matchedCount ?? 0}</strong> 条 · 未匹配{' '}
+          回访元数据 <strong>{customerVisitPreview?.visitMetaCount ?? 0}</strong> 条 · 未匹配{' '}
           <strong>{customerVisitPreview?.unmatched?.length ?? 0}</strong> 行。
         </>
       ),
@@ -1670,7 +1650,7 @@ export default function Import({ embedded = false }) {
               )}
               {customerVisitImport && (
                 <Typography.Text type="secondary" className="mt-2 block text-xs">
-                  省代表回访导入：写入 visit_records，并软匹配挂到短信/控制台用后即评明细。
+                  省代表回访导入：写入 visit_records，只更新回访记录本身，不改动来源信息。
                 </Typography.Text>
               )}
               {pipelineDesc && !channelBundleImport && !followUpImport && !customerVisitImport && (
@@ -1886,7 +1866,7 @@ export default function Import({ embedded = false }) {
               followUpImport
                 ? '满意度回访仅支持单文件上传；需含「回访工单编号」「原工单编号」等列。推荐改用「短信+官网双文件」。'
                 : customerVisitImport
-                  ? `省代表回访支持最多 ${MAX_IMPORT_FILES} 个结构相同的文件合并导入；模板需含数据月份、客户名称、客户编码、产品名称、回访结果（内部评估、备注、集团名称、登录账号名称、评分来源、原工单编号为可选列）。`
+                  ? `省代表回访支持最多 ${MAX_IMPORT_FILES} 个结构相同的文件合并导入；模板需含数据月份、客户名称、客户编码、产品名称、回访结果（内部评估、备注、集团名称、登录账号名称、原工单编号为可选列）。`
                   : ticketSource
                     ? `可一次选择最多 ${MAX_IMPORT_FILES} 个结构相同的文件；按表头列「工单展示流水号」识别表头。单文件 ≤${MAX_FILE_BYTES / 1024 / 1024}MB、≤${MAX_ROWS_PER_FILE} 行，合并后总行数 ≤${MAX_ROWS_BATCH_TOTAL}。加密文件可把密码写在文件名中：名称#密码.xlsx。`
                     : `可一次选择最多 ${MAX_IMPORT_FILES} 个结构相同的文件；单文件 ≤${MAX_FILE_BYTES / 1024 / 1024}MB、≤${MAX_ROWS_PER_FILE} 行，合并后总行数 ≤${MAX_ROWS_BATCH_TOTAL}。加密文件可把密码写在文件名中：名称#密码.xlsx。`
@@ -2062,7 +2042,7 @@ export default function Import({ embedded = false }) {
                     type="warning"
                     showIcon
                     title="未识别省代表回访表头"
-                    description="需包含月份、产品名称、用户信息/客户反馈摘要、评分来源或内部结论等列。"
+                    description="需包含月份、产品名称、用户信息/客户反馈摘要、内部结论等列。"
                   />
                 ) : (
                   <>
@@ -2070,7 +2050,7 @@ export default function Import({ embedded = false }) {
                       type="info"
                       showIcon
                       title={`已识别为「${activePreset.name}」格式`}
-                      description="写入 visit_records，并软匹配挂到短信/控制台用后即评明细；列映射由模板锁定。"
+                      description="写入 visit_records，只更新回访记录本身；列映射由模板锁定。"
                     />
                     <Table
                       size="small"
@@ -2257,7 +2237,7 @@ export default function Import({ embedded = false }) {
             ) : customerVisitImport ? (
               <>
                 <Typography.Text type="secondary" className="mt-1 block text-xs">
-                  写入省代表回访元数据，并软匹配挂到短信/控制台用后即评明细；不触发打标流水线。
+                  写入省代表回访元数据，只更新回访记录本身；不触发打标流水线。
                 </Typography.Text>
                 <Typography.Text type="secondary" className="mt-1 block text-xs">
                   数据月份：{importMonthDisplay} · 来源：{DATA_SOURCE_LABELS[dataSourceType]} ·
@@ -2278,19 +2258,11 @@ export default function Import({ embedded = false }) {
                   ) : customerVisitPreview ? (
                     <>
                       <Alert
-                        type={
-                          customerVisitPreview.matchedCount > 0 ||
-                          customerVisitPreview.visitMetaCount > 0
-                            ? 'success'
-                            : 'warning'
-                        }
+                        type={customerVisitPreview.visitMetaCount > 0 ? 'success' : 'warning'}
                         showIcon
                         title={
                           <>
-                            回访元数据 <strong>{customerVisitPreview.visitMetaCount}</strong> 条 ·
-                            匹配挂接 <strong>{customerVisitPreview.matchedCount}</strong> 条 ·
-                            仅元数据（含投诉回访）{' '}
-                            <strong>{customerVisitPreview.metaOnlyCount}</strong> 条 · 未匹配{' '}
+                            回访元数据 <strong>{customerVisitPreview.visitMetaCount}</strong> 条 · 未匹配{' '}
                             <strong>{customerVisitPreview.unmatched.length}</strong> 行
                           </>
                         }
@@ -2519,17 +2491,11 @@ export default function Import({ embedded = false }) {
       {step === 4 && customerVisitImportResult && (
         <div className="page-card page-section">
           <Result
-            status={
-              customerVisitImportResult.dry.visitMetaCount > 0 ||
-              customerVisitImportResult.dry.matchedCount > 0
-                ? 'success'
-                : 'warning'
-            }
+            status={customerVisitImportResult.dry.visitMetaCount > 0 ? 'success' : 'warning'}
             title="省代表回访导入完成"
             subTitle={
               <>
-                回访元数据 <strong>{customerVisitImportResult.dry.visitMetaCount}</strong> 条 ·
-                匹配挂接 <strong>{customerVisitImportResult.dry.matchedCount}</strong> 条 · 未匹配{' '}
+                回访元数据 <strong>{customerVisitImportResult.dry.visitMetaCount}</strong> 条 · 未匹配{' '}
                 <strong>{customerVisitImportResult.dry.unmatched.length}</strong> 行
               </>
             }
@@ -2585,9 +2551,6 @@ export default function Import({ embedded = false }) {
           )}
           <Typography.Text type="secondary" className="mt-3 block text-center text-xs">
             数据月份 {customerVisitImportResult.dataMonth} · 回访已写入 visit_records
-            {customerVisitImportResult.dry.matchedCount > 0
-              ? '，并已挂接到匹配的评价明细'
-              : ''}
           </Typography.Text>
         </div>
       )}

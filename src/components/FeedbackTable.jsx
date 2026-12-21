@@ -16,6 +16,7 @@ import { getEstablishedActionDisplay } from '../domain/establishedAction.js'
 import { hasOpenTicketTodos } from '../domain/ticketTodo.js'
 import { getProblemCauseDisplay } from '../domain/rootCauseReview.js'
 import { getPostUseChannelLabel } from '../lib/postUseRating/libraryFilters.js'
+import { resolveCustomerVisit } from '../lib/postUseRating/visitRecords.js'
 import { isComplaintTicket } from '../domain/complaintCause.js'
 import { normalizeCustomProblemCategory } from '../domain/customProblemCategory.js'
 import { getSourceColumnValue } from '../lib/sourceColumns.js'
@@ -37,8 +38,9 @@ function channelLabel(channel, sourceSubType) {
  * 2026-11-09 拍板：原始数据 tab 去详情抽屉后，原文全文改列内「放大查看」（纯只读）。
  * @param {string[] | undefined} keyCustomers 重点客户名单（settings.postUseKeyCustomers）
  * @param {(record: import('../lib/types.js').FeedbackRecord) => void} onViewRaw
+ * @param {Map<string, import('../lib/postUseRating/visitRecords.js').PostUseVisitRecord> | undefined} customerVisitById 省代表回访记录索引（按 id）
  */
-function buildPostUseColumns(keyCustomers, onViewRaw) {
+function buildPostUseColumns(keyCustomers, onViewRaw, customerVisitById) {
   return [
     {
       title: '渠道',
@@ -128,7 +130,8 @@ function buildPostUseColumns(keyCustomers, onViewRaw) {
       dataIndex: 'customerVisit',
       width: 180,
       render: (_, fb) => {
-        const visit = fb.customerVisit
+        // 2026-12-18 设计 D22：按明细的 customerVisitId 取回访记录；无 id 的存量明细回退读旧快照
+        const visit = resolveCustomerVisit(fb, customerVisitById)
         const text =
           visit?.internalConclusion || visit?.feedbackSummary || ''
         return text ? (
@@ -395,6 +398,8 @@ export default function FeedbackTable({
   keyCustomers,
   /** 列宽拖拽实例（页面层 useColumnResize 持有传入，父层持有、子层消费）；不传则列宽不可拖 */
   resize,
+  /** 省代表回访记录索引（indexVisitsById 产物）；「省代表回访」列按明细 customerVisitId 取内容（2026-12-18 设计 D22） */
+  customerVisitById,
 }) {
   /** 2026-11-09：原文放大查看（纯只读，替代原始数据 tab 的详情抽屉原文区）。
    *  类型按仓库惯例放宽 any：评价记录运行时字段（customerName/importMonth/ratingScore 等）
@@ -419,7 +424,7 @@ export default function FeedbackTable({
     (items.length > 0 && items.every((fb) => recordSourceType(fb) === 'post_use_rating'))
 
   const allColumns = postUseView
-    ? buildPostUseColumns(keyCustomers, (fb) => setViewingRaw(fb))
+    ? buildPostUseColumns(keyCustomers, (fb) => setViewingRaw(fb), customerVisitById)
     : buildTicketColumns(reviewEnabled, doneRecordIds)
   // 2026-11-10 列宽拖拽：先 decorateColumns 再 filterVisibleColumns（方案 v2 修正 4）——
   // 手柄按完整列集挂，hiddenColumns 过滤后无残留；固定列（工单/渠道 fixed:'left'）自动排除。
