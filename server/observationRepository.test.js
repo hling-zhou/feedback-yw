@@ -40,6 +40,13 @@ describe.skipIf(!sqliteAvailable)('observationRepository', () => {
   }
 
   it('putIssue creates issue with first link and refreshes aggregates', async () => {
+    const { getDb } = await import('./db.js')
+    // 聚合口径取关联记录的 import_month（2026-12-17/19）：夹具须有 records 行，否则首末出现为空
+    getDb()
+      .prepare(
+        'INSERT OR REPLACE INTO records (id, payload, import_month, data_source_type, ticket_id) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run('rec-001', JSON.stringify({ id: 'rec-001' }), '2026-05', 'complaint_ticket', 'T101')
     const r = await repo()
     const issue = r.putIssue(
       {
@@ -61,7 +68,9 @@ describe.skipIf(!sqliteAvailable)('observationRepository', () => {
     expect(issue.id).toBeTruthy()
     expect(issue.status).toBe('watching')
     expect(issue.occurrenceCount).toBe(1)
-    expect(issue.firstSeenAt).toBeTruthy()
+    // 首末出现均取关联记录数据月份（不是关联时刻）
+    expect(issue.firstSeenAt).toBe('2026-05')
+    expect(issue.lastSeenAt).toBe('2026-05')
     expect(issue.payload?.keywords).toEqual(['退订', '取消入口'])
 
     const links = r.listLinksByIssue(issue.id)
@@ -537,8 +546,10 @@ describe.skipIf(!sqliteAvailable)('observationRepository', () => {
   })
 
   // 2026-12-17 口径变更：最近出现 = 关联记录的最近数据周期（records.import_month，YYYY-MM），
-  // 不再是关联动作发生时刻（link.created_at）。firstSeenAt 保持关联时刻语义（升级举措依赖）。
-  it('lastSeenAt 取关联记录最近数据周期；解除后回落', async () => {
+  // 不再是关联动作发生时刻（link.created_at）。
+  // 2026-12-19 二次拍板：首次出现同口径——关联记录的**最早**数据周期（此前仍为关联时刻，
+  // 与「最近出现」口径不一致：同一问题两个时间列一个按数据月份、一个按操作时间）。
+  it('lastSeenAt / firstSeenAt 取关联记录最近 / 最早数据周期；解除后回落', async () => {
     const { getDb } = await import('./db.js')
     const db = getDb()
     const ins = db.prepare(
@@ -558,9 +569,9 @@ describe.skipIf(!sqliteAvailable)('observationRepository', () => {
       },
       { firstLink: { recordId: 'rec-m-mar', recordDataSource: 'complaint_ticket', ticketId: 'TM3' } },
     )
-    // 仅 1 条 3 月记录 → 2026-03（不是关联时刻的 ISO 串）
+    // 仅 1 条 3 月记录 → 2026-03（不是关联时刻的 ISO 串）；首次出现同为最早数据周期
     expect(issue.lastSeenAt).toBe('2026-03')
-    expect(issue.firstSeenAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(issue.firstSeenAt).toBe('2026-03')
 
     const { buildObservationLinkFromInput } = await import('../src/domain/observationIssue.js')
     const mkLink = (recordId, ticketId) =>
@@ -576,19 +587,24 @@ describe.skipIf(!sqliteAvailable)('observationRepository', () => {
         {},
       ).link
 
-    // 挂上 7 月、8 月 → 取最大 2026-08
+    // 挂上 7 月、8 月 → 最近取最大 2026-08，首次仍是最早 2026-03
     const jul = mkLink('rec-m-jul', 'TM7')
     mkLink('rec-m-aug', 'TM8')
     expect(r.getIssue(issue.id).lastSeenAt).toBe('2026-08')
+    expect(r.getIssue(issue.id).firstSeenAt).toBe('2026-03')
 
-    // 解除 8 月那条 → 回落到 2026-07
+    // 解除 8 月那条 → 最近回落到 2026-07，首次不变
     r.deleteLink(r.listLinksByIssue(issue.id).find((l) => l.recordId === 'rec-m-aug').id)
     expect(r.getIssue(issue.id).lastSeenAt).toBe('2026-07')
+    expect(r.getIssue(issue.id).firstSeenAt).toBe('2026-03')
 
-    // 全部解除 → 置空，不造假
-    r.deleteLink(r.listLinksByIssue(issue.id).find((l) => l.recordId === 'rec-m-jul').id)
+    // 解除 3 月那条（最早）→ 首次回落到 2026-07
     r.deleteLink(r.listLinksByIssue(issue.id).find((l) => l.recordId === 'rec-m-mar').id)
+    expect(r.getIssue(issue.id).firstSeenAt).toBe('2026-07')
+
+    // 全部解除 → 两列都置空，不造假
+    r.deleteLink(jul.id)
     expect(r.getIssue(issue.id).lastSeenAt).toBe('')
-    expect(jul.id).toBeTruthy()
+    expect(r.getIssue(issue.id).firstSeenAt).toBe('')
   })
 })

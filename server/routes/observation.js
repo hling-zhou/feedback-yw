@@ -2,6 +2,7 @@ import { requirePermission } from '../middleware.js'
 import { observationRepository } from '../observationRepository.js'
 import { logAuditFromRequest } from '../audit.js'
 import { getCatalogProducts } from '../../src/lib/productCatalogLoader.js'
+import { localDateToday } from '../../src/lib/dateTimeDisplay.js'
 import {
   observationIssueCreateBodySchema,
   observationIssueIdParamsSchema,
@@ -398,7 +399,8 @@ export function registerObservationRoutes(app) {
       }
       const now = new Date().toISOString()
       const actionItemId = randomId()
-      const firstProposedAt = issue.firstSeenAt?.slice(0, 10) || now.slice(0, 10)
+      // 「首次提出」= 升级为举措当天的本地日期（2026-12-19 拍板），与 issue 的首次出现（数据月份）无关。
+      const firstProposedAt = localDateToday()
       // 关联需求工单强制走「自动同步」模式：状态锁定待评估、排期清空（与新建举措一致）
       const hasRequirementLinks = Array.isArray(body.linkedRequirementTicketIds)
         && body.linkedRequirementTicketIds.length > 0

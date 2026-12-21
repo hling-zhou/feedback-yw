@@ -5,7 +5,6 @@
  * 证据明细列 = ticketId + 摘要拼接；行数 cap 5000。
  */
 
-import { formatLocalDate } from '../dateTimeDisplay.js'
 import { formatObservationLastSeen } from '../../domain/observationIssue.js'
 
 const CSV_ROW_CAP = 5000
@@ -75,7 +74,7 @@ export function buildObservationIssuesCsv({ issues, linksByIssue = [] }) {
         String(issue.occurrenceCount ?? 0),
         String(issue.ticketCount ?? 0),
         String(issue.ratingCount ?? 0),
-        formatLocalDate(issue.firstSeenAt),
+        formatObservationLastSeen(issue.firstSeenAt),
         formatObservationLastSeen(issue.lastSeenAt),
         (issue.payload?.keywords || []).join('、'),
         issue.payload?.notes || '',

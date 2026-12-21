@@ -438,6 +438,8 @@ describeRoutes('observation routes', () => {
     expect(actionPayload.linkedTicketIds).toEqual(['RT-PROMOTE-1'])
     expect(actionPayload.evidenceRecordIds).toEqual(['route-rec-promote-1'])
     expect(actionPayload.promotedFromObservation.issueId).toBe(issue.id)
+    // firstProposedAt：取升级当天本地日期（下方独立用例证明它不受 issue 首次出现影响）
+    expect(actionPayload.firstProposedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/)
 
     // issue 侧：promotedTo 回写（对象形态）+ 状态 promoted
     const issueRow = getDb()
@@ -455,6 +457,50 @@ describeRoutes('observation routes', () => {
       payload: { content: '再升级一次' },
     })
     expect(again.statusCode).toBe(409)
+  })
+
+  // 2026-12-19 二次拍板：「首次提出」= 升级为举措当天的日期，不再取 issue 的首次出现。
+  // 夹具特意带一条 import_month 与升级当天不同月份的关联记录，证明首次提出不受首次出现影响。
+  it('promote sets firstProposedAt to the promotion day, independent of issue first-seen month', async () => {
+    const { getDb } = await import('../db.js')
+    const { observationRepository } = await import('../observationRepository.js')
+    getDb()
+      .prepare(
+        'INSERT OR REPLACE INTO records (id, payload, import_month, data_source_type, tenant_id, import_batch_id, ticket_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        'route-rec-promote-month',
+        JSON.stringify({ id: 'route-rec-promote-month' }),
+        '2026-03',
+        'complaint_ticket',
+        't1',
+        'b1',
+        'RT-PROMOTE-M',
+      )
+    const issue = observationRepository.putIssue(
+      {
+        productKey: 'EIP',
+        productName: '弹性公网IP',
+        title: '首次提出取升级当天',
+        summary: '首次提出取升级当天',
+      },
+      { firstLink: { recordId: 'route-rec-promote-month', recordDataSource: 'complaint_ticket', ticketId: 'RT-PROMOTE-M' } },
+    )
+    expect(issue.firstSeenAt).toBe('2026-03')
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/observation/issues/${issue.id}/promote`,
+      headers: authHeaders(false),
+      payload: { content: '首次提出日期核对' },
+    })
+    expect(res.statusCode).toBe(200)
+    const { actionItemId } = JSON.parse(res.body)
+    const row = getDb().prepare('SELECT payload FROM action_items WHERE id = ?').get(actionItemId)
+    const now = new Date()
+    const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    // 首次出现仍为关联记录的数据月份（见上方断言），首次提出则取升级当天
+    expect(JSON.parse(row.payload).firstProposedAt).toBe(todayLocal)
   })
 
   it('promote rejects empty content with 400', async () => {

@@ -63,39 +63,44 @@ function rowToLink(row) {
  * links 为真源重算冗余列：confirmed 计数 / 首末次出现 / 分源计数。
  * 必须在 issue 写事务内调用。
  *
- * last_seen_at 口径（2026-12-17 需求变更）：取关联记录所属**数据周期**（records.import_month，
- * 'YYYY-MM'）的最大值，不再取 link.created_at（关联动作发生时刻）——用户关心的是「这个问题
- * 最近出现在哪个月的数据里」，而不是「最近一次被人关联是什么时候」。import_month 由导入统一
- * 归一（真库 62093 条全为 YYYY-MM），不解析 records.payload.createdAt（该字段三种形态混用且含 UTC，
- * 截取会日期偏移）。无 confirmed link 或关联记录均已删除时置空。
- * first_seen_at 保持原语义（关联时刻）：升级举措的 firstProposedAt 依赖它（observation.js promote 路由）。
+ * first_seen_at / last_seen_at 口径（2026-12-17 最近出现、2026-12-19 首次出现对齐）：
+ * 取关联记录所属**数据周期**（records.import_month，'YYYY-MM'）的最小值 / 最大值，
+ * 不取 link.created_at（关联动作发生时刻）——用户关心的是「这个问题最早 / 最近出现在
+ * 哪个月的数据里」，而不是「什么时候被人关联」。两列同口径，否则同一行一个按数据月份、
+ * 一个按操作时间。import_month 由导入统一归一（真库 62093 条全为 YYYY-MM），不解析
+ * records.payload.createdAt（该字段三种形态混用且含 UTC，截取会日期偏移）。
+ * 无 confirmed link 或关联记录均已删除时置空。
+ *
+ * 下游依赖：本列只用于留观问题的展示与导出，不进任何计算。举措的 firstProposedAt 取升级当天
+ * （见 observation.js promote 路由），与 first_seen_at 无关。observationScanRunner 的
+ * 代表证据排序用 reviewed_at / created_at，不受影响。
  * @param {string} issueId
  */
 function refreshIssueAggregatesWithin(db, issueId) {
-  const rows = db
+  const count = db
     .prepare(
-      `SELECT created_at FROM observation_issue_links
+      `SELECT COUNT(*) AS c
+       FROM observation_issue_links
        WHERE issue_id = ? AND link_status = 'confirmed'`,
     )
-    .all(issueId)
-  const times = rows.map((r) => String(r.created_at || '')).filter(Boolean).sort()
-  const lastSeen = db
+    .get(issueId).c
+  const months = db
     .prepare(
-      `SELECT MAX(r.import_month) AS m
+      `SELECT MIN(r.import_month) AS first_m, MAX(r.import_month) AS last_m
        FROM observation_issue_links l
        JOIN records r ON r.id = l.record_id
        WHERE l.issue_id = ? AND l.link_status = 'confirmed'
          AND r.import_month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'`,
     )
-    .get(issueId).m
+    .get(issueId)
   db.prepare(
     `UPDATE observation_issues
      SET occurrence_count = ?, first_seen_at = ?, last_seen_at = ?
      WHERE id = ?`,
   ).run(
-    rows.length,
-    times[0] || '',
-    String(lastSeen || ''),
+    count,
+    String(months.first_m || ''),
+    String(months.last_m || ''),
     issueId,
   )
 }

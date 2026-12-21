@@ -25,6 +25,10 @@ const CONFIDENCE_TAG_COLOR = {
  * 抽屉内留观卡：疑似命中建议（三选一就地处理）+ 已关联列表 + 右上纳入观察。
  * 空态半显：保留标题行与「纳入观察」入口（S1/S2 主路径），内容区不渲染。
  *
+ * 「纳入观察」按钮的显隐（2026-12-19 用户指令）：已确认关联 ≥1 条时不显示，解除全部关联后重新出现。
+ * 即一条反馈同一时刻只挂一个留观问题；要改挂别的问题须先解除。
+ * 疑似命中建议（pending_suggest）尚未确认，不算已关联——此时按钮保留，便于改为手动纳入。
+ *
  * @param {Object} props
  * @param {import('../../lib/types.js').FeedbackRecord | null} props.feedback
  * @param {boolean} props.canEdit
@@ -146,7 +150,7 @@ export default function ObservationCard({ feedback, canEdit, recordDataSource })
             )}
           </span>
         </span>
-        {canEdit ? (
+        {canEdit && confirmedLinks.length === 0 ? (
           <Button
             size="small"
             icon={<EyeOutlined />}

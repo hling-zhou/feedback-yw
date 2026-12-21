@@ -83,4 +83,38 @@ describe('buildObservationIssuesCsv', () => {
     expect(rowCount).toBe(0)
     expect(csv.split('\r\n')).toHaveLength(1)
   })
+
+  // 2026-12-19：首次出现与最近出现同口径（关联记录数据月份 YYYY-MM），两列都不再输出日期
+  it('首次出现 / 最近出现两列均输出数据月份', () => {
+    const { csv } = buildObservationIssuesCsv({
+      issues: [
+        mkIssue({
+          firstSeenAt: '2026-03',
+          lastSeenAt: '2026-08',
+          summary: '摘要不含逗号',
+          title: '标题不含逗号',
+          payload: { keywords: [], notes: '' },
+        }),
+      ],
+    })
+    // 表头后两列的位置：…,评价证据数,首次出现,最近出现,关键词 → "2,1,1,2026-03,2026-08,,"
+    expect(csv).toContain('2,1,1,2026-03,2026-08,,')
+  })
+
+  it('迁移前的 ISO 时刻形态：首次出现降级为月份，不输出完整日期', () => {
+    const { csv } = buildObservationIssuesCsv({
+      issues: [
+        mkIssue({
+          id: 'i-legacy',
+          firstSeenAt: '2026-12-17T07:31:43.780Z',
+          lastSeenAt: '2026-12',
+          summary: '摘要不含逗号',
+          title: '标题不含逗号',
+          payload: { keywords: [], notes: '' },
+        }),
+      ],
+    })
+    expect(csv).toContain('2,1,1,2026-12,2026-12,,')
+    expect(csv).not.toContain('2026-12-17')
+  })
 })

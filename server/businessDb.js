@@ -22,6 +22,8 @@ const META_KEY_PRODUCT_CATALOG_CANONICAL = 'migrate_product_catalog_canonical_ke
 const META_KEY_SHARED_TAGS_V2 = 'migrate_shared_tags_v2'
 const META_KEY_SHARED_TAGS_V3 = 'migrate_shared_tags_v3_problem_types_12'
 const META_KEY_OBSERVATION_LAST_SEEN_MONTH = 'migrate_observation_last_seen_to_month_v1'
+/** 2026-12-19：first_seen_at 对齐 last_seen_at 口径（关联动作时刻 → 关联记录最早数据月份）。 */
+const META_KEY_OBSERVATION_FIRST_SEEN_MONTH = 'migrate_observation_first_seen_to_month_v1'
 
 const LEGACY_DC_PRODUCT_KEYS = new Set(['ecc', 'yunzx', 'yunzhuanxian'])
 
@@ -820,6 +822,42 @@ function migrateObservationLastSeenToMonth(db) {
   )
 }
 
+/**
+ * 2026-12-19 留观问题 first_seen_at 口径变更：关联动作时刻 → 关联记录最早数据周期（YYYY-MM），
+ * 与 last_seen_at 同口径（此前两列一个按数据月份、一个按操作时间）。存量 issue 一次性重算；
+ * 写入口（refreshIssueAggregatesWithin）已同步改口径。纯 SQL，不 import observationRepository（同上）。
+ * 只重算仍为非 'YYYY-MM' 形态的行，迁移幂等由 META_KEY 保证。
+ */
+function migrateObservationFirstSeenToMonth(db) {
+  const done = db.prepare('SELECT value FROM meta WHERE key = ?').get(META_KEY_OBSERVATION_FIRST_SEEN_MONTH)
+  if (done) return
+  const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('observation_issues', 'observation_issue_links')`).all()
+  if (tables.length < 2) {
+    db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(
+      META_KEY_OBSERVATION_FIRST_SEEN_MONTH,
+      JSON.stringify({ recalculated: 0, at: new Date().toISOString() }),
+    )
+    return
+  }
+  const result = db
+    .prepare(
+      `UPDATE observation_issues
+       SET first_seen_at = COALESCE((
+         SELECT MIN(r.import_month)
+         FROM observation_issue_links l
+         JOIN records r ON r.id = l.record_id
+         WHERE l.issue_id = observation_issues.id AND l.link_status = 'confirmed'
+           AND r.import_month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'
+       ), '')
+       WHERE first_seen_at = '' OR first_seen_at NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'`,
+    )
+    .run()
+  db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(
+    META_KEY_OBSERVATION_FIRST_SEEN_MONTH,
+    JSON.stringify({ recalculated: result.changes, at: new Date().toISOString() }),
+  )
+}
+
 export function initBusinessSchema() {
   const db = getDb()
   // 补列迁移必须先于主 exec：旧库 action_items 缺 source 列时，
@@ -1441,6 +1479,7 @@ export function initBusinessSchema() {
   migrateSharedTagsV3(db)
   migrateApiPatrolSeeds(db)
   migrateObservationLastSeenToMonth(db)
+  migrateObservationFirstSeenToMonth(db)
 }
 
 export { META_KEY_STORAGE_INIT }

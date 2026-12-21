@@ -175,3 +175,83 @@ describe('ObservationCard 解除关联（2026-12-17 真机复现修复）', () =
     root.unmount()
   })
 })
+
+describe('ObservationCard 「纳入观察」按钮按已关联状态显隐（2026-12-19 用户指令）', () => {
+  // 口径：已确认关联 ≥1 条时不显示按钮（一条反馈同时只挂一个留观问题）；
+  // 关联全部解除后按钮重新出现。疑似命中建议（pending_suggest）不算已关联。
+  // 只数按钮元素：空态提示语「点『纳入观察』可关联…」也含按钮文案，按纯文字数会多算 1 次。
+  /** @param {ParentNode} container */
+  const countAttachButtons = (container) =>
+    Array.from(container.querySelectorAll('button')).filter((b) => b.textContent.trim() === '纳入观察').length
+  const renderAndCountButtons = async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(React.createElement(ObservationCard, { feedback, canEdit: true, recordDataSource: 'consultation_ticket' }))
+    })
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    const n = countAttachButtons(container)
+    root.unmount()
+    return n
+  }
+
+  it('无任何关联时显示按钮', async () => {
+    listObservationLinksByRecord.mockResolvedValueOnce([])
+    expect(await renderAndCountButtons()).toBe(1)
+  })
+
+  it('已有已确认关联时不显示按钮', async () => {
+    listObservationLinksByRecord.mockResolvedValueOnce([
+      mkLink({ issueTitle: '已关联的问题' }),
+    ])
+    expect(await renderAndCountButtons()).toBe(0)
+  })
+
+  it('只有疑似命中建议、尚无已确认关联时仍显示按钮', async () => {
+    listObservationLinksByRecord.mockResolvedValueOnce([
+      mkLink({ id: 'link-suggest', linkStatus: 'pending_suggest', matchConfidence: 'medium', matchedExcerpt: '疑似命中的片段' }),
+    ])
+    expect(await renderAndCountButtons()).toBe(1)
+  })
+
+  it('解除全部关联后按钮重新出现（真实走一次解除流程）', async () => {
+    detachObservationLink.mockClear()
+    // 首次加载 1 条已确认关联；解除后的重新加载返回空列表
+    listObservationLinksByRecord.mockResolvedValueOnce([mkLink({ issueTitle: '将被解除的问题' })])
+    listObservationLinksByRecord.mockResolvedValueOnce([])
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(React.createElement(ObservationCard, { feedback, canEdit: true, recordDataSource: 'consultation_ticket' }))
+    })
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    // 已关联 → 无按钮
+    expect(countAttachButtons(container)).toBe(0)
+
+    const trigger = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.trim() === '解除')
+    expect(trigger).toBeTruthy()
+    const fiberKey = Object.keys(trigger).find((k) => k.startsWith('__reactFiber$'))
+    let fiber = /** @type {any} */ (trigger)[fiberKey]
+    let onConfirm = null
+    while (fiber) {
+      const props = fiber.memoizedProps
+      if (props && typeof props.onConfirm === 'function' && typeof props.title === 'string' && props.title.includes('解除')) {
+        onConfirm = props.onConfirm
+        break
+      }
+      fiber = fiber.return
+    }
+    expect(onConfirm).toBeTruthy()
+    await act(async () => {
+      onConfirm()
+    })
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+
+    expect(detachObservationLink).toHaveBeenCalledTimes(1)
+    // 解除 → reload → links 为空 → 按钮回来
+    expect(countAttachButtons(container)).toBe(1)
+    root.unmount()
+  })
+})
