@@ -2,7 +2,7 @@
  * 用后即评固定原因清单（PRD §3.10 / task9 控制台 + 投诉回访）
  */
 import { normalizeEvidenceText } from './evidence.js'
-import { analyzeSentiment } from '../sentiment.js'
+import { analyzeSentiment, hasNegativeTerm } from '../sentiment.js'
 
 /** 控制台评分类（18 项，含「其他」） */
 export const CONSOLE_REASON_TAXONOMY = [
@@ -46,13 +46,22 @@ export const FEEDBACK_REASON_PLACEHOLDERS = new Set([
   '不使用了', '不用了', '否', '暂无', '不再使用', '使用到期',
 ])
 
-/** 整条反馈原因等于这些词时视为明显正面，不算负面反馈（仅 isSubstantiveFeedbackReason 使用） */
+/**
+ * 整条反馈原因等于这些词时不算负面反馈（仅 isSubstantiveFeedbackReason 使用）。
+ * 两类词：
+ * - 明显正面（满意/很好/不错…）；
+ * - 不算对产品不满的原因（2026-12-21 用户拍板）：「购买时参数/配置选择错误」是客户自己的选择问题，
+ *   「不满足业务部署要求」是业务不适用——它们不触发「负面反馈」标记，但仍进高频原因统计。
+ * 注意：不要加进 FEEDBACK_REASON_PLACEHOLDERS，那个集合还会把它们从高频原因/客户原话里剔掉。
+ */
 const POSITIVE_FEEDBACK_REASONS = new Set([
   '满意', '非常满意', '很满意', '挺满意', '比较满意',
   '感谢', '好评', '很好', '挺好', '不错', '赞', '可以', '还行',
   '好用', '很好用',
   // 2026-11-04 排查发现库内高频正面单字/叠词（sentiment 判 neutral_inquiry 会误判为负面）
   '好', '非常好',
+  // 2026-12-21 用户拍板：不算负反馈的原因（非正面词，见上方说明）
+  '购买时参数/配置选择错误', '不满足业务部署要求',
 ])
 
 /**
@@ -93,9 +102,40 @@ export function isSubstantiveFeedbackReason(value) {
   if (BARE_ACTION_WORDS.has(text)) return false
   // 否定式正面词（如「不太满意」）按负面处理，不交给 sentiment（避免被误判为 positive）
   if (NEGATED_POSITIVE_RE.test(text)) return true
+  // 句中含明确负面/异常词：直接按负面处理，不交给 sentiment（2026-12-21）。
+  // sentiment 判 positive 只看「含满意/感谢」或正面词计数，不看后面有没有「但是」——
+  // 「满意，但是无法退订」会被它判成 positive。反馈原因判定以「有没有不满」为准。
+  if (hasNegativeWord(text)) return true
+  // 句中含正面词 + 不含任何负面词（2026-12-21 用户拍板，位置不限）：
+  // sentiment 判 positive 要求含「满意/感谢」或正面词 ≥2，单个「很好」加中性补充句会被判成
+  // neutral_inquiry → 落到下方兜底算负面（部署环境「很好，已完成使用」被标记为负面反馈）。
+  // 这里是反馈原因判定，不是工单情感分析：只要表达了正面态度、且句中没有不满，就不算负面。
+  // 裸「好」「可以」不收进句中匹配——会打进「好像」「正好」「不好用」（「不好」类由上方否定守卫拦）。
+  if (containsPositiveWord(text)) return false
   // 长句正面兜底：sentiment 判为正面则不算负面反馈。
   if (analyzeSentiment(text) === 'positive') return false
   return true
+}
+
+/**
+ * 句中任意位置的正面词。收明确的态度词，不收裸「好」「可以」（见 isSubstantiveFeedbackReason 说明）。
+ */
+const POSITIVE_WORD_RE = /很好|非常好|挺好|不错|好用|满意|赞|好评|感谢|还行/
+
+/**
+ * 用后即评反馈原因里常见、但 sentiment 负面词表没收全的现象词（sentiment 只收「太卡/很卡/卡死」
+ * 等带程度的说法，裸「慢」「卡」在反馈原因里几乎都是不满）。与 hasNegativeTerm 取并集。
+ */
+const REASON_NEGATIVE_RE = /慢|卡|无法|不能|失败|故障|断网|掉线|中断|缺失|错误|出错|延迟|不稳定|异常/
+
+/** @param {string} text */
+function containsPositiveWord(text) {
+  return POSITIVE_WORD_RE.test(text)
+}
+
+/** @param {string} text */
+function hasNegativeWord(text) {
+  return hasNegativeTerm(text) || REASON_NEGATIVE_RE.test(text)
 }
 
 /**

@@ -82,6 +82,37 @@ function includesTerm(haystack, term) {
 }
 
 /**
+ * 文本是否含任一负面词（态度不满 / 强烈不满 / 轻度异常三组词表，与情感分析同一份真源）。
+ * 供「正面词开头但句中有无不满」这类判定复用，避免调用方各维护一份负面词表。
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasNegativeTerm(text) {
+  const haystack = String(text || '').toLowerCase()
+  if (!haystack) return false
+  return [...STRONG_NEGATIVE, ...NEGATIVE, ...MILD_NEGATIVE].some((term) => includesTerm(haystack, term))
+}
+
+/**
+ * 「未解决」类表述：问题仍在、没办成。单独一组而不并入 NEGATIVE，因为纯现象报告
+ * （「EIP绑定失败，报错无法连接」）按既有口径保持中性，这些词只在正面判定时用来否决「正面」。
+ */
+const UNRESOLVED_TERMS = [
+  '未解决', '没解决', '没有解决', '尚未解决', '还是没', '还是很', '还是不', '还是未',
+  '一直没', '一直没有', '一直没有解决', '很慢', '太慢', '非常慢', '特别慢',
+  '无法', '不能', '失败', '没用', '不行', '没反应', '无响应', '没效果', '没有效果',
+]
+
+/**
+ * 正面判定专用：文本是否含「未解决」类表述。
+ * @param {string} text 已经过 prepareSentimentText 的文本
+ * @returns {boolean}
+ */
+function hasUnresolvedComplaint(text) {
+  return UNRESOLVED_TERMS.some((term) => includesTerm(text, term))
+}
+
+/**
  * @param {string} text
  */
 function hasAttitudeWords(text) {
@@ -182,7 +213,11 @@ function analyzeMainSentiment(text) {
   if (
     scores.strong_negative === 0 &&
     scores.positive > scores.negative + scores.mild_negative &&
-    (explicitThanksOrSatisfied || scores.positive >= 2)
+    (explicitThanksOrSatisfied || scores.positive >= 2) &&
+    // 2026-12-21 用户拍板：正面词 + 未解决类表述不算正面。「感谢，但还是很慢未解决」「满意，但是无法退订」
+    // 此前因「很慢/未解决/无法」不在负面词表、而正面词有 1 个就判成 positive。只在这里拦——
+    // 没有正面态度词的纯现象报告（「EIP绑定失败，报错无法连接」）不走这条分支，仍按中性处理。
+    !hasUnresolvedComplaint(prepared)
   ) {
     return 'positive'
   }

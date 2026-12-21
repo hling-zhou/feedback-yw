@@ -90,6 +90,59 @@ describe('substantive feedback reason', () => {
     expect(pieces.map(isSubstantiveFeedbackReason)).toEqual([false, true])
   })
 
+  it('treats self-inflicted / not-applicable reasons as non-negative (2026-12-21 rule)', () => {
+    // 整条等于这些原因：不算负面反馈，不触发「负面反馈」标记
+    expect(isSubstantiveFeedbackReason('购买时参数/配置选择错误')).toBe(false)
+    expect(isSubstantiveFeedbackReason('不满足业务部署要求')).toBe(false)
+    // 仍是有效客户文本，且仍进高频原因统计（不进 FEEDBACK_REASON_PLACEHOLDERS）
+    expect(isValidCustomerText('购买时参数/配置选择错误')).toBe(true)
+    expect(isValidCustomerText('不满足业务部署要求')).toBe(true)
+    expect(FEEDBACK_REASON_PLACEHOLDERS.has('购买时参数/配置选择错误')).toBe(false)
+    expect(FEEDBACK_REASON_PLACEHOLDERS.has('不满足业务部署要求')).toBe(false)
+    // 近似但不同的原因不受影响：仍是负面
+    expect(isSubstantiveFeedbackReason('购买时参数配置错误')).toBe(true)
+    expect(isSubstantiveFeedbackReason('不满足业务不熟要求')).toBe(true)
+    // 分号多选：拆片后逐片判定，纯由白名单片组成不算负面，混有真负面片仍算
+    expect(
+      splitFeedbackReasonPieces('购买时参数/配置选择错误;不满足业务部署要求').map(isSubstantiveFeedbackReason),
+    ).toEqual([false, false])
+    expect(
+      splitFeedbackReasonPieces('购买时参数/配置选择错误;功能有缺失').map(isSubstantiveFeedbackReason),
+    ).toEqual([false, true])
+  })
+
+  it('treats text with a positive word and no negative word as non-negative, wherever the positive word sits (2026-12-21 rule)', () => {
+    // 背景：sentiment 判 positive 要求含「满意/感谢」或正面词 ≥2，单个「很好」加中性补充句会被判成
+    // neutral_inquiry → 原实现落到兜底算负面（部署环境 11 月数据「很好，已完成使用」被标记为负面反馈）
+    expect(isSubstantiveFeedbackReason('很好，已完成使用')).toBe(false)
+    expect(isSubstantiveFeedbackReason('很好,已完成使用')).toBe(false)
+    expect(isSubstantiveFeedbackReason('非常好，已完成使用')).toBe(false)
+    expect(isSubstantiveFeedbackReason('不错，继续使用')).toBe(false)
+    expect(isSubstantiveFeedbackReason('满意，没问题')).toBe(false)
+    // 正面词不要求在句首（2026-12-21 用户拍板：含正面词且不含负面词即可）
+    expect(isSubstantiveFeedbackReason('已完成使用，很好')).toBe(false)
+    expect(isSubstantiveFeedbackReason('使用完成，很好')).toBe(false)
+    expect(isSubstantiveFeedbackReason('已完成使用，挺不错')).toBe(false)
+    expect(isSubstantiveFeedbackReason('产品使用完毕，整体满意')).toBe(false)
+    // 含正面词但句中有真负面：仍按负面处理（不因「很好」放行）
+    expect(isSubstantiveFeedbackReason('很好，但是经常断网')).toBe(true)
+    expect(isSubstantiveFeedbackReason('很好，不过有点慢')).toBe(true)
+    expect(isSubstantiveFeedbackReason('很好，但是不稳定')).toBe(true)
+    expect(isSubstantiveFeedbackReason('很好，功能有缺失')).toBe(true)
+    expect(isSubstantiveFeedbackReason('很好，太卡了')).toBe(true)
+    expect(isSubstantiveFeedbackReason('很好用，但是登录失败')).toBe(true)
+    expect(isSubstantiveFeedbackReason('不错，希望改进页面打开慢的问题')).toBe(true)
+    expect(isSubstantiveFeedbackReason('还可以，就是有点慢')).toBe(true)
+    expect(isSubstantiveFeedbackReason('功能缺失，但整体还行')).toBe(true)
+    // sentiment 会把「满意，但是无法退订」判成 positive（只看含「满意」）；反馈原因以「有没有不满」为准
+    expect(isSubstantiveFeedbackReason('满意，但是无法退订')).toBe(true)
+    // 裸「好」不收进句中正面词：「好像」「正好」不会被当成正面表达
+    expect(isSubstantiveFeedbackReason('好像有点问题')).toBe(true)
+    expect(isSubstantiveFeedbackReason('正好出故障了')).toBe(true)
+    expect(isSubstantiveFeedbackReason('不好')).toBe(true)
+    expect(isSubstantiveFeedbackReason('不好用，希望改进')).toBe(true)
+  })
+
   it('accepts taxonomy labels and free-text complaints', () => {
     expect(isSubstantiveFeedbackReason('功能有缺失')).toBe(true)
     expect(isSubstantiveFeedbackReason('完全是垃圾，网都上不了')).toBe(true)

@@ -42,8 +42,22 @@ describe('analyzeTicketSentiment', () => {
 
   it('treats one 满意 or 感谢 as positive, and ignores the closing boilerplate', () => {
     expect(analyzeSentiment('非常满意，感谢工程师，问题解决了')).toBe('positive')
-    expect(analyzeSentiment('感谢，但还是很慢未解决')).toBe('positive')
     expect(analyzeSentiment('感谢您的理解与支持')).toBe('neutral_inquiry')
+  })
+
+  // 2026-12-21 用户拍板：正面词 + 未解决类表述不算正面（此前「感谢，但还是很慢未解决」被判成 positive）。
+  // 归为中性而非负面：这些词不并入负面词表，纯现象报告（「EIP绑定失败，报错无法连接」）仍保持中性。
+  it('does not treat a thank-you followed by an unresolved complaint as positive (2026-12-21 rule)', () => {
+    expect(analyzeSentiment('感谢，但还是很慢未解决')).toBe('neutral_inquiry')
+    expect(analyzeSentiment('满意，但是无法退订')).toBe('neutral_inquiry')
+    expect(analyzeSentiment('感谢，不过问题还没解决')).toBe('neutral_inquiry')
+    expect(analyzeSentiment('满意，但是一直失败')).toBe('neutral_inquiry')
+    // 已解决的感谢仍是正面
+    expect(analyzeSentiment('非常满意，感谢工程师，问题解决了')).toBe('positive')
+    expect(analyzeSentiment('感谢你们的帮助，处理很快')).toBe('positive')
+    // 没有态度词的纯现象报告不受影响：仍是中性，不升负面
+    expect(analyzeSentiment('EIP绑定失败，报错无法连接')).toBe('neutral_inquiry')
+    expect(analyzeSentiment('退订失败')).toBe('neutral_inquiry')
   })
 
   it('labels a complaint without attitude words as neutral', () => {
