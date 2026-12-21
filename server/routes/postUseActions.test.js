@@ -571,4 +571,194 @@ describeApi('post-use multiple actions API', () => {
     getDb().prepare('DELETE FROM action_items WHERE id = ?').run(guardId)
     getDb().prepare('DELETE FROM post_use_jira_items WHERE id = ?').run(guardTrace.id)
   })
+
+  it('links ticket-source and completed actions from both trace and visit owners (12-21 放开档位/状态限制)', async () => {
+    // 12-21 拍板：回访/溯源「关联已有举措」不再限定 source=post_use，也不再拒绝
+    // 已结束（locked）举措——与工单抽屉统一口径。守卫：此前 postUseActionService 两道闸门
+    // （请选择用后即评举措 / 该举措已结束）零测试覆盖，回潮即红。
+    const { postUseJiraRepository } = await import('../postUseJiraRepository.js')
+    const { validateActionItemCreate } = await import('../../src/domain/actionItem.js')
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    const { getDb } = await import('../db.js')
+
+    // ① 投诉/咨询档（ticket）+ 进行中：此前被「请选择用后即评举措」拒写
+    const ticketSource = validateActionItemCreate({
+      content: '跨档关联验证-投诉档举措', source: 'ticket', scheduleAt: '2027-01-15',
+    })
+    if (!ticketSource.ok) throw new Error(ticketSource.error)
+    actionItemRepository.putActionItem(ticketSource.item)
+    // ② 用后即评档 + 已完成（locked）：此前被「该举措已结束」拒写
+    const completed = validateActionItemCreate({ content: '跨档关联验证-已完成举措', source: 'post_use' })
+    if (!completed.ok) throw new Error(completed.error)
+    const { isActionItemLocked } = await import('../../src/domain/actionItemStatusRules.js')
+    const completedItem = { ...completed.item, status: 'completed', scheduleAt: '' }
+    expect(isActionItemLocked(completedItem.status)).toBe(true)
+    actionItemRepository.putActionItem(completedItem)
+
+    const crossTrace = postUseJiraRepository.archiveMany([{
+      itemKey: 'q:ACTION-XSRC:云专线:2026-11', importMonth: '2026-11',
+      productName: '云专线', customerName: '跨档客户', customerCode: 'ACTION-XSRC',
+    }])[0]
+
+    // 溯源 owner：两种举措都能关联
+    for (const item of [ticketSource.item, completedItem]) {
+      const res = await app.inject({
+        method: 'POST', url: `/api/post-use-actions/trace/${crossTrace.id}`, headers: editorHeaders(),
+        payload: { actionId: item.id },
+      })
+      expect(res.statusCode, res.body).toBe(200)
+    }
+    const traceRes = await app.inject({
+      method: 'GET', url: `/api/post-use-actions/trace/${crossTrace.id}`, headers: editorHeaders(),
+    })
+    expect(traceRes.json().items.map((i) => i.id).sort()).toEqual(
+      [ticketSource.item.id, completedItem.id].sort(),
+    )
+
+    // 回访 owner：同口径（两宿主共用 addPostUseAction，此处锁住 visit 分支不回潮）
+    const visitRes = await app.inject({
+      method: 'POST', url: '/api/post-use-actions/visit/action-visit-1', headers: editorHeaders(),
+      payload: { actionId: ticketSource.item.id },
+    })
+    expect(visitRes.statusCode, visitRes.body).toBe(200)
+    expect(visitRes.json().item.actionIds).toContain(ticketSource.item.id)
+
+    // 清理
+    await app.inject({
+      method: 'DELETE', url: `/api/post-use-actions/visit/action-visit-1/${ticketSource.item.id}`,
+      headers: editorHeaders(),
+    })
+    getDb().prepare('DELETE FROM action_items WHERE id IN (?, ?)').run(ticketSource.item.id, completedItem.id)
+    getDb().prepare('DELETE FROM post_use_jira_items WHERE id = ?').run(crossTrace.id)
+  })
+
+  it('batch sources endpoint returns cross-source links for the requested ids only (12-21 批量接口)', async () => {
+    // 12-21 跨档关联同步：列表页按当前页举措 ID 一次查完回访/溯源关联。守卫：
+    // ① 投诉/咨询档举措的回访/溯源关联能被查到（不按举措档位过滤）；
+    // ② 未请求的 ID 不返回、无关联的请求 ID 不出现；③ 超过 500 个 ID → 400。
+    const { postUseJiraRepository } = await import('../postUseJiraRepository.js')
+    const { validateActionItemCreate } = await import('../../src/domain/actionItem.js')
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    const { getDb } = await import('../db.js')
+
+    const linked = validateActionItemCreate({ content: '批量接口-被关联举措', source: 'ticket' })
+    if (!linked.ok) throw new Error(linked.error)
+    actionItemRepository.putActionItem(linked.item)
+    const unlinked = validateActionItemCreate({ content: '批量接口-无关联举措', source: 'ticket' })
+    if (!unlinked.ok) throw new Error(unlinked.error)
+    actionItemRepository.putActionItem(unlinked.item)
+
+    const batchTrace = postUseJiraRepository.archiveMany([{
+      itemKey: 'q:ACTION-BATCH:云专线:2026-11', importMonth: '2026-11',
+      productName: '云专线', customerName: '批量客户', customerCode: 'ACTION-BATCH',
+    }])[0]
+    // 一条溯源关联到举措；一条回访关联到同一举措（两种 owner 类型都进批量结果）
+    const linkRes = await app.inject({
+      method: 'POST', url: `/api/post-use-actions/trace/${batchTrace.id}`, headers: editorHeaders(),
+      payload: { actionId: linked.item.id },
+    })
+    expect(linkRes.statusCode, linkRes.body).toBe(200)
+    const visitLinkRes = await app.inject({
+      method: 'POST', url: '/api/post-use-actions/visit/action-visit-1', headers: editorHeaders(),
+      payload: { actionId: linked.item.id },
+    })
+    expect(visitLinkRes.statusCode, visitLinkRes.body).toBe(200)
+
+    const res = await app.inject({
+      method: 'POST', url: '/api/post-use-actions/linked/batch', headers: editorHeaders(),
+      payload: { actionIds: [linked.item.id, unlinked.item.id] },
+    })
+    expect(res.statusCode, res.body).toBe(200)
+    const byActionId = res.json().byActionId
+    expect(Object.keys(byActionId)).toEqual([linked.item.id])
+    expect(byActionId[linked.item.id].traces.map((t) => t.id)).toEqual([batchTrace.id])
+    expect(byActionId[linked.item.id].visits.map((v) => v.id)).toEqual(['action-visit-1'])
+
+    // 空 ID 列表 → 空对象，不报错
+    const empty = await app.inject({
+      method: 'POST', url: '/api/post-use-actions/linked/batch', headers: editorHeaders(),
+      payload: { actionIds: [] },
+    })
+    expect(empty.statusCode).toBe(200)
+    expect(empty.json().byActionId).toEqual({})
+
+    // 超 500 → 400
+    const tooMany = await app.inject({
+      method: 'POST', url: '/api/post-use-actions/linked/batch', headers: editorHeaders(),
+      payload: { actionIds: Array.from({ length: 501 }, (_, i) => `id-${i}`) },
+    })
+    expect(tooMany.statusCode).toBe(400)
+
+    // 清理
+    await app.inject({
+      method: 'DELETE', url: `/api/post-use-actions/visit/action-visit-1/${linked.item.id}`,
+      headers: editorHeaders(),
+    })
+    getDb().prepare('DELETE FROM action_items WHERE id IN (?, ?)').run(linked.item.id, unlinked.item.id)
+    getDb().prepare('DELETE FROM post_use_jira_items WHERE id = ?').run(batchTrace.id)
+  })
+
+  it('actions stats byProduct counts post-use links in linked feedback (12-21 汇总图与列表同口径)', async () => {
+    // 12-21 跨档关联同步：页头「按产品 × 状态」汇总图的关联反馈数 = 本周期工单数 + 回访/溯源条数，
+    // 与列表「关联反馈」列一致。守卫：① 投诉/咨询档举措的 1 溯源 + 1 回访计入所在产品行的
+    // linkedFeedbackCounts / linkedFeedbackTotal；② 无关联举措不计；③ 按状态分桶正确。
+    const { postUseJiraRepository } = await import('../postUseJiraRepository.js')
+    const { validateActionItemCreate } = await import('../../src/domain/actionItem.js')
+    const { actionItemRepository } = await import('../actionItemRepository.js')
+    const { getDb } = await import('../db.js')
+
+    const linked = validateActionItemCreate({
+      content: '汇总图-被关联举措', source: 'ticket', productKey: 'vpc', productName: '虚拟私有云',
+    })
+    if (!linked.ok) throw new Error(linked.error)
+    actionItemRepository.putActionItem(linked.item)
+    const plain = validateActionItemCreate({
+      content: '汇总图-无关联举措', source: 'ticket', productKey: 'eip', productName: '弹性IP',
+    })
+    if (!plain.ok) throw new Error(plain.error)
+    actionItemRepository.putActionItem(plain.item)
+
+    const statsTrace = postUseJiraRepository.archiveMany([{
+      itemKey: 'q:ACTION-STATS:云专线:2026-11', importMonth: '2026-11',
+      productName: '云专线', customerName: '汇总图客户', customerCode: 'ACTION-STATS',
+    }])[0]
+    for (const res of [
+      await app.inject({
+        method: 'POST', url: `/api/post-use-actions/trace/${statsTrace.id}`, headers: editorHeaders(),
+        payload: { actionId: linked.item.id },
+      }),
+      await app.inject({
+        method: 'POST', url: '/api/post-use-actions/visit/action-visit-1', headers: editorHeaders(),
+        payload: { actionId: linked.item.id },
+      }),
+    ]) {
+      expect(res.statusCode, res.body).toBe(200)
+    }
+
+    const statsRes = await app.inject({
+      method: 'GET', url: '/api/actions/stats', headers: editorHeaders(),
+    })
+    expect(statsRes.statusCode, statsRes.body).toBe(200)
+    const rows = statsRes.json().byProduct
+    const linkedRow = rows.find((row) => row.productKey === linked.item.productKey)
+    const plainRow = rows.find((row) => row.productKey === plain.item.productKey)
+    // ① 被关联举措：无工单，关联数 = 2 条回访/溯源，落在该举措状态对应的桶
+    expect(linkedRow.linkedFeedbackTotal).toBe(2)
+    expect(linkedRow.linkedFeedbackCounts[linked.item.status]).toBe(2)
+    expect(
+      Object.entries(linkedRow.linkedFeedbackCounts)
+        .filter(([status]) => status !== linked.item.status)
+        .reduce((sum, [, n]) => sum + n, 0),
+    ).toBe(0)
+    // ② 无关联举措：0
+    expect(plainRow.linkedFeedbackTotal).toBe(0)
+
+    // 清理
+    await app.inject({
+      method: 'DELETE', url: `/api/post-use-actions/visit/action-visit-1/${linked.item.id}`,
+      headers: editorHeaders(),
+    })
+    getDb().prepare('DELETE FROM action_items WHERE id IN (?, ?)').run(linked.item.id, plain.item.id)
+    getDb().prepare('DELETE FROM post_use_jira_items WHERE id = ?').run(statsTrace.id)
+  })
 })

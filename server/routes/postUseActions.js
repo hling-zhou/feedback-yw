@@ -6,6 +6,7 @@ import { storageRepository } from '../storageRepository.js'
 import {
   addPostUseAction,
   listPostUseActionSources,
+  listPostUseActionSourcesBatch,
   listPostUseActions,
   migrateLegacyPostUseActionSources,
   removePostUseAction,
@@ -57,6 +58,18 @@ export function registerPostUseActionRoutes(app) {
   app.get('/api/post-use-actions/linked/:actionId', { preHandler: requirePermission('view') }, async (request) => {
     const { actionId } = /** @type {{ actionId: string }} */ (request.params)
     return listPostUseActionSources(actionId)
+  })
+
+  // 批量取回访/溯源关联（12-21 跨档关联同步）：列表页按当前页举措 ID 一次查完。
+  // POST 承载 ID 数组——不受 URL 长度限制；上限 500 与 listActionItems 出口钳制一致。
+  app.post('/api/post-use-actions/linked/batch', { preHandler: requirePermission('view') }, async (request, reply) => {
+    const body = /** @type {{ actionIds?: unknown }} */ (request.body || {})
+    const rawIds = Array.isArray(body.actionIds) ? body.actionIds : []
+    const actionIds = rawIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+    if (actionIds.length > 500) {
+      return reply.code(400).send({ error: '举措数量超过上限（500）' })
+    }
+    return { byActionId: listPostUseActionSourcesBatch(actionIds) }
   })
 
   app.get('/api/post-use-actions/:ownerType/:ownerId', { preHandler: requirePermission('view') }, async (request, reply) => {

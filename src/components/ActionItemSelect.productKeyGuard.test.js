@@ -42,3 +42,19 @@ describe('ActionItemSelect 产品归一层（11-18）', () => {
     expect(src).toMatch(/getCatalogProduct\(pk\)\?\.name/)
   })
 })
+
+describe('ActionItemSelect 已结束举措可选（12-21 拍板）', () => {
+  const src = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), 'ActionItemSelect.jsx'),
+    'utf-8',
+  )
+
+  it('候选集/回填/选中回调三处不再按 isActionItemLocked 剔除', () => {
+    // 旧形态回潮即红：completed / not_implemented / abnormal_terminated 在选择器被剔除，
+    // 回访/溯源「关联已有举措」选不到已结束举措。注意领域写保护（isActionItemLocked 本身）
+    // 不变，只解除「可选」限制。
+    expect(src).not.toMatch(/import \{[^}]*\bisActionItemLocked\b/)
+    expect(src).not.toMatch(/!\s*isActionItemLocked\(item\.status\)/)
+    expect(src).not.toMatch(/if \(isActionItemLocked\(/)
+  })
+})

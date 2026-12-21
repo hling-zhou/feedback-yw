@@ -5,8 +5,8 @@ import { Tag, Typography } from 'antd'
  * 举措详情抽屉内的「关联溯源/回访」纯展示列表（11-27 需求）。
  * 用后即评举措的关联反馈是产品部溯源（post_use_jira_items）与省代表回访
  * （post_use_visit_records_v1）记录，与投诉/咨询工单的 linkedTicketIds 是两条数据链——
- * 数据由宿主 ActionItemDrawer 单次 fetch（与列表单元格 PostUseLinkedFeedbackCell
- * 同源接口 /api/post-use-actions/linked/:actionId）后传入，同源判定纪律。
+ * 数据由宿主 ActionItemDrawer 单次 fetch（与列表「关联反馈」单元格 LinkedTicketsCell
+ * 同一数据源：回访/溯源关联链 /api/post-use-actions/linked）后传入，同源判定纪律。
  *
  * 每条展示：客户名 · 产品 · 月份 · 客户反馈 + 处理侧结论——
  * 溯源条目 = 回溯结果（progress）；回访条目 = 回访结果（visitResult）与内部评估

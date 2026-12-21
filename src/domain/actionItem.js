@@ -543,13 +543,32 @@ export function resolveActionItemProductDisplayName(item, productNameByKey) {
 }
 
 /**
+ * 举措的回访/溯源关联条数（12-21 跨档关联同步：汇总图关联反馈数的回访/溯源部分）。
+ * 巡检档不挂回访/溯源，恒 0；其余档从调用方预聚合结果取值（缺省 0）。
+ * @param {ActionItem} item
+ * @param {Map<string, number> | Record<string, number> | undefined} postUseLinkedCountByActionId
+ * @returns {number}
+ */
+export function resolvePostUseLinkedCount(item, postUseLinkedCountByActionId) {
+  if ((item.source || 'ticket') === 'api_patrol') return 0
+  if (!postUseLinkedCountByActionId) return 0
+  const raw =
+    postUseLinkedCountByActionId instanceof Map
+      ? postUseLinkedCountByActionId.get(item.id)
+      : postUseLinkedCountByActionId[item.id]
+  return Number(raw) || 0
+}
+
+/**
  * 前端兜底：按产品 × 状态聚合（与 server/actionItemRepository 逻辑一致）。
+ * 关联反馈数 = 本周期工单数 + 回访/溯源关联条数（12-21 跨档关联同步：与列表「关联反馈」列同口径）；
+ * 回访/溯源条数由调用方按举措 ID 预聚合后经 postUseLinkedCountByActionId 传入（缺省 = 不计入，仅工单）。
  * @param {ActionItem[]} items
- * @param {{ periodTicketIdSet?: Set<string> | null; productNameByKey?: Map<string, string> }} [options]
+ * @param {{ periodTicketIdSet?: Set<string> | null; productNameByKey?: Map<string, string>; postUseLinkedCountByActionId?: Map<string, number> | Record<string, number> }} [options]
  * @returns {{ productKey: string; productName: string; counts: Record<ActionItemStatus, number>; linkedFeedbackCounts: Record<ActionItemStatus, number>; total: number; linkedFeedbackTotal: number; rate: number }[]}
  */
 export function aggregateActionItemsByProductStatus(items, options = {}) {
-  const { periodTicketIdSet, productNameByKey } = options
+  const { periodTicketIdSet, productNameByKey, postUseLinkedCountByActionId } = options
   /** @type {Map<string, { productKey: string; productName: string; counts: Record<ActionItemStatus, number>; linkedFeedbackCounts: Record<ActionItemStatus, number>; total: number; linkedFeedbackTotal: number; rate: number }>} */
   const map = new Map()
 
@@ -575,7 +594,9 @@ export function aggregateActionItemsByProductStatus(items, options = {}) {
     if (ACTION_ITEM_STATUSES.includes(item.status)) {
       row.counts[item.status] += 1
       row.total += 1
-      const feedbackCount = linkedTicketIdsInPeriod(item.linkedTicketIds, periodTicketIdSet).length
+      const feedbackCount =
+        linkedTicketIdsInPeriod(item.linkedTicketIds, periodTicketIdSet).length +
+        resolvePostUseLinkedCount(item, postUseLinkedCountByActionId)
       row.linkedFeedbackCounts[item.status] += feedbackCount
       row.linkedFeedbackTotal += feedbackCount
     }

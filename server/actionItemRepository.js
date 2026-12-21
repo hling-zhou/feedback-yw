@@ -136,8 +136,9 @@ function buildFeedbackLookupForActionItems(items) {
 }
 
 /**
- * 影响产品名集合 lookup（12-15 需求6）：按档位口径为举措集合构建「举措 → 产品名 Set」。
- * - ticket/observation 档：全部 linkedTicketIds → 工单 product || productName（全集，与列同口径）；
+ * 影响产品名集合 lookup（12-15 需求6）：按档位口径为举措构建「举措 → 产品名 Set」。
+ * - ticket/observation 档：全部 linkedTicketIds → 工单 product || productName（全集，与列同口径）
+ *   + 回访/溯源关联的产品名（12-21 跨档关联同步：回访/溯源可选全部档举措，其关联须计入）；
  * - post_use 档：溯源 traces + 回访 visits 一次预聚合（防 N 举措 N 次调用）；
  * - api_patrol 档：恒空集（设计内——巡检举措关联的是失败组，无影响产品）。
  * @param {ActionItem[]} items
@@ -148,10 +149,10 @@ function buildImpactedProductNamesForActionItems(items) {
   const map = new Map()
   if (!items.length) return map
 
-  const needsTicketLookup = items.some(
-    (item) => item.source === 'ticket' || item.source === 'observation' || !item.source,
-  )
-  const needsPostUseLookup = items.some((item) => item.source === 'post_use')
+  // 12-21 口径统一：各非巡检档均并入工单产品（用后即评档也可被投诉工单关联）
+  const needsTicketLookup = items.some((item) => item.source !== 'api_patrol')
+  // 12-21 跨档关联同步：回访/溯源可关联任意档举措，非巡检档均须预聚合回访/溯源产品名
+  const needsPostUseLookup = items.some((item) => item.source !== 'api_patrol')
 
   /** 工单号 → 产品名（11-07 双读：payload product 优先，导入原始列回退） */
   let productNameByTicketId = null
@@ -184,9 +185,10 @@ function buildImpactedProductNamesForActionItems(items) {
 
   for (const item of items) {
     const set = new Set()
-    if (item.source === 'post_use') {
+    if (item.source !== 'api_patrol') {
+      // 12-21 跨档关联同步 + 口径统一：各非巡检档举措一律 = 工单产品 + 回访/溯源关联的产品名
+      //（用后即评档被投诉工单关联后同样并入工单产品）
       for (const name of postUseNamesByActionId?.get(item.id) || []) set.add(name)
-    } else if (item.source !== 'api_patrol') {
       for (const ticketId of item.linkedTicketIds || []) {
         const name = productNameByTicketId?.get(String(ticketId).trim())
         if (name) set.add(name)
@@ -516,7 +518,31 @@ function aggregateActionItemsByProductStatus(query = {}) {
   return aggregateActionItemsByProductStatusDomain(items, {
     periodTicketIdSet,
     productNameByKey: buildProductNameByKeyMap(),
+    // 12-21 跨档关联同步：关联反馈数并入回访/溯源条数（与列表「关联反馈」列同口径）
+    postUseLinkedCountByActionId: countPostUseLinksByActionId(items),
   })
+}
+
+/**
+ * 举措 → 回访/溯源关联条数（12-21 跨档关联同步：汇总图关联反馈数的回访/溯源部分）。
+ * 溯源 + 回访各全量扫一遍后按 actionId 计数，口径与 listPostUseActionSourcesBatch 一致；
+ * 巡检档不挂回访/溯源，直接跳过。只在范围内存在非巡检档举措时才扫描。
+ * @param {ActionItem[]} items
+ * @returns {Map<string, number>}
+ */
+function countPostUseLinksByActionId(items) {
+  /** @type {Map<string, number>} */
+  const counts = new Map()
+  const wanted = new Set(
+    items.filter((item) => (item.source || 'ticket') !== 'api_patrol').map((item) => item.id),
+  )
+  if (!wanted.size) return counts
+  for (const entry of Object.values(listPostUseActionSourcesAll()).flat()) {
+    for (const id of normalizePostUseActionIds(entry?.actionIds, entry?.actionId)) {
+      if (wanted.has(id)) counts.set(id, (counts.get(id) || 0) + 1)
+    }
+  }
+  return counts
 }
 
 /**

@@ -65,3 +65,19 @@ export function listPostUseActionSources(actionId) {
 export function resetPostUseActionSourcesCache() {
   postUseActionSourcesCache.clear()
 }
+
+/**
+ * 批量取多个举措的回访/溯源关联（12-21 跨档关联同步）：列表页按当前页举措 ID 一次查完，
+ * 单元格直接消费——避免逐行请求。返回 { actionId: { traces, visits } }，未关联的 ID 不出现。
+ * 不进 actionId 级缓存（结果集随页变化，由调用方按页持有）。
+ * @param {string[]} actionIds
+ * @returns {Promise<Record<string, { traces: any[], visits: any[] }>>}
+ */
+export function listPostUseActionSourcesBatch(actionIds) {
+  const ids = [...new Set((actionIds || []).map((id) => String(id ?? '').trim()).filter(Boolean))]
+  if (!ids.length) return Promise.resolve({})
+  return apiFetch('/api/post-use-actions/linked/batch', {
+    method: 'POST',
+    body: JSON.stringify({ actionIds: ids }),
+  }).then((res) => res?.byActionId || {})
+}

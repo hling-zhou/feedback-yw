@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 /**
  * 11-27 需求守卫：举措详情抽屉必须消费用后即评关联链
  * （/api/post-use-actions/linked/:actionId）——列表「关联反馈」单元格
- * （PostUseLinkedFeedbackCell）有数量而抽屉恒空的断裂回潮即红。
+ * （LinkedTicketsCell）有数量而抽屉恒空的断裂回潮即红。
  */
 describe('ActionItemDrawer post-use linked sources wiring', () => {
   const source = fs.readFileSync(new URL('./ActionItemDrawer.jsx', import.meta.url), 'utf8')

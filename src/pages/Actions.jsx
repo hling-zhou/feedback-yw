@@ -97,7 +97,7 @@ import ActionItemConflictModal from '../components/ActionItemConflictModal.jsx'
 import ActionItemCompositeFilter from '../components/actions/ActionItemCompositeFilter.jsx'
 import LinkedTicketsCell from '../components/actions/LinkedTicketsCell.jsx'
 import ImpactedProductsCell from '../components/actions/ImpactedProductsCell.jsx'
-import PostUseLinkedFeedbackCell from '../components/actions/PostUseLinkedFeedbackCell.jsx'
+import { listPostUseActionSourcesBatch } from '../lib/postUseActionClient.js'
 import RequirementTicketsCell from '../components/actions/RequirementTicketsCell.jsx'
 import CopyableEllipsisCell from '../components/actions/CopyableEllipsisCell.jsx'
 import FeedbackDrawer from '../components/FeedbackDrawer.jsx'
@@ -170,10 +170,11 @@ function scheduleWarningClass(level) {
   return undefined
 }
 
-/** 「关联反馈」表头提示：按当前档各写精准语义（11-24 拍板，只需覆盖本档内容） */
+/** 「关联反馈」表头提示：按当前档各写精准语义（11-24 拍板，只需覆盖本档内容）。
+ *  12-21 口径统一：各非巡检档均为「工单数 + 回访/溯源条数」，文案同步。 */
 const LINKED_FEEDBACK_HEADER_HINTS = {
-  ticket: '关联的投诉/咨询工单：在工单详情「确立举措」处选择本举措后自动建立关联，点击工单号可跳转原单。',
-  post_use: '关联的用后即评记录：产品部溯源与省代表回访中关联本举措的条数，悬停查看明细。',
+  ticket: '关联的投诉/咨询工单：在工单详情「确立举措」处选择本举措后自动建立关联，点击工单号可跳转原单；另含关联本举措的用后即评溯源/回访条数。',
+  post_use: '关联的用后即评记录：产品部溯源与省代表回访中关联本举措的条数；投诉/咨询工单在详情「确立举措」处选择本举措后也计入，点击工单号可跳转原单。',
   api_patrol: '巡检举措不挂工单；来源失败组见举措详情抽屉。',
 }
 const REQUIREMENT_TICKET_HEADER_HINT = `需求工单号：${REQUIREMENT_TICKET_FIELD_TIP}`
@@ -181,7 +182,7 @@ const REQUIREMENT_TICKET_HEADER_HINT = `需求工单号：${REQUIREMENT_TICKET_F
 /** 「影响产品」表头提示（12-14 需求2）：关联反馈实际覆盖的产品去重（与归属列对照） */
 const IMPACTED_PRODUCTS_HEADER_HINTS = {
   ticket: '该举措关联的投诉/咨询工单实际覆盖的产品（去重），悬停查看每产品条数。',
-  post_use: '关联的用后即评溯源/回访记录覆盖的产品（去重），悬停查看每产品条数。',
+  post_use: '关联的用后即评溯源/回访记录与投诉/咨询工单实际覆盖的产品（去重），悬停查看每产品条数。',
   api_patrol: '巡检举措不挂工单，无影响产品。',
   observation: '该举措关联记录覆盖的产品（去重）；留观纯评价类证据无产品、不计入。',
 }
@@ -331,6 +332,11 @@ function ProductActionsTab() {
   /** 打开弹窗时「进行中」的排期（dayjs），切走再切回进行中时恢复 */
   const editScheduleAtBaseRef = useRef(/** @type {import('dayjs').Dayjs | null} */ (null))
   const [listRefreshing, setListRefreshing] = useState(false)
+  // 当前页举措的回访/溯源关联（12-21 跨档关联同步）：按当前页举措 ID 批量查完，{ actionId: { traces, visits } }。
+  // null = 批量数据未到（关联反馈列显示加载中）；空对象 = 已到、无关联。
+  const [postUseSourcesByActionId, setPostUseSourcesByActionId] = useState(
+    /** @type {Record<string, { traces: any[], visits: any[] }> | null} */ (null),
+  )
   const importInputRef = useRef(/** @type {HTMLInputElement | null} */ (null))
   const stickyChromeRef = useRef(/** @type {HTMLDivElement | null} */ (null))
   const [stickyChromeHeight, setStickyChromeHeight] = useState(0)
@@ -591,18 +597,35 @@ function ProductActionsTab() {
 
       let byProduct = Array.isArray(data.byProduct) ? data.byProduct : []
       const total = ACTION_ITEM_STATUSES.reduce((sum, status) => sum + (counts[status] ?? 0), 0)
+      // 前端兜底聚合（服务端 byProduct 缺失/缺 linkedFeedbackCounts 时）：口径与服务端一致——
+      // 关联反馈数 = 本周期工单数 + 回访/溯源条数（12-21 跨档关联同步），回访/溯源条数按范围举措 ID 批量查。
+      const aggregateFallback = async () => {
+        const result = await listActionItems({ ...baseScopeQuery, limit: 500, offset: 0 })
+        const scopedItems = result.items || []
+        let postUseLinkedCountByActionId = null
+        try {
+          const sources = await listPostUseActionSourcesBatch(scopedItems.map((item) => item.id))
+          postUseLinkedCountByActionId = new Map(
+            Object.entries(sources || {}).map(([actionId, src]) => [
+              actionId,
+              (src?.traces?.length || 0) + (src?.visits?.length || 0),
+            ]),
+          )
+        } catch {
+          // 回访/溯源条数拉取失败：兜底聚合退回仅工单口径，不阻塞汇总图
+        }
+        return {
+          rows: aggregateActionItemsByProductStatus(scopedItems, {
+            periodTicketIdSet: periodTicketIdSet,
+            productNameByKey,
+            postUseLinkedCountByActionId,
+          }),
+        }
+      }
       if (!byProduct.length && total > 0) {
-        const result = await listActionItems({ ...baseScopeQuery, limit: 500, offset: 0 })
-        byProduct = aggregateActionItemsByProductStatus(result.items, {
-          periodTicketIdSet: periodTicketIdSet,
-          productNameByKey,
-        })
+        byProduct = (await aggregateFallback()).rows
       } else if (byProduct.some((row) => !row.linkedFeedbackCounts)) {
-        const result = await listActionItems({ ...baseScopeQuery, limit: 500, offset: 0 })
-        const enriched = aggregateActionItemsByProductStatus(result.items, {
-          periodTicketIdSet: periodTicketIdSet,
-          productNameByKey,
-        })
+        const { rows: enriched } = await aggregateFallback()
         const enrichedByKey = new Map(enriched.map((row) => [row.productKey, row]))
         byProduct = byProduct.map((row) => {
           const full = enrichedByKey.get(row.productKey)
@@ -649,6 +672,29 @@ function ProductActionsTab() {
   useEffect(() => {
     loadItems()
   }, [loadItems])
+
+  // 12-21 跨档关联同步：当前页举措 ID 一次查完回访/溯源关联（每页固定 1 个请求，不逐行请求）。
+  // 与列表请求解耦：列表先渲染，批量数据到达后「影响产品」「关联反馈」两列自动补上；
+  // 失败降级为空对象（关联反馈列按纯工单显示），不阻塞列表。
+  useEffect(() => {
+    const ids = items.map((item) => item.id).filter(Boolean)
+    if (!ids.length) {
+      setPostUseSourcesByActionId({})
+      return undefined
+    }
+    let cancelled = false
+    setPostUseSourcesByActionId(null)
+    listPostUseActionSourcesBatch(ids)
+      .then((byActionId) => {
+        if (!cancelled) setPostUseSourcesByActionId(byActionId || {})
+      })
+      .catch(() => {
+        if (!cancelled) setPostUseSourcesByActionId({})
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [items])
 
   useEffect(() => {
     let cancelled = false
@@ -1258,6 +1304,7 @@ function ProductActionsTab() {
             source={actionSource}
             linkedTicketIds={resolveLinkedTicketIds(record)}
             feedbackByTicketId={feedbackByTicketId}
+            postUseSources={postUseSourcesByActionId == null ? null : postUseSourcesByActionId[record.id]}
           />
         </div>
       ),
@@ -1280,16 +1327,17 @@ function ProductActionsTab() {
       width: 100,
       render: (_, record) => (
         <div onClick={(event) => event.stopPropagation()}>
-          {actionSource === 'post_use' ? (
-            <PostUseLinkedFeedbackCell actionId={record.id} />
-          ) : actionSource === 'api_patrol' ? (
+          {actionSource === 'api_patrol' ? (
             // API巡检举措暂无关联工单列数据（巡检组闭环在溯源页抽屉维护）
             <Typography.Text type="secondary">—</Typography.Text>
           ) : (
+            // 12-21 口径统一：各非巡检档同构——本周期工单数 + 回访/溯源条数（用后即评档被投诉工单
+            // 关联后同样在此显示，不再只报回访/溯源）
             <LinkedTicketsCell
               ticketIds={resolveLinkedTicketIds(record)}
               feedbackByTicketId={feedbackByTicketId}
               onOpenTicket={openFeedbackByTicketId}
+              postUseSources={postUseSourcesByActionId == null ? null : postUseSourcesByActionId[record.id] || { traces: [], visits: [] }}
             />
           )}
         </div>

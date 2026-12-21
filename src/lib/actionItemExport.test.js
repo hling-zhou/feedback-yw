@@ -167,11 +167,28 @@ describe('actionItemExport', () => {
       periodSet,
       feedbackByTicketId,
     )
-    // 周期截断后只剩 T-001（修正①：与关联反馈列同 linkedInPeriod 口径）
-    expect(rows[0].影响产品).toBe('弹性公网IP')
+    // 周期截断后工单侧只剩 T-001（修正①：与关联反馈列同 linkedInPeriod 口径）；
+    // 12-21 跨档关联同步：再并入回访/溯源产品（mock 返回 云专线 + 弹性公网IP），同名「弹性公网IP」条数相加
+    expect(rows[0].影响产品).toBe('弹性公网IP, 云专线')
     expect(rows[0]['关联反馈(本周期)']).toBe('未知月份: T-001')
     // api_patrol 恒 —
     expect(rows[1].影响产品).toBe('—')
+  })
+
+  it('buildActionItemListRows 影响产品列（12-21 跨档关联同步）：ticket/observation 档回访/溯源取数失败 → 如实降级写 — 并计数', async () => {
+    const { rows, degradedImpactedCount } = await buildActionItemListRows(
+      /** @type {import('../domain/actionItem.js').ActionItem[]} */ ([
+        { ...sampleItems[0], id: 'fail-1', source: 'ticket', linkedTicketIds: [] },
+        { ...sampleItems[1], id: 'fail-1', source: 'observation', linkedTicketIds: [] },
+        { ...sampleItems[1], source: 'api_patrol' },
+      ]),
+      null,
+    )
+    expect(rows[0].影响产品).toBe('—')
+    expect(rows[1].影响产品).toBe('—')
+    expect(rows[2].影响产品).toBe('—')
+    // api_patrol 不取数，不计降级
+    expect(degradedImpactedCount).toBe(2)
   })
 
   it('buildActionItemListRows 影响产品列 post_use 档（修正⑤ 12-14 拍板：逐条拉 + 失败如实降级不静默）', async () => {
@@ -187,6 +204,25 @@ describe('actionItemExport', () => {
     // 失败行：— 且计数（禁静默）
     expect(rows[1].影响产品).toBe('—')
     expect(degradedImpactedCount).toBe(1)
+  })
+
+  it('buildActionItemListRows 影响产品列 post_use 档（12-21 口径统一）：被投诉工单关联后并入工单产品 + 回访/溯源产品', async () => {
+    const feedbackByTicketId = /** @type {Map<string, import('./types.js').FeedbackRecord>} */ (new Map([
+      ['T-003', { ticketId: 'T-003', product: '云主机' }],
+    ]))
+    const { rows, degradedImpactedCount } = await buildActionItemListRows(
+      /** @type {import('../domain/actionItem.js').ActionItem[]} */ ([
+        { ...sampleItems[1], id: 'ok-1', source: 'post_use', linkedTicketIds: ['T-003'] },
+        { ...sampleItems[1], id: 'none-1', source: 'post_use', linkedTicketIds: [] },
+      ]),
+      null,
+      feedbackByTicketId,
+    )
+    // ok-1：工单 T-003 的产品「云主机」+ mock 回访/溯源产品「云专线」「弹性公网IP」合并（按条数降序、同数按名排序）
+    expect(rows[0].影响产品).toBe('弹性公网IP, 云主机, 云专线')
+    // none-1：无工单关联时仅回访/溯源产品（与旧口径一致，不回归）
+    expect(rows[1].影响产品).toBe('弹性公网IP, 云专线')
+    expect(degradedImpactedCount).toBe(0)
   })
 
   it('buildActionItemListRows 来源列输出档名（source 单值映射，往返导入可识别）', async () => {
@@ -282,5 +318,40 @@ describe('actionItemExport', () => {
     expect(allStats).toHaveLength(1)
     expect(allStats[0]['产品（落地对象）']).toBe('—')
     expect(allStats[0].合计).toBe(0)
+  })
+
+  it('buildActionItemsWorkbookBySource 分产品统计关联反馈并入回访/溯源条数（12-21 与页面汇总图同口径）', async () => {
+    // mock：任意非 fail-1 的 actionId → 1 溯源 + 1 回访 = 2 条；fail-1 → 取数失败（按 0 计）
+    const exportItems = /** @type {import('../domain/actionItem.js').ActionItem[]} */ ([
+      // ticket 档：1 单（周期内）+ 1 单（周期外）+ 2 条回访/溯源 → 进行中 3
+      { ...sampleItems[0], source: 'ticket', linkedTicketIds: ['T-001', 'T-002'] },
+      // observation 档：无工单 + 2 条回访/溯源 → 待评估 2
+      { ...sampleItems[1], source: 'observation', linkedTicketIds: [] },
+      // post_use 档：无工单 + 取数失败 → 0（不虚报）
+      { ...sampleItems[1], id: 'fail-1', source: 'post_use', linkedTicketIds: [] },
+      // api_patrol 档：恒 0
+      { ...sampleItems[1], source: 'api_patrol', linkedTicketIds: [] },
+    ])
+    const { wb } = await buildActionItemsWorkbookBySource({
+      items: exportItems,
+      periodTicketIdSet: new Set(['T-001']),
+    })
+    const pick = (sheetName) => {
+      const summary = XLSX.utils.sheet_to_json(wb.Sheets[sheetName]).find(
+        (r) => r['产品（落地对象）'] === '合计',
+      )
+      return {
+        inProgress: summary['进行中(关联反馈)'],
+        pending: summary['待评估(关联反馈)'],
+        total: summary.关联反馈合计,
+      }
+    }
+    // 总览：ticket(3) + observation(2) + post_use(0，取数失败) + api_patrol(0)
+    expect(pick('全部·分产品统计')).toEqual({ inProgress: 3, pending: 2, total: 5 })
+    // 各档 sheet 只含本档
+    expect(pick('投诉／咨询·分产品统计')).toEqual({ inProgress: 3, pending: 0, total: 3 })
+    expect(pick('留观问题·分产品统计')).toEqual({ inProgress: 0, pending: 2, total: 2 })
+    expect(pick('用后即评·分产品统计')).toEqual({ inProgress: 0, pending: 0, total: 0 })
+    expect(pick('API巡检·分产品统计')).toEqual({ inProgress: 0, pending: 0, total: 0 })
   })
 })

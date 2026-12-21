@@ -155,13 +155,15 @@ export default function ActionItemDrawer({
 
   // 关联溯源/回访（11-27 需求）：用后即评举措的关联反馈在 post_use_jira_items /
   // post_use_visit_records_v1 两实体上，与 linkedTicketIds（工单）是两条数据链。
-  // 取数上提到抽屉单次 fetch（与列表单元格 PostUseLinkedFeedbackCell 同源接口），
+  // 取数上提到抽屉单次 fetch（与列表「关联反馈」单元格 LinkedTicketsCell 同一数据源：回访/溯源关联链，
+  // 列表走批量接口、抽屉走单条接口），
   // 传 rows 给纯展示组件——标题数量与列表「N 条关联」同源，消灭"列表有数量、抽屉为空"。
+  // 12-21 跨档关联同步：回访/溯源可关联任意档举措，非巡检档均取（巡检档关联的是失败组）。
   const [postUseSources, setPostUseSources] = useState({ traces: [], visits: [] })
   const postUseLinkedCount = postUseSources.traces.length + postUseSources.visits.length
   useEffect(() => {
     let cancelled = false
-    if (!open || item?.source !== 'post_use' || !item?.id) {
+    if (!open || item?.source === 'api_patrol' || !item?.id) {
       setPostUseSources({ traces: [], visits: [] })
       return undefined
     }
@@ -478,13 +480,14 @@ export default function ActionItemDrawer({
           {/* ── 分区 4：关联反馈 ── */}
           <div className="drawer-section-gap">
             <div className="section-title">
-              {/* 数量同源（11-27）：工单数 + 溯源/回访数并列展示——列表「N 条关联」 =
-                  traces + visits（PostUseLinkedFeedbackCell），抽屉标题不再单报工单数造矛盾 */}
+              {/* 数量同源（11-27）：工单数 + 溯源/回访数并列展示——列表「关联反馈」单元格（LinkedTicketsCell）=
+                  工单 + traces + visits，抽屉标题并列报数不造矛盾 */}
               {/* 12-15 需求5：巡检举措关联反馈 = 失败组（E6 hint 同口径），标题如实报组数 */}
-              {item.source === 'post_use' && postUseLinkedCount
-                ? `关联反馈（溯源/回访 ${postUseLinkedCount}${linkedTicketCount ? ` · 工单 ${linkedTicketCount}` : ''}）`
-                : item.source === 'api_patrol'
-                  ? `关联反馈（来源失败组 ${patrolFailureGroups.length}）`
+              {/* 12-21 跨档关联同步：各非巡检档的溯源/回访关联都计入标题（不再限用后即评档） */}
+              {item.source === 'api_patrol'
+                ? `关联反馈（来源失败组 ${patrolFailureGroups.length}）`
+                : postUseLinkedCount
+                  ? `关联反馈（溯源/回访 ${postUseLinkedCount}${linkedTicketCount ? ` · 工单 ${linkedTicketCount}` : ''}）`
                   : `关联反馈（${linkedTicketCount}）`}
             </div>
             {linkedTicketCount ? (
@@ -498,8 +501,9 @@ export default function ActionItemDrawer({
             ) : null}
 
             {/* 关联溯源/回访（11-27 需求）：每条展示客户反馈 + 回溯结果（溯源）/
-                回访结果与内部评估（回访）；数据由本抽屉单次 fetch 传入（同源判定纪律）。 */}
-            {item.source === 'post_use' ? (
+                回访结果与内部评估（回访）；数据由本抽屉单次 fetch 传入（同源判定纪律）。
+                12-21 跨档关联同步：工单/留观档有回访/溯源关联时也显示（用后即评档保留空态）。 */}
+            {item.source === 'api_patrol' ? null : item.source === 'post_use' || postUseLinkedCount ? (
               <div className={linkedTicketCount ? 'mt-2' : ''}>
                 <div className="page-card-sm">
                   <PostUseLinkedSourceList

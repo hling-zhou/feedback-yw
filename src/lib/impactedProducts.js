@@ -41,7 +41,7 @@ export function buildImpactedProductsFromRecords(records) {
 }
 
 /**
- * post_use 溯源/回访条目解产品名（与 PostUseLinkedFeedbackCell 气泡「产品：」行同判据）。
+ * post_use 溯源/回访条目解产品名（与列表「关联反馈」气泡里的回访/溯源条目「产品：」行同判据）。
  * @param {{ product?: string; productName?: string }[]} items
  * @returns {{ name: string; count: number }[]}
  */
@@ -63,4 +63,22 @@ export function buildImpactedProductsFromPostUseItems(items) {
  */
 export function formatImpactedProductsInline(products) {
   return (products || []).map((p) => p.name).join(', ')
+}
+
+/**
+ * 合并两组「产品名 → 条数」聚合同名相加（12-21 跨档关联同步：工单/留观档举措的
+ * 影响产品 = 工单产品 + 回访/溯源产品）。排序口径与两个构建函数一致。
+ * @param {{ name: string; count: number }[]} a
+ * @param {{ name: string; count: number }[]} b
+ * @returns {{ name: string; count: number }[]}
+ */
+export function mergeImpactedProducts(a, b) {
+  /** @type {Map<string, number>} */
+  const byProduct = new Map()
+  for (const entry of [...(a || []), ...(b || [])]) {
+    const name = String(entry?.name ?? '').trim()
+    if (!name) continue
+    byProduct.set(name, (byProduct.get(name) || 0) + (Number(entry.count) || 0))
+  }
+  return sortedEntries([...byProduct.entries()].map(([name, count]) => ({ name, count })))
 }

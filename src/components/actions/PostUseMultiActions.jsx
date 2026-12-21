@@ -193,10 +193,11 @@ export default function PostUseMultiActions({ ownerType, ownerId, productKey, op
           />
           <div className="mt-3">
             {mode === 'library' ? (
+              // 12-21 拍板：去掉 source="post_use" 档位限制，查该产品全部档——与工单抽屉
+              // （FeedbackDrawer → EstablishedActionFields 不传 source）统一口径。
               <ActionItemSelect
                 value={selected?.id || ''}
                 productKey={productKey}
-                source="post_use"
                 onSelect={setSelected}
                 onClear={() => setSelected(null)}
               />

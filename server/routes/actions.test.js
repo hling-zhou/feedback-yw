@@ -858,13 +858,33 @@ describeActions('actions API (P4-1)', () => {
     const storageIds = JSON.parse(byStorage.body).items.map((item) => item.id)
     expect(storageIds).toContain(postUseItem.id)
 
-    // post_use 举措不受 ticket 工单产品名影响（档位隔离）
+    // 未关联工单的 post_use 举措不受 ticket 工单产品名影响（12-21 口径统一后：工单产品只来自举措自身的 linkedTicketIds）
     const byEipInPostUse = await app.inject({
       method: 'GET',
       url: `/api/actions?source=post_use&impactedProductName=${encodeURIComponent('弹性IP')}`,
       headers: authHeader('viewer'),
     })
     expect(JSON.parse(byEipInPostUse.body).items.map((item) => item.id)).not.toContain(postUseItem.id)
+
+    // —— 断言②b（12-21 口径统一）：post_use 档举措被投诉工单关联后，影响产品并入工单产品 ——
+    const postUseTicketRes = await app.inject({
+      method: 'POST',
+      url: '/api/actions',
+      headers: { ...authHeader('editor'), 'content-type': 'application/json' },
+      payload: {
+        content: '用后即评·被工单关联举措', source: 'post_use', linkedTicketIds: ['T-IMPACT-A'],
+      },
+    })
+    expect(postUseTicketRes.statusCode).toBe(201)
+    const postUseTicketItem = JSON.parse(postUseTicketRes.body).item
+    const byEipWithTicket = await app.inject({
+      method: 'GET',
+      url: `/api/actions?source=post_use&impactedProductName=${encodeURIComponent('弹性IP')}`,
+      headers: authHeader('viewer'),
+    })
+    expect(JSON.parse(byEipWithTicket.body).items.map((item) => item.id)).toContain(postUseTicketItem.id)
+    // 无工单关联的那条仍不命中（同一筛选下两条 post_use 举措结果不同，证明命中的是工单产品而非档位放行）
+    expect(JSON.parse(byEipWithTicket.body).items.map((item) => item.id)).not.toContain(postUseItem.id)
 
     // —— 断言③：api_patrol 档恒空集 ——
     const patrolList = await app.inject({
@@ -885,15 +905,16 @@ describeActions('actions API (P4-1)', () => {
       expect.arrayContaining(['弹性IP', '共享带宽', '云直播', '对象存储']),
     )
 
-    // stats 范围联动：post_use 档下的清单不含 ticket 档产品
+    // stats 范围联动：post_use 档清单 = 回访/溯源产品 + 该档举措自身关联的工单产品（12-21 口径统一）；
+    // 「共享带宽」只挂在 ticket 档举措上，不进 post_use 档清单
     const postUseStats = await app.inject({
       method: 'GET',
       url: '/api/actions/stats?source=post_use',
       headers: authHeader('viewer'),
     })
     const postUseNames = JSON.parse(postUseStats.body).impactedProductNames || []
-    expect(postUseNames).toEqual(expect.arrayContaining(['云直播', '对象存储']))
-    expect(postUseNames).not.toContain('弹性IP')
+    expect(postUseNames).toEqual(expect.arrayContaining(['云直播', '对象存储', '弹性IP']))
+    expect(postUseNames).not.toContain('共享带宽')
 
     // 巡检档 stats 清单为空（设计内，选项自然为空）
     const patrolStats = await app.inject({

@@ -109,7 +109,7 @@ describe('ImpactedProductsCell rendering', () => {
   })
 })
 
-describe('ImpactedProductsCell post_use 档（SSR 首帧 + B2 缓存消费）', () => {
+describe('ImpactedProductsCell post_use 档（SSR 首帧 + 12-21 口径统一）', () => {
   beforeEach(() => {
     vi.mock('../../lib/postUseActionClient.js', () => ({
       listPostUseActionSources: vi.fn(() => Promise.resolve({ traces: [], visits: [] })),
@@ -120,15 +120,65 @@ describe('ImpactedProductsCell post_use 档（SSR 首帧 + B2 缓存消费）', 
     vi.restoreAllMocks()
   })
 
-  it('SSR 首帧不误显 —：post_use 档首帧为加载态（effect 不跑，不落空态）', () => {
+  /** 构造 post_use 档 props（字面量按类型断言，与 ticketProps 同约定） */
+  function postUseProps(overrides = {}) {
+    return /** @type {React.ComponentProps<typeof ImpactedProductsCell>} */ ({
+      record: { id: 'a2', productKey: 'eip' },
+      source: 'post_use',
+      linkedTicketIds: [],
+      postUseSources: null,
+      ...overrides,
+    })
+  }
+  /** 工单索引字面量 → FeedbackRecord 映射 */
+  const ticketIndex = (entries) => /** @type {Map<string, import('../../lib/types.js').FeedbackRecord>} */ (new Map(entries))
+
+  it('SSR 首帧不误显 —：批量数据未到（postUseSources === null）且尚无工单产品 → 加载态', () => {
+    const html = renderToStaticMarkup(<ImpactedProductsCell {...postUseProps()} />)
+    expect(html).toContain('加载中')
+    expect(html).not.toContain('title="影响产品"')
+  })
+
+  it('12-21 口径统一：post_use 档被投诉工单关联后，影响产品并入工单产品（不阻塞首帧，不等批量数据）', () => {
+    // 批量数据未到（null）但已有工单产品 → 直接显示工单产品，不被「加载中」挡住
     const html = renderToStaticMarkup(
       <ImpactedProductsCell
-        record={{ id: 'a2', productKey: 'eip' }}
-        source="post_use"
-        linkedTicketIds={[]}
+        {...postUseProps({
+          linkedTicketIds: ['T-001', 'T-002'],
+          feedbackByTicketId: ticketIndex([
+            ['T-001', { ticketId: 'T-001', product: '弹性公网IP' }],
+            ['T-002', { ticketId: 'T-002', product: '弹性公网IP' }],
+          ]),
+        })}
       />,
     )
-    // post_use 档不走「无工单集 → —」短路（首帧 loading），等待接口数据
-    expect(html).toContain('加载中')
+    expect(html).toContain('弹性公网IP')
+    expect(html).not.toContain('加载中')
+  })
+
+  it('12-21 口径统一：post_use 档影响产品 = 工单产品 + 回访/溯源产品合并（同名相加）', () => {
+    const html = renderToStaticMarkup(
+      <ImpactedProductsCell
+        {...postUseProps({
+          linkedTicketIds: ['T-001'],
+          feedbackByTicketId: ticketIndex([['T-001', { ticketId: 'T-001', product: '弹性公网IP' }]]),
+          postUseSources: {
+            traces: [{ id: 't1', product: '云专线' }],
+            visits: [{ id: 'v1', productName: '弹性公网IP' }],
+          },
+        })}
+      />,
+    )
+    // 两种来源的产品都出现（弹性公网IP 来自工单 + 回访，云专线 来自溯源）
+    expect(html).toContain('弹性公网IP')
+    expect(html).toContain('云专线')
+  })
+
+  it('post_use 档无工单、无回访/溯源（批量已返回）→ —', () => {
+    const html = renderToStaticMarkup(
+      <ImpactedProductsCell {...postUseProps({ postUseSources: { traces: [], visits: [] } })} />,
+    )
+    expect(html).toContain('—')
+    expect(html).not.toContain('加载中')
   })
 })

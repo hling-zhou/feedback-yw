@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Select, Spin, Tag } from 'antd'
 import { formatActionItemOptionLabel } from '../domain/establishedActionLibrary.js'
-import { isActionItemLocked } from '../domain/actionItem.js'
 import {
   formatDerivedRequirementStatusLabel,
   getActionItemDisplayScheduleAt,
@@ -17,10 +16,13 @@ import { resolveProductKeyToCatalog } from '../lib/productCatalog/resolveProduct
 /** @typedef {import('../domain/actionItem.js').ActionItem} ActionItem */
 
 /**
+ * 候选集不再按状态剔除（12-21 拍板）：completed / not_implemented / abnormal_terminated
+ * 等已结束举措也可被关联——回访/溯源需要挂到历史已完成的举措上。注意 isActionItemLocked
+ * 的写保护语义（锁定态不可改内容/排期/状态）不变，仅解除「可选」限制。
  * @param {ActionItem[]} items
  */
 function filterSelectableActionItems(items) {
-  return items.filter((item) => !isActionItemLocked(item.status))
+  return items
 }
 
 /**
@@ -81,7 +83,7 @@ function renderActionItemOption(item) {
  * @param {Object} props
  * @param {string | undefined} props.value - 当前 actionId
  * @param {string | undefined} [props.productKey] - 工单所属产品，作为产品级联默认选中
- * @param {'ticket' | 'post_use' | 'api_patrol'} [props.source] - 举措来源过滤（ticket=投诉/咨询，post_use=用后即评，api_patrol=API巡检）
+ * @param {'ticket' | 'post_use' | 'api_patrol'} [props.source] - 举措来源过滤（ticket=投诉/咨询，post_use=用后即评，api_patrol=API巡检）；缺省 = 不按档过滤，查该产品全部档（12-21 拍板：三宿主统一口径）
  * @param {(item: ActionItem) => void} props.onSelect
  * @param {() => void} [props.onClear]
  * @param {boolean} [props.disabled]
@@ -146,7 +148,7 @@ export default function ActionItemSelect({ value, productKey, source, onSelect, 
         setSelectedProductKey(resolveProductKeyToCatalog(item.productKey))
       }
       setOptions((prev) => {
-        if (isActionItemLocked(item.status)) return prev
+        // 12-21 拍板：已结束举措不剔除——已选条目须强制并入 options 以保证回显
         const merged = prev.some((p) => p.id === item.id) ? prev : [item, ...prev]
         return filterSelectableActionItems(merged)
       })
@@ -219,7 +221,7 @@ export default function ActionItemSelect({ value, productKey, source, onSelect, 
           if (!item) {
             item = await getActionItem(String(nextValue))
           }
-          if (item && !isActionItemLocked(item.status)) onSelect(item)
+          if (item) onSelect(item)
         }}
         onOpenChange={(open) => {
           if (open && !search) loadOptions('')

@@ -24,6 +24,7 @@ import {
   buildImpactedProductsFromPostUseItems,
   buildImpactedProductsFromRecords,
   formatImpactedProductsInline,
+  mergeImpactedProducts,
 } from './impactedProducts.js'
 import {
   formatDerivedRequirementStatusLabel,
@@ -154,9 +155,50 @@ export function buildActionItemStatsRows(byProduct) {
 }
 
 /**
+ * 批量取举措的回访/溯源关联原始条目（12-21 跨档关联同步）：逐条走 listPostUseActionSources
+ * （actionId 级模块缓存，同一举措多次消费不重复请求）；巡检档恒空；取数失败记为 null（调用方决定降级方式）。
+ * @param {ActionItem[]} items
+ * @returns {Promise<Map<string, { traces: any[], visits: any[] } | null>>}
+ */
+async function fetchPostUseSourcesByActionId(items) {
+  /** @type {Map<string, { traces: any[], visits: any[] } | null>} */
+  const sourcesByActionId = new Map()
+  await Promise.all(
+    (items || [])
+      .filter((item) => (item.source || 'ticket') !== 'api_patrol')
+      .map(async (item) => {
+        try {
+          sourcesByActionId.set(item.id, await listPostUseActionSources(item.id))
+        } catch {
+          // 失败如实标记为 null：影响产品列写 — + 计数（尾注由调用方展示），禁静默当空值（11-25 教训）
+          sourcesByActionId.set(item.id, null)
+        }
+      }),
+  )
+  return sourcesByActionId
+}
+
+/**
+ * 把回访/溯源关联原始条目折算为「举措 → 关联条数」（12-21 跨档关联同步：分产品统计的关联反馈数
+ * 并入回访/溯源条数，与页面汇总图同口径）。取数失败的举措不进结果（聚合时按 0 计）。
+ * @param {Map<string, { traces: any[], visits: any[] } | null>} sourcesByActionId
+ * @returns {Map<string, number>}
+ */
+function countPostUseLinksByActionId(sourcesByActionId) {
+  /** @type {Map<string, number>} */
+  const counts = new Map()
+  for (const [actionId, sources] of sourcesByActionId || []) {
+    if (!sources) continue
+    counts.set(actionId, (sources.traces?.length || 0) + (sources.visits?.length || 0))
+  }
+  return counts
+}
+
+/**
  * 清单行构造（12-14 需求2 新增「影响产品」列）：
- * - ticket/observation：linkedInPeriod（修正①同 resolver 口径）→ feedbackByTicketId 双读去重——与页面 cell 同判据；
- * - post_use：逐条拉 listPostUseActionSources（修正⑤ 用户拍板「逐条拉 + 如实降级」——与页面 cell 零偏差、
+ * - 非 api_patrol 各档（12-21 口径统一）：linkedInPeriod（修正①同 resolver 口径）→ feedbackByTicketId 双读去重
+ *   得到工单产品，再并入回访/溯源关联产品——与页面 ImpactedProductsCell 同判据（用后即评档被投诉工单
+ *   关联后同样并入工单产品）；回访/溯源逐条拉 listPostUseActionSources（修正⑤ 用户拍板「逐条拉 + 如实降级」，
  *   复用修正② actionId 级模块缓存防重复拉）；单条失败该行写 — 并计入 degradedCount（调用方落尾注/提示，禁静默）；
  * - api_patrol：恒 —（巡检举措不挂工单）。
  *
@@ -169,23 +211,17 @@ export function buildActionItemStatsRows(byProduct) {
 export async function buildActionItemListRows(items, periodTicketIdSet, feedbackByTicketId, productNameByKey) {
   let degradedImpactedCount = 0
 
+  const sourcesByActionId = await fetchPostUseSourcesByActionId(items)
+  /** @type {Map<string, { name: string; count: number }[] | null>} */
   const productsByActionId = new Map()
-  await Promise.all(
-    (items || [])
-      .filter((item) => (item.source || 'ticket') === 'post_use')
-      .map(async (item) => {
-        try {
-          const res = await listPostUseActionSources(item.id)
-          productsByActionId.set(
-            item.id,
-            buildImpactedProductsFromPostUseItems([...(res?.traces || []), ...(res?.visits || [])]),
-          )
-        } catch {
-          // 失败行如实降级：写 — + 计数（尾注由调用方展示），禁静默当空值（11-25 教训）
-          productsByActionId.set(item.id, null)
-        }
-      }),
-  )
+  for (const [actionId, sources] of sourcesByActionId) {
+    productsByActionId.set(
+      actionId,
+      sources
+        ? buildImpactedProductsFromPostUseItems([...(sources.traces || []), ...(sources.visits || [])])
+        : null,
+    )
+  }
 
   const rows = (items || []).map((item) => {
     // 来源列输出档名（11-24 拍板）：与「产品举措与进展」档名一致，导出→导入往返闭环
@@ -195,22 +231,24 @@ export async function buildActionItemListRows(items, periodTicketIdSet, feedback
       groupLinkedTicketIdsByMonth(linkedInPeriod, feedbackByTicketId),
     )
 
-    // 影响产品（12-14 需求2）：与页面 ImpactedProductsCell 同源单源 impactedProducts.js
+    // 影响产品（12-14 需求2）：与页面 ImpactedProductsCell 同源单源 impactedProducts.js。
+    // 12-21 口径统一：各非巡检档 = 工单产品 + 回访/溯源产品合并（用后即评档被投诉工单关联后同样并入）
     const source = item.source || 'ticket'
     let impactedText = '—'
-    if (source === 'post_use') {
-      const products = productsByActionId.get(item.id)
-      if (products === null) {
-        degradedImpactedCount += 1
-        impactedText = '—'
-      } else {
-        impactedText = formatImpactedProductsInline(products)
-      }
-    } else if (source !== 'api_patrol') {
+    if (source !== 'api_patrol') {
       const records = linkedInPeriod
         .map((ticketId) => feedbackByTicketId?.get(ticketId))
         .filter(Boolean)
-      impactedText = formatImpactedProductsInline(buildImpactedProductsFromRecords(records))
+      const postUseProducts = productsByActionId.get(item.id)
+      if (postUseProducts === null) {
+        degradedImpactedCount += 1
+        impactedText = '—'
+      } else {
+        impactedText = formatImpactedProductsInline(mergeImpactedProducts(
+          buildImpactedProductsFromRecords(records),
+          postUseProducts || [],
+        ))
+      }
     }
 
     const requirementLinked = isActionItemInRequirementLinkMode(item)
@@ -279,9 +317,17 @@ export async function downloadActionItemsExcel({
   productNameByKey,
   filename,
 }) {
+  // 12-21 跨档关联同步：服务端 statsByProduct 缺省时的前端兜底聚合，关联反馈数同样并入回访/溯源条数
+  //（与页面汇总图同口径；取数走 actionId 级缓存，下方清单行构造复用，不重复请求）
   const byProduct = statsByProduct?.length
     ? statsByProduct
-    : aggregateActionItemsByProductStatus(items, { periodTicketIdSet, productNameByKey })
+    : aggregateActionItemsByProductStatus(items, {
+        periodTicketIdSet,
+        productNameByKey,
+        postUseLinkedCountByActionId: countPostUseLinksByActionId(
+          await fetchPostUseSourcesByActionId(items || []),
+        ),
+      })
 
   const statsRows = buildActionItemStatsRows(byProduct)
   const { rows: listRows, degradedImpactedCount } = await buildActionItemListRows(
@@ -340,10 +386,17 @@ export async function buildActionItemsWorkbookBySource({
   /** @type {NonNullable<ActionItem['source']>[]} */
   const sourceOrder = ['ticket', 'post_use', 'observation', 'api_patrol']
 
+  // 12-21 跨档关联同步：分产品统计的关联反馈数并入回访/溯源条数（与页面汇总图同口径）。
+  // 先整批取回访/溯源（actionId 级缓存，下方各档清单行构造复用同一批结果，不重复请求）。
+  const postUseLinkedCountByActionId = countPostUseLinksByActionId(
+    await fetchPostUseSourcesByActionId(items || []),
+  )
+
   // 跨来源汇总总览 sheet（11-24 追加拍板）：全量举措分产品统计，置于首个位置
   const allByProduct = aggregateActionItemsByProductStatus(items || [], {
     periodTicketIdSet,
     productNameByKey,
+    postUseLinkedCountByActionId,
   })
   const allStatsSheet = XLSX.utils.json_to_sheet(buildActionItemStatsRows(allByProduct), {
     header: ACTION_ITEM_STATS_HEADERS,
@@ -358,6 +411,7 @@ export async function buildActionItemsWorkbookBySource({
     const byProduct = aggregateActionItemsByProductStatus(scoped, {
       periodTicketIdSet,
       productNameByKey,
+      postUseLinkedCountByActionId,
     })
     const statsRows = buildActionItemStatsRows(byProduct)
     const { rows: listRows, degradedImpactedCount: scopedDegraded } = await buildActionItemListRows(

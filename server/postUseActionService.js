@@ -3,7 +3,7 @@ import { actionItemRepository } from './actionItemRepository.js'
 import { postUseJiraRepository } from './postUseJiraRepository.js'
 import { storageRepository } from './storageRepository.js'
 import { META_KEY_POST_USE_VISITS } from '../src/lib/postUseRating/visitRecords.js'
-import { isActionItemLocked, validateActionItemCreate } from '../src/domain/actionItem.js'
+import { validateActionItemCreate } from '../src/domain/actionItem.js'
 import { normalizePostUseActionIds, withPostUseActionIds } from '../src/domain/postUseActions.js'
 import { getCatalogProducts } from '../src/lib/productCatalogLoader.js'
 import { resolveCatalogProduct } from '../src/lib/productCatalog/resolveCatalogProduct.js'
@@ -176,10 +176,9 @@ export function addPostUseAction(ownerType, ownerId, input, actor) {
       action = actionItemRepository.getActionItem(id)
       if (!action) throw new Error('举措不存在')
       const alreadyLinked = normalizePostUseActionIds(owner.actionIds, owner.actionId).includes(id)
-      if (action.source !== 'post_use' && !alreadyLinked) throw new Error('请选择用后即评举措')
-      if (isActionItemLocked(action.status) && !alreadyLinked) {
-        throw new Error('该举措已结束，无法新增关联')
-      }
+      // 12-21 拍板：放开两道限制——① 不再要求 source='post_use'（回访/溯源可选该产品全部档，
+      // 与工单抽屉统一口径）；② 不再拒绝已结束（locked）举措（回访/溯源需挂到历史已完成举措）。
+      // alreadyLinked 豁免保留：已关联记录在重导/回写时幂等通过，不受上述变更影响。
       // 问题快照补齐（11-27 二次修复：fill-if-empty，对齐工单抽屉 buildSnapshotPatchForEmptyFields
       // 的真实语义——空字段从记录补齐，非首关联限定）：问题为空时从本次 owner 的客户反馈补齐；
       // 已有值不覆盖（补齐后固定，无多 owner 串扰）。首版"举措无任何关联才补"条件过严——
@@ -235,6 +234,44 @@ export function listPostUseActionSources(actionId) {
     .filter((record) => normalizePostUseActionIds(record.actionIds, record.actionId).includes(actionId))
     .map((record) => withPostUseActionIds(record, normalizePostUseActionIds(record.actionIds, record.actionId)))
   return { traces, visits }
+}
+
+/**
+ * 批量取多个举措的回访/溯源关联（12-21 跨档关联同步）：列表页按当前页举措 ID 一次查完，
+ * 取数口径与 listPostUseActionSources 单条版一致——溯源 + 回访各全量扫一遍后按 actionId 分组，
+ * 只返回请求的 actionId（未命中的 ID 不出现在结果里）。回访/溯源可关联任意档举措，
+ * 故此处不按举措档位过滤。
+ * @param {string[]} actionIds
+ * @returns {Record<string, { traces: Array<Record<string, unknown>>, visits: Array<Record<string, unknown>> }>}
+ */
+export function listPostUseActionSourcesBatch(actionIds) {
+  const ids = [...new Set((actionIds || []).map((id) => String(id ?? '').trim()).filter(Boolean))]
+  if (!ids.length) return {}
+  const wanted = new Set(ids)
+  /** @type {Record<string, { traces: Array<Record<string, unknown>>, visits: Array<Record<string, unknown>> }>} */
+  const byActionId = {}
+  const slot = (id) => {
+    if (!byActionId[id]) byActionId[id] = { traces: [], visits: [] }
+    return byActionId[id]
+  }
+
+  const traces = postUseJiraRepository.list({ limit: 0 }).items
+  for (const trace of traces) {
+    const linkedIds = normalizePostUseActionIds(/** @type {any} */ (trace).actionIds, /** @type {any} */ (trace).actionId)
+    for (const id of linkedIds) {
+      if (wanted.has(id)) slot(id).traces.push(trace)
+    }
+  }
+
+  const raw = storageRepository.getMeta(META_KEY_POST_USE_VISITS)
+  const visits = Array.isArray(raw?.records) ? raw.records : []
+  for (const record of visits) {
+    const normalized = normalizePostUseActionIds(record.actionIds, record.actionId)
+    for (const id of normalized) {
+      if (wanted.has(id)) slot(id).visits.push(withPostUseActionIds(record, normalized))
+    }
+  }
+  return byActionId
 }
 
 /**

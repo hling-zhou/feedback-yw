@@ -262,6 +262,68 @@ describe('actionItem', () => {
     expect(rows[0].rate).toBe(0)
   })
 
+  it('aggregateActionItemsByProductStatus 并入回访/溯源条数（12-21 跨档关联同步：与列表「关联反馈」列同口径）', () => {
+    const base = {
+      productKey: 'vpc',
+      productName: 'VPC',
+      content: 'A',
+      createdAt: '',
+      updatedAt: '',
+    }
+    /** @type {import('./actionItem.js').ActionItem[]} */
+    const items = [
+      // ticket 档：1 单（在周期内）+ 1 单（周期外）+ 2 条回访/溯源 → 3
+      { ...base, id: 'a1', source: 'ticket', status: 'in_progress', linkedTicketIds: ['T-1', 'T-2'] },
+      // observation 档：无工单 + 1 条回访/溯源 → 1
+      { ...base, id: 'a2', source: 'observation', status: 'in_progress', linkedTicketIds: [] },
+      // post_use 档：无工单 + 1 条回访/溯源 → 1
+      { ...base, id: 'a3', source: 'post_use', status: 'completed', linkedTicketIds: [] },
+      // api_patrol 档：恒不计回访/溯源（即便预聚合结果里带值）→ 0
+      { ...base, id: 'a4', source: 'api_patrol', status: 'completed', linkedTicketIds: [] },
+    ]
+    const postUseLinkedCountByActionId = new Map([
+      ['a1', 2],
+      ['a2', 1],
+      ['a3', 1],
+      ['a4', 5],
+      ['not-in-scope', 9],
+    ])
+    const rows = aggregateActionItemsByProductStatus(items, {
+      periodTicketIdSet: new Set(['T-1']),
+      postUseLinkedCountByActionId,
+    })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].counts.in_progress).toBe(2)
+    expect(rows[0].counts.completed).toBe(2)
+    expect(rows[0].linkedFeedbackCounts.in_progress).toBe(3 + 1)
+    expect(rows[0].linkedFeedbackCounts.completed).toBe(1 + 0)
+    expect(rows[0].linkedFeedbackTotal).toBe(5)
+  })
+
+  it('aggregateActionItemsByProductStatus 未传回访/溯源条数时保持仅工单口径（既有调用方不变）', () => {
+    /** @type {import('./actionItem.js').ActionItem[]} */
+    const items = [
+      {
+        id: 'a1',
+        source: 'ticket',
+        productKey: 'vpc',
+        productName: 'VPC',
+        content: 'A',
+        status: 'in_progress',
+        linkedTicketIds: ['T-1'],
+        createdAt: '',
+        updatedAt: '',
+      },
+    ]
+    const rows = aggregateActionItemsByProductStatus(items)
+    expect(rows[0].linkedFeedbackTotal).toBe(1)
+    // 普通对象形态的预聚合结果同样可消费（JSON 透传场景）；不在聚合范围内的 ID 不影响结果
+    const withObject = aggregateActionItemsByProductStatus(items, {
+      postUseLinkedCountByActionId: { a1: 3, 'not-in-scope': 9 },
+    })
+    expect(withObject[0].linkedFeedbackTotal).toBe(4)
+  })
+
   it('resolveActionItemProductDisplayName prefers catalog name over stored spec name', () => {
     const productNameByKey = new Map([['eip', '弹性公网IP']])
     expect(
