@@ -324,7 +324,9 @@ export default function Feedbacks() {
     postUseRatingOnDemand &&
     postUseLoadMonthIds.length > 0 &&
     postUseLoadMonthIds.some((periodId) => !postUseSettledPeriodIds.includes(periodId))
-  // 视图 2（产品部溯源）跟随周期：把周期覆盖月份提取为 YYYY-MM 列表
+  // 周期覆盖月份（YYYY-MM 列表）：视图 2（产品部溯源）与省代表回访视图共用。
+  // 2026-12-21 用户拍板：两 tab 的优化建议待生成计数与批量生成都只针对当前周期，
+  // 统一取本集合，不再各自推导（省代表回访此前计数不带周期=系统全量、生成月份取自已加载记录）。
   const postUseTraceMonths = useMemo(
     () =>
       postUseLoadMonthIds
@@ -437,36 +439,38 @@ export default function Feedbacks() {
   }, [adapter])
 
   // 2026-11-19 优化建议（自动生成）：回访视图进入/刷新时拉取待生成计数（与横幅同源）
+  // 2026-12-21 用户拍板：计数只统计当前周期（带周期月份，与产品部溯源 tab 同口径；此前不带参数=系统全量）
   const refreshVisitOptimizationPending = useCallback(async () => {
     try {
-      const res = await apiFetch('/api/post-use-optimization/pending-count')
+      const qs = postUseTraceMonths.length
+        ? `?importMonth=${encodeURIComponent(postUseTraceMonths.join('、'))}`
+        : ''
+      const res = await apiFetch(`/api/post-use-optimization/pending-count${qs}`)
       if (res && typeof res === 'object') {
         setVisitOptimizationPending({ pending: res.visitPending ?? 0, total: res.visitTotal ?? 0 })
       }
     } catch {
       /* 计数失败不阻塞视图 */
     }
-  }, [])
+  }, [postUseTraceMonths])
 
   useEffect(() => {
     if (isPostUseVisitView) void refreshVisitOptimizationPending()
   }, [isPostUseVisitView, customerVisitRecords.length, refreshVisitOptimizationPending])
 
-  // 批量生成：只跑本视图已加载的回访记录月份（与服务端计数口径一致的数据面）
+  // 批量生成：只生成当前周期内的回访（2026-12-21 用户拍板；与待生成计数同口径）
+  // 此前月份取自已加载的回访记录——范围随「加载了哪些记录」漂移，记录无合法月份时还会退化为全量。
   const runVisitOptimizationEnrichment = useCallback(async () => {
     if (optimizationBusy) return
     if (!visitOptimizationPending.pending) {
       message.info('当前没有待生成优化建议的回访')
       return
     }
-    const months = [...new Set(
-      customerVisitRecords
-        .map((r) => String(r?.importMonth || r?.visitMonth || ''))
-        .filter((m) => /^\d{4}-\d{2}$/.test(m)),
-    )].join('、')
     setOptimizationBusy(true)
     try {
-      await startPostUseOptimizationEnrichment('visit', { importMonth: months || undefined })
+      await startPostUseOptimizationEnrichment('visit', {
+        importMonth: postUseTraceMonths.join('、') || undefined,
+      })
       await Promise.all([refreshCustomerVisitRecords(), refreshVisitOptimizationPending()])
     } catch (err) {
       message.error(err instanceof Error ? err.message : '生成优化建议失败')
@@ -476,7 +480,7 @@ export default function Feedbacks() {
   }, [
     optimizationBusy,
     visitOptimizationPending.pending,
-    customerVisitRecords,
+    postUseTraceMonths,
     startPostUseOptimizationEnrichment,
     refreshCustomerVisitRecords,
     refreshVisitOptimizationPending,

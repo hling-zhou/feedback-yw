@@ -786,6 +786,11 @@ export function registerStorageRoutes(app) {
           .split(/[、,，;；|]/)
           .map((m) => m.trim())
           .filter(Boolean)
+        // 2026-12-21 用户拍板：优化建议批量生成必须限定范围（id 或月份），两者皆空不再回退全量——
+        // 页面入口一律带当前周期月份，无范围只可能是调用方漏传。issue_link_auto 保持缺省全量（既有口径）。
+        if (mode === 'post_use_optimization' && !ids.size && !months.length) {
+          return reply.code(400).send({ error: '生成优化建议必须限定记录或周期范围' })
+        }
         if (entityType === 'trace') {
           const { postUseJiraRepository } = await import('../postUseJiraRepository.js')
           const list = postUseJiraRepository.list({ limit: 0 }).items
