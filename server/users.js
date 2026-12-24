@@ -227,8 +227,12 @@ export async function createUser(input) {
  * @param {'active' | 'disabled'} [patch.status]
  * @param {string} [patch.password]
  * @param {string} [actorId]
+ * @param {{ sessionVersion?: number, roleVersion?: number }} [sync]
+ *   统一登录后由 C 分配的版本。传了就用它，不再本地自增——
+ *   会话版本只由 C 分配（设计文档 §3.7）。未传则保持旧的自增行为，
+ *   供尚未接 C 的环境与既有测试使用。
  */
-export async function updateUser(id, patch, actorId) {
+export async function updateUser(id, patch, actorId, sync = {}) {
   const row = findUserById(id)
   if (!row) throw new Error('用户不存在')
 
@@ -279,11 +283,21 @@ export async function updateUser(id, patch, actorId) {
     sessionBump = true
   }
 
+  // 统一登录后：会话版本由 C 分配，直接覆盖而非自增；角色版本同理。
+  // 未传 sync 时保持旧行为（自增 / 不动 role_version），兼容既有调用与测试。
+  const useAssignedSessionVersion = Number.isFinite(Number(sync.sessionVersion))
+  const nextSessionVersion = useAssignedSessionVersion
+    ? Number(sync.sessionVersion)
+    : Number(row.session_version || 0) + (sessionBump ? 1 : 0)
+  const nextRoleVersion = Number.isFinite(Number(sync.roleVersion))
+    ? Number(sync.roleVersion)
+    : Number(row.role_version || 0)
+
   getDb()
     .prepare(
       `UPDATE users SET team = ?, display_name = ?, email = ?, role = ?, status = ?, password_hash = ?,
         updated_at = ?, password_changed_at = ?, must_change_password = ?, password_is_default = ?,
-        session_version = COALESCE(session_version, 0) + ? WHERE id = ?`,
+        session_version = ?, role_version = ? WHERE id = ?`,
     )
     .run(
       team,
@@ -296,7 +310,8 @@ export async function updateUser(id, patch, actorId) {
       password_changed_at,
       mustChange ? 1 : 0,
       isDefaultPasswordFlag ? 1 : 0,
-      sessionBump ? 1 : 0,
+      nextSessionVersion,
+      nextRoleVersion,
       id,
     )
 

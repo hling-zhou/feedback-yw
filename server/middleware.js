@@ -38,6 +38,9 @@ export function registerAuthHooks(app) {
   app.addHook('preHandler', async (request, reply) => {
     const path = request.url.split('?')[0]
     if (path === '/api/auth/login' || path === '/api/auth/change-password' || path === '/api/auth/default-password' || path === '/health') return
+    // 内部接口走共享密钥鉴权（X-Internal-Token），不参与用户登录态判定：
+    // C 是服务端调用方，没有也不该有 A 的用户 JWT。
+    if (path.startsWith('/api/internal/')) return
 
     if (!path.startsWith('/api/')) return
 

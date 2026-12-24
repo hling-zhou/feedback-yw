@@ -38,10 +38,18 @@ import {
   updateUser,
   resetPasswords,
   invalidateUserSessions,
+  findUserById,
+  countAdmins,
 } from './users.js'
+import {
+  AccountsServiceRejected,
+  AccountsServiceUnavailable,
+  reportRoleToAccounts,
+} from './accountsService.js'
 import { registerLoginRateLimitCleanup } from './loginRateLimit.js'
 import { handlePasswordLogin } from './authLogin.js'
 import { registerStorageRoutes } from './routes/storage.js'
+import { registerSsoInternalRoutes } from './routes/ssoInternal.js'
 import { registerActionRoutes } from './routes/actions.js'
 import { registerLlmRoutes } from './routes/llm.js'
 import { registerKnowledgeBaseRoutes } from './routes/knowledgeBase.js'
@@ -108,6 +116,8 @@ await app.register(compress)
 
 registerAuthHooks(app)
 registerStorageRoutes(app)
+// 统一账号服务 C 的内部接口：账号同步、会话失效、对账、角色清单
+registerSsoInternalRoutes(app)
 registerActionRoutes(app)
 registerLlmRoutes(app)
 registerKnowledgeBaseRoutes(app)
@@ -367,7 +377,37 @@ app.patch(
     }} */ (request.body)
 
     try {
-      const user = await updateUser(id, body, request.user?.id)
+      const target = findUserById(id)
+      if (!target) return reply.code(404).send({ error: '用户不存在' })
+
+      // A13：在 A 里改 A 的角色，必须先回传 C 并等它接受，再保存本地。
+      // 回传失败则不保存、直接报错，不排队不重试（12-21 拍板）——
+      // 若先存本地再回传，一旦 C 拒绝，两边角色就永久不一致且无人察觉。
+      let sync = {}
+      if (body.role !== undefined && body.role !== target.role) {
+        // 唯一管理员的角色只读：前端已隐藏入口，这里再拦一次，
+        // 否则会出现「A 改了但 C 永远拒收」的死锁。
+        // 用 is_admin 判定而不是比用户名：迁移后 C 的 is_admin 是权威，
+        // 且管理员用户名可被 ADMIN_INITIAL_USERNAME 覆盖。
+        if (target.role === 'admin' && countAdmins() <= 1) {
+          return reply
+            .code(403)
+            .send({ error: '唯一管理员的角色不能修改' })
+        }
+
+        const nextRoleVersion = Number(target.role_version || 0) + 1
+        const reported = await reportRoleToAccounts({
+          username: target.username,
+          roleA: body.role,
+          roleVersion: nextRoleVersion,
+        })
+        sync = {
+          roleVersion: Number(reported?.role_version_a ?? nextRoleVersion),
+          sessionVersion: Number(reported?.session_version),
+        }
+      }
+
+      const user = await updateUser(id, body, request.user?.id, sync)
       logAuditFromRequest(request, 'user.update', {
         userId: id,
         fields: Object.keys(body),
@@ -376,6 +416,19 @@ app.patch(
       })
       return { user }
     } catch (err) {
+      if (err instanceof AccountsServiceUnavailable) {
+        // C 不可达：明确告诉操作者「没保存」，而不是笼统的 400
+        return reply.code(503).send({
+          error: '暂时无法保存，请稍后重试（统一账号服务不可用）',
+          code: 'accounts_unavailable',
+        })
+      }
+      if (err instanceof AccountsServiceRejected) {
+        return reply.code(err.status || 409).send({
+          error: err.message || '统一账号服务拒绝了这次修改',
+          code: err.code,
+        })
+      }
       reply.code(400).send({ error: err instanceof Error ? err.message : String(err) })
     }
   },

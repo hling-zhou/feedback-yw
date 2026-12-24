@@ -1,5 +1,7 @@
 /** @typedef {import('json-schema').JSONSchema7} JSONSchema7 */
 
+import { ROLES } from '../../src/domain/auth/permissions.js'
+
 /** 拒绝未声明字段 */
 export const STRICT_OBJECT = { additionalProperties: false }
 
@@ -12,10 +14,15 @@ export const FASTIFY_SCHEMA_OPTIONS = {
   },
 }
 
-/** @type {JSONSchema7} */
+/**
+ * 角色枚举直接引用 ROLES（src/domain/auth/permissions.js 是唯一真源），
+ * 不再手抄一份——批次 2 要把这份清单通过 /api/internal/roles 交给 C，
+ * 手抄的副本迟早与真源漂移。
+ * @type {JSONSchema7}
+ */
 export const userRoleSchema = {
   type: 'string',
-  enum: ['admin', 'editor', 'partial_editor', 'viewer'],
+  enum: [...ROLES],
 }
 
 /** @type {JSONSchema7} */

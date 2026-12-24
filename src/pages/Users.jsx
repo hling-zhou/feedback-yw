@@ -41,6 +41,15 @@ export default function Users() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState(null)
   const [form] = Form.useForm()
+  /**
+   * 正在编辑的是否为唯一管理员：统一登录后 A 的角色仅在 A 与 C 之间单向回传，
+   * 唯一管理员的角色固定为 admin，A 侧不提供修改入口（服务端同样拒绝）。
+   * 用「admin 角色且库里只有一个 admin」判定，与后端口径一致。
+   */
+  const isEditingSoleAdmin =
+    Boolean(editing) &&
+    editing?.role === 'admin' &&
+    users.filter((u) => u.role === 'admin' && u.status === 'active').length <= 1
   const importInputRef = useRef(/** @type {HTMLInputElement | null} */ (null))
   const [importOpen, setImportOpen] = useState(false)
   const [importing, setImporting] = useState(false)
@@ -537,8 +546,17 @@ export default function Users() {
               }
             />
           </Form.Item>
-          <Form.Item label="角色" name="role" rules={[{ required: true }]}>
-            <Select options={ROLE_OPTIONS} />
+          <Form.Item
+            label="角色"
+            name="role"
+            rules={[{ required: true }]}
+            extra={
+              isEditingSoleAdmin
+                ? '唯一管理员的角色固定为管理员，不能修改（改角色需在统一账号服务里进行）'
+                : undefined
+            }
+          >
+            <Select options={ROLE_OPTIONS} disabled={isEditingSoleAdmin} />
           </Form.Item>
           {editing && (
             <Form.Item label="状态" name="status" rules={[{ required: true }]}>

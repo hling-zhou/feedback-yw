@@ -4,10 +4,21 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { initBusinessSchema } from './businessDb.js'
 import { TEAM_MIGRATION_MAP } from '../src/domain/userProfile.js'
+import { ROLES } from '../src/domain/auth/permissions.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DATA_DIR = process.env.SERVER_DATA_DIR || path.join(__dirname, 'data')
 const DB_PATH = process.env.AUTH_DATABASE_PATH || path.join(DATA_DIR, 'auth.db')
+
+/**
+ * 把角色清单拼成 SQL CHECK 里的取值列表。
+ * 角色真源是 src/domain/auth/permissions.js 的 ROLES，此处只做格式转换，
+ * 避免建表语句里再手抄一份枚举。
+ * @param {readonly string[]} values
+ */
+function sqlEnum(values) {
+  return values.map((v) => `'${v}'`).join(', ')
+}
 
 /** @type {import('better-sqlite3').Database | null} */
 let db = null
@@ -28,7 +39,7 @@ export function getDb() {
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT NOT NULL,
       team TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('admin', 'editor', 'viewer')),
+      role TEXT NOT NULL CHECK(role IN (${sqlEnum(ROLES)})),
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'disabled')),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -64,6 +75,27 @@ function migrateUsersSchema(database) {
   migrateDefaultPasswordFlag(database)
   migrateDisplayName(database)
   migrateEmail(database)
+  migrateRoleVersion(database)
+}
+
+/**
+ * A 自己的角色版本，对应 C 的 `role_version_a`。
+ *
+ * 用途：C 推送角色变动时用它判断先后——版本号大于本地记录的才应用，
+ * 应用后记下该版本。存量账号一律为 0，而 C 的角色版本从 1 开始，
+ * 所以 C 的首批版本 1 校准推送必定能覆盖存量角色。
+ *
+ * 顺序要紧：必须排在 migrateUserRoleConstraint 之后（该函数重建 users 表，
+ * 硬编码列清单里没有本列，排在前面会被丢弃）。
+ *
+ * @param {import('better-sqlite3').Database} database
+ */
+function migrateRoleVersion(database) {
+  const colNames = new Set(
+    database.prepare('PRAGMA table_info(users)').all().map((c) => c.name),
+  )
+  if (colNames.has('role_version')) return
+  database.exec(`ALTER TABLE users ADD COLUMN role_version INTEGER NOT NULL DEFAULT 0`)
 }
 
 /**
@@ -180,6 +212,44 @@ function migrateUserRoleConstraint(database) {
     .get()
   if (!row?.sql || String(row.sql).includes('partial_editor')) return
 
+  // 重建列清单：基础列 + 当前表里已存在的其它列。
+  // 只写死基础列会让「重建之前已加过的列」被静默丢弃（历史上 position /
+  // display_name / email 等都靠本函数之后再加列绕开）。这里改为动态带上
+  // 已存在的额外列，重建不再与加列顺序耦合。
+  const BASE_COLS = new Set([
+    'id',
+    'username',
+    'password_hash',
+    'team',
+    'role',
+    'status',
+    'created_at',
+    'updated_at',
+    'password_changed_at',
+    'session_version',
+  ])
+  const extraCols = database
+    .prepare('PRAGMA table_info(users)')
+    .all()
+    .map((c) => c.name)
+    .filter((name) => !BASE_COLS.has(name))
+
+  const extraDefs = extraCols
+    .map((name) => {
+      const info = database
+        .prepare('PRAGMA table_info(users)')
+        .all()
+        .find((c) => c.name === name)
+      const type = info?.type || 'TEXT'
+      const notNull = info?.notnull ? ' NOT NULL' : ''
+      const dflt = info?.dflt_value != null ? ` DEFAULT ${info.dflt_value}` : ''
+      return `      ${name} ${type}${notNull}${dflt}`
+    })
+    .join(',\n')
+
+  const extraColList = extraCols.length ? `,\n      ${extraCols.join(', ')}` : ''
+  const extraSelectList = extraCols.length ? `,\n      ${extraCols.join(', ')}` : ''
+
   database.exec(`
     BEGIN IMMEDIATE;
     CREATE TABLE users_new (
@@ -187,20 +257,20 @@ function migrateUserRoleConstraint(database) {
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT NOT NULL,
       team TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('admin', 'editor', 'partial_editor', 'viewer')),
+      role TEXT NOT NULL CHECK(role IN (${sqlEnum(ROLES)})),
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'disabled')),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       password_changed_at TEXT,
-      session_version INTEGER NOT NULL DEFAULT 0
+      session_version INTEGER NOT NULL DEFAULT 0${extraDefs ? `,\n${extraDefs}` : ''}
     );
     INSERT INTO users_new (
       id, username, password_hash, team, role, status,
-      created_at, updated_at, password_changed_at, session_version
+      created_at, updated_at, password_changed_at, session_version${extraColList}
     )
     SELECT
       id, username, password_hash, team, role, status,
-      created_at, updated_at, password_changed_at, COALESCE(session_version, 0)
+      created_at, updated_at, password_changed_at, COALESCE(session_version, 0)${extraSelectList}
     FROM users;
     DROP TABLE users;
     ALTER TABLE users_new RENAME TO users;

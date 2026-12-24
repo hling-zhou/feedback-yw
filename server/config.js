@@ -190,3 +190,21 @@ export function isAutoPublishConfigEnabled() {
   if (raw === 'false' || raw === '0' || raw === 'no') return false
   return process.env.NODE_ENV === 'production'
 }
+
+/**
+ * 统一账号服务 C 的内部接口共享密钥。
+ *
+ * C 调用 A 的 `/api/internal/*` 时把它放在 `X-Internal-Token` 头里。
+ * 未配置时这些接口一律拒绝（返回 503），避免「忘记配置」变成「临时开放」。
+ * 与 C 侧同名变量 `C_INTERNAL_TOKEN` 取值一致，只配在服务端环境变量里。
+ *
+ * @returns {string}
+ */
+export function resolveInternalToken() {
+  return process.env.INTERNAL_TOKEN?.trim() || ''
+}
+
+/** 统一账号服务 C 的基地址，用于角色回传与密码代验 */
+export function resolveAccountsServiceBase() {
+  return process.env.ACCOUNTS_SERVICE_BASE?.trim().replace(/\/+$/, '') || ''
+}
